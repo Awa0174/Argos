@@ -1,0 +1,343 @@
+"""
+17  Paper Trading Laboratory - ueber dein MetaTrader-5-DEMOkonto
+==============================================================
+
+Dieselbe SMA-Regel wie im Backtest, aber jetzt mit echten Kursen, echten Spreads und
+echter Order-Abwicklung, nur mit Spielgeld. Jede Order laeuft durch risiko.py.
+
+Voraussetzungen (einmalig):
+  1. MetaTrader 5 ist geoeffnet und mit dem DEMOkonto eingeloggt.
+  2. In MT5: Extras -> Optionen -> Expert Advisors -> "Algorithmischen Handel erlauben" anhaken
+     und oben in der Leiste den Knopf "Algo Trading" einschalten (gruen).
+  3. pip install MetaTrader5      (nur Windows)
+
+Start (in PowerShell, venv aktiv):
+  python paper_trading_mt5.py --symbole 500     Symbole suchen, die "500" enthalten
+  python paper_trading_mt5.py                   TROCKENLAUF: zeigt nur, was passieren wuerde
+  python paper_trading_mt5.py --handeln         sendet die Orders wirklich (nur ans Demokonto)
+
+Einmal pro Tag laufen lassen, am besten abends nach Handelsschluss (z. B. 22:30 Uhr).
+Das Programm verweigert die Arbeit, wenn das eingeloggte Konto KEIN Demokonto ist.
+
+Sicherheit: Liegt eine Datei NOTAUS.txt im Ordner, wird nichts Neues eroeffnet (Baustein 10).
+"""
+from __future__ import annotations
+
+import csv
+import datetime as dt
+import json
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from risiko import (Order, Position, RisikoEinstellungen, RisikoManager, atr,
+                    lade_termine)
+import validierung as v
+from vorhersagen import VorhersageGedaechtnis
+
+# ---- Einstellungen ----------------------------------------------------------
+# Symbolname bei DEINEM Broker -> Markt (fuer das Exposure-Budget).
+# Die Namen unterscheiden sich je Broker! Mit --symbole SUCHTEXT findest du sie.
+SYMBOLE = {
+    "US500": "Aktien USA",       # S&P 500 (oft auch "SPX500", "US500.cash", "USA500")
+    "XAUUSD": "Rohstoffe",       # Gold
+}
+SMA_TAGE = 200
+STRATEGIE = "SMA200"
+MAGIC = 200200                   # Kennzahl: so erkennt das Programm SEINE Positionen
+MAX_ABWEICHUNG_PUNKTE = 50       # akzeptierte Kursabweichung bei Ausfuehrung (in Punkten)
+VORHERSAGE_TAGE = 20             # 18: jeder Einstieg wird als Vorhersage "in 20 Handelstagen hoeher" gespeichert
+ORDNER = Path(__file__).parent
+
+mt5 = None                       # wird in verbinden() geladen (Tests setzen hier ein Fake ein)
+
+
+# ---- Verbindung ---------------------------------------------------------------
+def verbinden():
+    global mt5
+    if mt5 is None:
+        try:
+            import MetaTrader5 as _mt5
+        except ImportError:
+            raise SystemExit("Paket fehlt. Installieren mit:  pip install MetaTrader5   (nur Windows)")
+        mt5 = _mt5
+    if not mt5.initialize():
+        raise SystemExit(f"Keine Verbindung zu MetaTrader 5: {mt5.last_error()}. "
+                         f"Ist MT5 geoeffnet und eingeloggt?")
+    konto = mt5.account_info()
+    if konto is None:
+        raise SystemExit("Kein Konto eingeloggt.")
+    if konto.trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO:
+        mt5.shutdown()
+        raise SystemExit("ABBRUCH: Das eingeloggte Konto ist KEIN Demokonto. "
+                         "Dieses Programm handelt nur mit Spielgeld.")
+    return konto
+
+
+def symbole_suchen(suchtext: str):
+    verbinden()
+    treffer = mt5.symbols_get(group=f"*{suchtext}*") or []
+    if not treffer:
+        print(f"Kein Symbol mit '{suchtext}' gefunden.")
+    for s in treffer:
+        print(f"  {s.name:<20} {s.description}")
+    mt5.shutdown()
+
+
+# ---- Daten --------------------------------------------------------------------
+def tageskerzen(symbol: str, anzahl: int = 600) -> pd.DataFrame | None:
+    """Abgeschlossene Tageskerzen (die heutige, noch laufende Kerze wird weggelassen)."""
+    mt5.symbol_select(symbol, True)
+    roh = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_D1, 1, anzahl)
+    if roh is None or len(roh) == 0:
+        return None
+    df = pd.DataFrame(roh)
+    df.index = pd.to_datetime(df["time"], unit="s")
+    df = df.rename(columns={"open": "Open", "high": "High", "low": "Low", "close": "Close"})
+    return df[["Open", "High", "Low", "Close", "spread"]]
+
+
+def geld_pro_kurspunkt(info) -> float:
+    """Wie viel Konto-Waehrung bringt 1,0 Kursbewegung bei 1 Lot? (rechnet auch Waehrungen um)"""
+    return info.trade_tick_value / info.trade_tick_size
+
+
+def lots_runden(lots: float, info) -> float:
+    """Auf die erlaubte Schrittweite ABrunden. Unter dem Minimum -> 0 (nicht handeln)."""
+    schritte = math.floor(lots / info.volume_step + 1e-9)
+    lots = round(schritte * info.volume_step, 8)
+    if lots < info.volume_min:
+        return 0.0
+    return min(lots, info.volume_max)
+
+
+def fuellart(info):
+    """Welche Ausfuehrungsart erlaubt der Broker fuer dieses Symbol?"""
+    if info.filling_mode & 1:
+        return mt5.ORDER_FILLING_FOK
+    if info.filling_mode & 2:
+        return mt5.ORDER_FILLING_IOC
+    return mt5.ORDER_FILLING_RETURN
+
+
+# ---- Zustand zwischen den Tagen ------------------------------------------------
+ZUSTAND = ORDNER / "paper_zustand.json"
+
+
+def zustand_laden(risiko: RisikoManager) -> dict:
+    if not ZUSTAND.exists():
+        return {"ausgestoppt": [], "offen": []}
+    z = json.loads(ZUSTAND.read_text(encoding="utf-8"))
+    risiko.hoechststand = z.get("hoechststand")
+    risiko.letzter_kontostand = z.get("letzter_kontostand")
+    risiko.letztes_datum = dt.date.fromisoformat(z["letztes_datum"]) if z.get("letztes_datum") else None
+    risiko.tagesstart = z.get("tagesstart")
+    risiko.dd_gesperrt = z.get("dd_gesperrt", False)
+    if z.get("tagesverlust_sperre_bis"):
+        risiko.tagesverlust_sperre_bis = dt.date.fromisoformat(z["tagesverlust_sperre_bis"])
+    return z
+
+
+def zustand_speichern(risiko: RisikoManager, offen: list[str], ausgestoppt: list[str]):
+    ZUSTAND.write_text(json.dumps({
+        "hoechststand": risiko.hoechststand,
+        "letzter_kontostand": risiko.letzter_kontostand,
+        "letztes_datum": str(risiko.letztes_datum) if risiko.letztes_datum else None,
+        "tagesstart": risiko.tagesstart,
+        "dd_gesperrt": risiko.dd_gesperrt,
+        "tagesverlust_sperre_bis": str(risiko.tagesverlust_sperre_bis) if risiko.tagesverlust_sperre_bis else None,
+        "offen": sorted(offen), "ausgestoppt": sorted(ausgestoppt),
+    }, indent=2), encoding="utf-8")
+
+
+def protokoll(zeilen: list[dict]):
+    datei = ORDNER / "paper_protokoll.csv"
+    neu = not datei.exists()
+    with open(datei, "a", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["zeit", "symbol", "aktion", "lots", "kurs", "stop", "info"],
+                           delimiter=";")
+        if neu:
+            w.writeheader()
+        w.writerows(zeilen)
+
+
+def konto_merken(datum: dt.date, equity: float):
+    datei = ORDNER / "paper_konto.csv"
+    alt = pd.read_csv(datei, sep=";", parse_dates=["datum"]) if datei.exists() else \
+        pd.DataFrame(columns=["datum", "equity"])
+    alt = alt[alt["datum"].astype(str).str[:10] != str(datum)]
+    neu = pd.concat([alt, pd.DataFrame([{"datum": pd.Timestamp(datum), "equity": equity}])])
+    neu.to_csv(datei, sep=";", index=False)
+    return neu.set_index("datum")["equity"]
+
+
+# ---- Order senden -------------------------------------------------------------
+def senden(anfrage: dict, handeln: bool, risiko: RisikoManager):
+    if not handeln:
+        return None
+    ergebnis = risiko.sicher_ausfuehren(mt5.order_send, anfrage)
+    if ergebnis is None:
+        return None
+    if ergebnis.retcode != mt5.TRADE_RETCODE_DONE:
+        risiko.fehler_melden(f"{anfrage['symbol']}: Order abgelehnt, Code {ergebnis.retcode} {ergebnis.comment}")
+        return None
+    return ergebnis
+
+
+# ---- Ein Tageslauf ------------------------------------------------------------
+def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]:
+    konto = verbinden()
+    heute = heute or dt.date.today()
+    zeit = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+    print(f"Konto {konto.login} bei {konto.company} ({konto.server}), DEMO, "
+          f"Equity {konto.equity:,.2f} {konto.currency}")
+    print("MODUS: " + ("HANDELN (Demokonto)" if handeln else "TROCKENLAUF - es wird nichts gesendet"))
+
+    termine = ORDNER / "termine.csv"
+    risiko = RisikoManager(RisikoEinstellungen(ganze_stuecke=False),
+                           termine=lade_termine(termine) if termine.exists() else [],
+                           notaus_datei=ORDNER / "NOTAUS.txt")
+    z = zustand_laden(risiko)
+    ausgestoppt = set(z.get("ausgestoppt", []))
+    risiko.update(heute, konto.equity)
+
+    # Daten und Positionen holen
+    kerzen, infos = {}, {}
+    for s in SYMBOLE:
+        k = tageskerzen(s)
+        info = mt5.symbol_info(s)
+        if k is None or info is None or len(k) < SMA_TAGE + 20:
+            print(f"  {s}: keine oder zu wenig Daten - Symbolname richtig? (--symbole hilft)")
+            continue
+        kerzen[s], infos[s] = k, info
+    meine = {p.symbol: p for p in (mt5.positions_get() or []) if p.magic == MAGIC}
+
+    # Wurde seit gestern etwas ausgestoppt? (war offen, ist jetzt weg, ohne dass wir schlossen)
+    for s in z.get("offen", []):
+        if s not in meine:
+            ausgestoppt.add(s)
+
+    # Positionen fuer die Risiko-Schicht in KONTO-WAEHRUNG umrechnen:
+    # 1 "Stueck" = 1 Lot, Kurs = Wert von 1 Lot in Konto-Waehrung
+    positionen = {}
+    for s, p in meine.items():
+        if s in infos:
+            w = geld_pro_kurspunkt(infos[s])
+            positionen[s] = Position(s, p.volume, p.price_open * w, p.sl * w,
+                                     SYMBOLE[s], STRATEGIE, kurs=p.price_current * w)
+    closes = pd.DataFrame({s: k["Close"] for s, k in kerzen.items()}).dropna()
+    korrelationen = closes.pct_change().tail(risiko.e.korrelation_tage).corr() if len(closes) else None
+
+    aktionen = []
+    gedaechtnis = VorhersageGedaechtnis(ORDNER)
+    for s, k in kerzen.items():
+        info, close = infos[s], k["Close"]
+        sma = close.rolling(SMA_TAGE).mean().iloc[-1]
+        a = atr(k["High"], k["Low"], close, risiko.e.atr_tage).iloc[-1]
+        kurs = float(close.iloc[-1])
+        tick = mt5.symbol_info_tick(s)
+        if tick is None or not risiko.pruefe_kurs(s, (tick.bid + tick.ask) / 2, kurs):
+            continue
+        risiko.erfolg_melden()
+        ueber = kurs > sma
+        if not ueber:
+            ausgestoppt.discard(s)
+        w = geld_pro_kurspunkt(info)
+
+        if s in meine:
+            p = meine[s]
+            if not ueber:                                             # Verkaufssignal
+                anfrage = dict(action=mt5.TRADE_ACTION_DEAL, symbol=s, volume=p.volume,
+                               type=mt5.ORDER_TYPE_SELL, position=p.ticket, price=tick.bid,
+                               deviation=MAX_ABWEICHUNG_PUNKTE, magic=MAGIC, comment="SMA raus",
+                               type_time=mt5.ORDER_TIME_GTC, type_filling=fuellart(info))
+                aktionen.append({"zeit": zeit, "symbol": s, "aktion": "SCHLIESSEN", "lots": p.volume,
+                                 "kurs": tick.bid, "stop": "", "info": f"Schluss {kurs} unter SMA {sma:.2f}"})
+                senden(anfrage, handeln, risiko)
+                continue
+            neu_sl = round(risiko.stop_kurs(kurs, a), info.digits)          # 3 Trailing Stop
+            if neu_sl > p.sl:
+                anfrage = dict(action=mt5.TRADE_ACTION_SLTP, symbol=s, position=p.ticket,
+                               sl=neu_sl, tp=p.tp, magic=MAGIC)
+                aktionen.append({"zeit": zeit, "symbol": s, "aktion": "STOP NACHZIEHEN", "lots": p.volume,
+                                 "kurs": kurs, "stop": neu_sl, "info": f"vorher {p.sl}"})
+                senden(anfrage, handeln, risiko)
+            continue
+
+        if not ueber or s in ausgestoppt:
+            continue
+
+        # Einstieg: Vorschlag an die Risiko-Schicht
+        preis = round(tick.ask, info.digits)
+        stop = round(risiko.stop_kurs(preis, a), info.digits)
+        spread = (tick.ask - tick.bid) / ((tick.ask + tick.bid) / 2)
+        normal = float((k["spread"] * info.point / close).tail(60).median())   # 6 echte Spread-Pruefung
+        order = Order(s, +1, preis * w, stop=stop * w, markt=SYMBOLE[s], strategie=STRATEGIE)
+        ent = risiko.pruefe_order(order, heute, positionen, konto.equity, spread=spread,
+                                  normaler_spread=normal or None, korrelationen=korrelationen)
+        lots = lots_runden(ent.menge, info) if ent.erlaubt else 0.0
+        if lots <= 0:
+            grund = "; ".join(ent.gruende) if not ent.erlaubt else \
+                f"Groesse {ent.menge:.4f} Lot unter Minimum {info.volume_min}"
+            aktionen.append({"zeit": zeit, "symbol": s, "aktion": "KEIN KAUF", "lots": 0,
+                             "kurs": preis, "stop": stop, "info": grund})
+            continue
+        anfrage = dict(action=mt5.TRADE_ACTION_DEAL, symbol=s, volume=lots, type=mt5.ORDER_TYPE_BUY,
+                       price=preis, sl=stop, deviation=MAX_ABWEICHUNG_PUNKTE, magic=MAGIC,
+                       comment="SMA rein", type_time=mt5.ORDER_TIME_GTC, type_filling=fuellart(info))
+        aktionen.append({"zeit": zeit, "symbol": s, "aktion": "KAUF", "lots": lots, "kurs": preis,
+                         "stop": stop, "info": "; ".join(ent.gruende)})
+        ergebnis = senden(anfrage, handeln, risiko)
+        if ergebnis is not None:
+            risiko.pruefe_fill(Order(s, +1, preis), ergebnis.price)            # 7 Slippage-Kontrolle
+            positionen[s] = Position(s, lots, ergebnis.price * w, stop * w, SYMBOLE[s], STRATEGIE)
+            meine[s] = True
+            ziel = (pd.Timestamp(heute) + pd.offsets.BDay(VORHERSAGE_TAGE)).date()
+            gedaechtnis.speichern(STRATEGIE, s, close.index[-1], kurs, ziel, +1,
+                                  kommentar=f"Einstieg Paper, Stop {stop}")
+
+    # Ausgabe und Protokolle
+    print()
+    for a_ in aktionen:
+        print(f"  {a_['symbol']:<10} {a_['aktion']:<16} Lots {a_['lots']:<8} Kurs {a_['kurs']:<10} "
+              f"Stop {a_['stop']:<10} {a_['info']}")
+    if not aktionen:
+        print("  Heute nichts zu tun.")
+    for zeile in risiko.protokoll:
+        print("  Risiko:", zeile)
+
+    if handeln:
+        protokoll(aktionen)
+        offen = [s for s in meine if s in SYMBOLE]
+        zustand_speichern(risiko, offen, list(ausgestoppt))
+        equity = konto_merken(heute, mt5.account_info().equity)
+        neu = gedaechtnis.auswerten({s: k["Close"] for s, k in kerzen.items()})
+        if neu:
+            print(f"\n18: {neu} Vorhersage(n) ausgewertet: {gedaechtnis.statistik()}")
+        verfall_check(equity, kerzen, risiko)
+    mt5.shutdown()
+    return aktionen
+
+
+def verfall_check(equity: pd.Series, kerzen: dict, risiko: RisikoManager):
+    """20: Laeuft Paper schlechter als der Backtest auf denselben MT5-Daten?"""
+    r = equity.pct_change().dropna()
+    if len(r) < 60 or not kerzen:
+        print(f"\n20: Verfalls-Check ab 60 Paper-Tagen (bisher {len(r)}).")
+        return
+    daten = {s: k[["Open", "High", "Low", "Close"]] for s, k in kerzen.items()}
+    bt = v.simuliere(daten, v.sma_strategie(daten, {"sma": SMA_TAGE})).renditen.iloc[SMA_TAGE:]
+    ergebnis = v.verfall_pruefen(r, bt)
+    print(f"\n20: {ergebnis}")
+    v.verfall_an_risiko_melden(ergebnis, risiko)
+
+
+if __name__ == "__main__":
+    if "--symbole" in sys.argv:
+        i = sys.argv.index("--symbole")
+        symbole_suchen(sys.argv[i + 1] if len(sys.argv) > i + 1 else "")
+    else:
+        tageslauf(handeln="--handeln" in sys.argv)
