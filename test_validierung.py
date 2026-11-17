@@ -1,0 +1,247 @@
+"""
+Tests fuer validierung.py und vorhersagen.py - je Baustein mindestens ein Test.
+Start:  python -m unittest test_validierung.py -v
+Wichtig: Hier wird auch geprueft, dass die Pruefungen ECHTE Fehler finden
+(z. B. eine Strategie, die absichtlich in die Zukunft schaut).
+"""
+import datetime as dt
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+import validierung as v
+from vorhersagen import VorhersageGedaechtnis
+
+
+def kurse(tage=1500, drift=0.0003, vola=0.01, seed=1, ticker=("A", "B")):
+    rng = np.random.default_rng(seed)
+    index = pd.bdate_range("2010-01-01", periods=tage)
+    daten = {}
+    for t in ticker:
+        close = 100 * np.exp(np.cumsum(rng.normal(drift, vola, tage)))
+        opn = close * np.exp(rng.normal(0, 0.003, tage))
+        daten[t] = pd.DataFrame({"Open": opn, "High": np.maximum(opn, close) * 1.002,
+                                 "Low": np.minimum(opn, close) * 0.998, "Close": close}, index=index)
+    return daten
+
+
+def schummel_strategie(daten, params):
+    """Kauft, wenn der Kurs MORGEN steigt - unmoeglich in echt (Look-ahead)."""
+    close = pd.DataFrame({t: d["Close"] for t, d in daten.items()})
+    return (close.shift(-1) > close).astype(float) / close.shape[1]
+
+
+class TestReplay(unittest.TestCase):          # 11
+    def test_ehrliche_strategie_besteht(self):
+        self.assertEqual(v.pruefe_lookahead(v.sma_strategie, kurse(), {"sma": 50}), [])
+
+    def test_schummel_strategie_wird_erwischt(self):
+        self.assertTrue(v.pruefe_lookahead(schummel_strategie, kurse(), {}))
+
+    def test_handel_erst_am_naechsten_tag(self):
+        d = kurse(ticker=("A",))
+        g = pd.DataFrame({"A": 1.0}, index=d["A"].index)
+        sim = v.simuliere(d, g, v.KEINE_KOSTEN, ausfuehrung="close")
+        erwartet = d["A"]["Close"].pct_change().fillna(0)
+        # Signal am Schluss von Tag 0 -> Kauf zum Schluss Tag 0 -> erste Rendite an Tag 1
+        self.assertEqual(sim.renditen.iloc[0], 0)
+        np.testing.assert_allclose(sim.renditen.values[1:], erwartet.values[1:])
+
+    def test_ausfuehrung_zur_eroeffnung(self):
+        d = kurse(ticker=("A",))
+        g = pd.DataFrame({"A": 1.0}, index=d["A"].index)
+        sim = v.simuliere(d, g, v.KEINE_KOSTEN)          # Einstieg Tag 1 zur Eroeffnung
+        a = d["A"]
+        self.assertAlmostEqual(sim.renditen.iloc[1], a["Close"].iloc[1] / a["Open"].iloc[1] - 1)
+        self.assertAlmostEqual(sim.renditen.iloc[2], a["Close"].iloc[2] / a["Close"].iloc[1] - 1)
+
+
+class TestKosten(unittest.TestCase):          # 14
+    def test_ein_kauf_kostet_satz_plus_fixgebuehr(self):
+        d = kurse(ticker=("A",))
+        g = pd.DataFrame({"A": 1.0}, index=d["A"].index)
+        k = v.KostenModell(gebuehr_prozent=0.001, gebuehr_fix=5, spread=0.002, slippage=0.001,
+                           konto=10_000)
+        sim = v.simuliere(d, g, k)
+        self.assertAlmostEqual(sim.kosten.iloc[1], 0.001 + 0.001 + 0.001 + 5 / 10_000)
+        self.assertEqual(sim.trades, 1)
+        self.assertAlmostEqual(sim.kosten.iloc[2:].sum(), 0)
+
+    def test_hebel_und_leerverkauf_kosten_zinsen(self):
+        d = kurse(ticker=("A", "B"))
+        g = pd.DataFrame({"A": 1.5, "B": -0.5}, index=d["A"].index)
+        k = v.KostenModell(0, 0, 0, 0, finanzierung_pa=0.0252, leihgebuehr_pa=0.0252)
+        sim = v.simuliere(d, g, k)
+        # Hebel 2.0 -> 1.0 geliehen; 0.5 leerverkauft
+        self.assertAlmostEqual(sim.kosten.iloc[5], 1.0 * 0.0001 + 0.5 * 0.0001)
+
+    def test_stresstest_mehr_kosten_weniger_rendite(self):
+        t = v.kosten_stresstest(v.sma_strategie, kurse(), {"sma": 20}, v.KostenModell())
+        self.assertTrue(t["CAGR"].is_monotonic_decreasing)
+        self.assertEqual(t.loc["Kosten x0", "Kosten/Jahr"], 0)
+
+
+class TestWalkForward(unittest.TestCase):     # 12
+    def test_waehlt_den_besten_parameter_im_training(self):
+        index = pd.bdate_range("2010-01-01", periods=252 * 6)
+        rng = np.random.default_rng(0)
+        gut = pd.Series(rng.normal(0.001, 0.01, len(index)), index=index)
+        schlecht = pd.Series(rng.normal(-0.001, 0.01, len(index)), index=index)
+        wf = v.walk_forward(lambda p: gut if p["x"] == 1 else schlecht, [{"x": 1}, {"x": 2}],
+                            index, training_jahre=2, test_jahre=1)
+        self.assertEqual(len(wf.tabelle), 4)
+        self.assertTrue((wf.tabelle["bester_Param"] == '{"x": 1}').all())
+        self.assertEqual(len(wf.oos_renditen), 4 * 252)
+        self.assertTrue(wf.parameter_stabil)
+        # Test-Zeitraum liegt immer NACH dem Training
+        self.assertTrue(wf.oos_renditen.index.min() >= index[2 * 252])
+
+    def test_zu_wenig_daten(self):
+        index = pd.bdate_range("2010-01-01", periods=100)
+        with self.assertRaises(ValueError):
+            v.walk_forward(lambda p: pd.Series(0.0, index=index), [{}], index)
+
+
+class TestMonteCarlo(unittest.TestCase):      # 13
+    def test_nur_gewinntage_keine_verluste(self):
+        r = pd.Series(0.001, index=pd.bdate_range("2010-01-01", periods=500))
+        b = v.monte_carlo_bericht(v.monte_carlo(r, durchlaeufe=200))
+        self.assertEqual(b["Wahrscheinlichkeit Verlust"], 0)
+        self.assertAlmostEqual(b["MaxDD Median"], 0)
+
+    def test_streuung_bei_zufall(self):
+        r = pd.Series(np.random.default_rng(3).normal(0, 0.01, 2000))
+        r = r - r.mean()                       # exakt kein Vorteil
+        b = v.monte_carlo_bericht(v.monte_carlo(r, durchlaeufe=500))
+        self.assertGreater(b["Wahrscheinlichkeit Verlust"], 0.3)
+        self.assertLess(b["MaxDD schlechteste 5 %"], b["MaxDD Median"])
+
+
+class TestHoldout(unittest.TestCase):         # 16
+    def test_teilen_ohne_ueberlappung(self):
+        d = kurse(tage=1000)
+        entw, start = v.teile_holdout(d, 0.2)
+        self.assertEqual(start, d["A"].index[800])
+        self.assertTrue((entw["A"].index < start).all())
+        self.assertEqual(len(entw["A"]), 800)
+
+    def test_tresor_warnt_beim_zweiten_blick(self):
+        with tempfile.TemporaryDirectory() as ordner:
+            t = v.HoldoutTresor(Path(ordner) / "tresor.json")
+            self.assertEqual(t.oeffnen("SMA", {"sma": 200}, "2021-01-01", {"Sharpe": 0.5}), [])
+            self.assertIn("schon", t.oeffnen("SMA", {"sma": 200}, "2021-01-01", {"Sharpe": 0.5})[0])
+            self.assertIn("nicht mehr unberuehrt", t.oeffnen("SMA", {"sma": 100}, "2021-01-01", {})[0])
+            self.assertEqual(len(t.bisherige_blicke()), 3)
+
+
+class TestBenchmark(unittest.TestCase):       # 15
+    def test_tabelle_und_vorteil(self):
+        index = pd.bdate_range("2010-01-01", periods=2000)
+        rng = np.random.default_rng(5)
+        markt = rng.normal(0.0002, 0.01, len(index))
+        stark = pd.Series(markt + 0.002, index=index)
+        t = v.benchmark_tabelle({"stark": stark, "markt": pd.Series(markt, index=index)})
+        self.assertGreater(t.loc["stark", "Sharpe"], t.loc["markt", "Sharpe"])
+        self.assertTrue(v.vorteil_gegen(stark, pd.Series(markt, index=index)).signifikant)
+        self.assertFalse(v.vorteil_gegen(pd.Series(markt, index=index), stark).signifikant)
+
+
+class TestSignifikanz(unittest.TestCase):     # 19
+    def test_klarer_vorteil_ist_signifikant(self):
+        r = pd.Series(np.random.default_rng(1).normal(0.001, 0.01, 2520))   # Sharpe ca. 1,6
+        self.assertLess(v.sharpe_test(r).p_wert, 0.01)
+
+    def test_zufall_ist_nicht_signifikant(self):
+        p_werte = [v.sharpe_test(pd.Series(np.random.default_rng(s).normal(0, 0.01, 1000))).p_wert
+                   for s in range(40)]
+        # bei reinem Zufall: nur etwa 5 % der Laeufe unter 0,05
+        self.assertLessEqual(sum(p < 0.05 for p in p_werte), 6)
+
+    def test_viele_versuche_heben_die_huerde(self):
+        r = pd.Series(np.random.default_rng(2).normal(0.0004, 0.01, 2520))
+        einer = v.sharpe_test(r)
+        viele = v.deflated_sharpe(r, list(np.random.default_rng(9).normal(0, 0.5, 100)))
+        self.assertGreater(viele.p_wert, einer.p_wert)
+
+    def test_zufallstest_erkennt_gutes_timing(self):
+        d = kurse(ticker=("A",), seed=4)
+        # "Hellseher" (nur fuer den Test): weiss, ob morgen tagsueber steigt
+        tagsueber = d["A"]["Close"] / d["A"]["Open"] - 1
+        g = pd.DataFrame({"A": (tagsueber.shift(-1) > 0).astype(float)})
+        self.assertTrue(v.zufallstest(d, g, v.KEINE_KOSTEN, durchlaeufe=100).signifikant)
+        # Immer investiert: Timing kann gar nicht besser sein als Zufall
+        immer = pd.DataFrame({"A": 1.0}, index=d["A"].index)
+        self.assertFalse(v.zufallstest(d, immer, v.KEINE_KOSTEN, durchlaeufe=50).signifikant)
+
+
+class TestVerfall(unittest.TestCase):         # 20
+    def setUp(self):
+        self.rng = np.random.default_rng(11)
+        self.backtest = pd.Series(self.rng.normal(0.001, 0.01, 2520))
+
+    def test_gleich_gut_kein_alarm(self):
+        live = pd.Series(self.rng.normal(0.001, 0.01, 252))
+        self.assertNotEqual(v.verfall_pruefen(live, self.backtest).status, "abschalten")
+
+    def test_dauerhaft_schlecht_abschalten(self):
+        live = pd.Series(self.rng.normal(-0.001, 0.01, 1000))
+        e = v.verfall_pruefen(live, self.backtest)
+        self.assertEqual(e.status, "abschalten")
+        self.assertIn("CUSUM", e.gruende[0])
+
+    def test_drawdown_grenze(self):
+        live = pd.Series([0.0] * 10 + [-0.05] * 5)
+        self.assertEqual(v.verfall_pruefen(live, self.backtest, max_dd_grenze=0.15).status, "abschalten")
+
+    def test_meldet_an_risiko_schicht(self):
+        from risiko import RisikoManager
+        rm = RisikoManager()
+        live = pd.Series(self.rng.normal(-0.002, 0.01, 1000))
+        v.verfall_an_risiko_melden(v.verfall_pruefen(live, self.backtest), rm)
+        self.assertTrue(rm.ist_notaus())
+
+
+class TestVorhersagen(unittest.TestCase):     # 18
+    def setUp(self):
+        self.ordner = tempfile.TemporaryDirectory()
+        self.g = VorhersageGedaechtnis(self.ordner.name)
+        self.jetzt = dt.datetime(2026, 11, 17, 20, 0, tzinfo=dt.timezone.utc)
+
+    def tearDown(self):
+        self.ordner.cleanup()
+
+    def speichere(self, richtung=1, ziel="2026-12-17", w=0.6):
+        return self.g.speichern("SMA200", "SPY", "2026-11-17", 100.0, ziel, richtung,
+                                wahrscheinlichkeit=w, jetzt=self.jetzt)
+
+    def test_rueckwirkend_verboten(self):
+        with self.assertRaises(ValueError):
+            self.speichere(ziel="2026-11-10")
+
+    def test_auswerten_und_statistik(self):
+        self.speichere(+1)
+        self.speichere(-1)
+        self.speichere(+1, ziel="2027-06-01")                  # noch nicht faellig
+        kurse = {"SPY": pd.Series([100.0, 105.0], index=pd.to_datetime(["2026-11-17", "2026-12-17"]))}
+        self.assertEqual(self.g.auswerten(kurse), 2)
+        self.assertEqual(self.g.auswerten(kurse), 0)            # nichts doppelt
+        s = self.g.statistik()
+        self.assertEqual(s["ausgewertet"], 2)
+        self.assertEqual(s["offen"], 1)
+        self.assertEqual(s["Trefferquote"], 0.5)
+        self.assertAlmostEqual(s["Brier-Score (0 = perfekt, 0.25 = Muenzwurf)"], (0.4 ** 2 + 0.6 ** 2) / 2)
+
+    def test_manipulation_faellt_auf(self):
+        self.speichere(+1)
+        self.speichere(+1)
+        self.assertEqual(self.g.pruefe_integritaet(), [])
+        text = self.g.datei.read_text(encoding="utf-8").replace(";1;0.6000;", ";-1;0.6000;", 1)
+        self.g.datei.write_text(text, encoding="utf-8")
+        self.assertTrue(self.g.pruefe_integritaet())
+
+
+if __name__ == "__main__":
+    unittest.main()

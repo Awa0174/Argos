@@ -1,0 +1,86 @@
+# Validierung: Anleitung (Kategorie B, Punkte 11 bis 20)
+
+Ziel: Die KI soll unterscheiden können, ob eine Strategie einen **echten Vorteil** hat oder nur **zufällig** gut aussah.
+
+## Was ist neu?
+
+| Datei | Wofür |
+|---|---|
+| `validierung.py` | Alle Prüfwerkzeuge (11 bis 16, 19, 20). Kostenannahmen stehen oben in `KostenModell`. |
+| `vorhersagen.py` | 18: Gedächtnis für Vorhersagen mit Zeitstempel. Nachträgliche Änderungen fallen auf. |
+| `validierung_starten.py` | Führt alle Prüfungen nacheinander aus und schreibt `validierung_bericht.txt`. |
+| `test_validierung.py` | 25 automatische Tests. |
+| `backtest_mit_risiko.py` | **Geändert**, aber nur erweitert: `backtest()` nimmt jetzt optional `sma_tage` und `kosten`. Ohne diese Angaben rechnet es genau wie vorher (geprüft: gleiche Ausgabe). |
+
+`risiko.py` und `erster_backtest.py` sind unverändert.
+
+## Der Ablauf, den `validierung_starten.py` vorführt
+
+1. **11 Replay-Check**: Für zufällige Tage wird die Strategie zweimal gerechnet: einmal mit allen Daten, einmal nur mit den Daten bis zu diesem Tag. Wenn die Ergebnisse abweichen, hat die Strategie in die Zukunft geschaut. Dann bricht das Programm ab. Außerdem wird erst **am nächsten Morgen zur Eröffnung** gehandelt, nicht schon zum Schlusskurs, aus dem das Signal stammt.
+2. **16 Holdout**: Die letzten 20 % der Zeit werden weggeschlossen. Alles Forschen passiert nur auf den ersten 80 %.
+3. **12 Walk-Forward**: Vier Jahre lang wird die beste SMA-Länge (50, 100, 150, 200 oder 250) gesucht und dann im folgenden Jahr getestet. Danach rückt das Fenster ein Jahr weiter. Die Testjahre zusammen ergeben eine ehrliche Kurve.
+4. **14 Kosten**: Gebühr, Spread, Slippage, Finanzierung und Leihgebühr. Danach kommt ein Stresstest mit 0-, 1-, 2- und 3-fachen Kosten.
+5. **15 Benchmarks**: Die Strategie wird verglichen mit der einfachen SMA-200-Regel, mit Halten, mit Nichtstun und mit SMA 200 plus Risiko-Schicht. Ein gepaarter Bootstrap prüft, ob der Unterschied belastbar ist.
+6. **13 Monte-Carlo**: Aus den echten Tagesrenditen werden 2000 mögliche Zehn-Jahres-Verläufe gewürfelt. Ergebnis: schlimmster plausibler Drawdown und die Wahrscheinlichkeit, dass die Drawdown-Sperre aus `risiko.py` (20 %) auslöst.
+7. **19 Signifikanz**: Drei Tests, jeder mit einem p-Wert.
+   - *Sharpe größer als 0?* (Probabilistic Sharpe Ratio)
+   - *Deflated Sharpe*: Die Hürde steigt mit der Zahl der getesteten Varianten. Wer 100 Varianten probiert, findet immer eine, die gut aussieht.
+   - *Zufalls-Timing*: Dieselben Signale werden zeitlich zufällig verschoben. Ist die echte Strategie nicht besser, kommt der Gewinn vom Markt und nicht vom Timing.
+8. **20 Verfall**: Ein CUSUM-Test summiert Tag für Tag, wie weit die Renditen hinter dem Backtest zurückbleiben. Das Ergebnis heißt „ok“, „beobachten“ oder „abschalten“. Mit `verfall_an_risiko_melden()` löst „abschalten“ den Notaus in `risiko.py` aus.
+9. **Gesamturteil**: eine Checkliste mit sieben Prüfungen.
+
+**p-Wert, einfach erklärt:** So wahrscheinlich wäre ein mindestens so gutes Ergebnis, wenn die Strategie in Wahrheit **keinen** Vorteil hätte. Unter 0,05 gilt als „wahrscheinlich kein Zufall“. Das ist ein Hinweis, kein Beweis.
+
+## Testen (im Ordner `trading_ki`, PowerShell)
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+python -m unittest test_validierung.py -v    # erwartet: 25 Tests, am Ende "OK"
+python -m unittest test_risiko.py -v         # muss weiter "OK" zeigen (13 Tests)
+python validierung_starten.py --demo         # künstliche Kurse, dauert ca. 10 Sekunden
+python validierung_starten.py                # echte Kurse von Yahoo
+```
+
+Den **Holdout** prüfst du erst, wenn du mit der Strategie fertig bist, und dann nur **einmal**:
+
+```powershell
+python validierung_starten.py --holdout
+```
+
+Jeder Blick wird in `holdout_tresor.json` festgehalten. Beim zweiten Blick kommt eine Warnung. Wer nach dem Holdout die Strategie ändert und noch einmal schaut, hat keinen ehrlichen Test mehr. Neue ehrliche Daten liefert dann nur noch Paper Trading.
+
+## Vorhersagen speichern (18)
+
+```python
+from vorhersagen import VorhersageGedaechtnis
+g = VorhersageGedaechtnis()
+g.speichern("SMA200", "SPY", basis_datum="2026-11-17", basis_kurs=590.0,
+            ziel_datum="2026-12-17", richtung=+1, wahrscheinlichkeit=0.6)
+# einen Monat später, mit Schlusskursen (dict Ticker -> Series):
+g.auswerten({"SPY": schlusskurse_spy})
+print(g.statistik())          # Trefferquote, p-Wert gegen Münzwurf, Brier-Score
+print(g.pruefe_integritaet()) # leere Liste = nichts manipuliert
+```
+
+Eine Vorhersage mit einem Zieldatum in der Vergangenheit wird abgelehnt. Rückwirkende Vorhersagen sind wertlos.
+
+## Was die Demo zeigt, und was nicht
+
+Die Demo-Kurse sind Zufall. Dort **soll** die SMA-Strategie durchfallen, und das tut sie auch (1 von 7 Prüfungen bestanden). So sieht man, dass die Prüfungen Zufall nicht durchwinken. Die Tests prüfen umgekehrt, dass ein echter Vorteil erkannt wird und dass eine Schummel-Strategie auffliegt.
+
+## Ehrliche Grenzen
+
+- **Yahoo-Daten sind nicht ganz „point-in-time“.** Bereinigte Kurse werden bei jeder Dividende rückwirkend angepasst. Außerdem siehst du nur Werte, die es heute noch gibt (Survivorship Bias). Für ETFs wie SPY ist das klein, bei Einzelaktien ist es groß.
+- **Die schnelle Simulation (`simuliere`) kennt keine Stops.** Sie rechnet mit Zielgewichten. Die Zeile „SMA 200 + Risiko-Schicht“ in der Benchmark-Tabelle nutzt dagegen den echten `backtest_mit_risiko.py`.
+- **Der Verfall lässt sich nur langsam erkennen.** Bei Tagesdaten und einem Sharpe um 0,5 braucht der CUSUM im Schnitt mehrere Jahre, bis ein verschwundener Vorteil sicher auffällt. Das Programm zeigt dir diese Zeit an. Deshalb gibt es zusätzlich die schnelle Drawdown-Grenze aus Monte-Carlo.
+
+## Selbst ausprobieren
+
+- In `validierung_starten.py` das `GITTER` auf 20 SMA-Längen erweitern. Wie verändert sich die Hürde beim Deflated Sharpe?
+- `KostenModell(spread=0.002)` setzen, das ist etwa ein CFD- oder Krypto-Spread. Überlebt die Strategie das?
+- Eine eigene Strategie schreiben, also eine Funktion `(daten, params) -> gewichte` wie `sma_strategie`, und zuerst `pruefe_lookahead` darauf laufen lassen.
+
+## Rückgängig machen
+
+Diese Dateien löschen: `validierung.py`, `vorhersagen.py`, `validierung_starten.py`, `test_validierung.py`, `ANLEITUNG_VALIDIERUNG.md` sowie gegebenenfalls `validierung_bericht.txt`, `holdout_tresor.json`, `vorhersagen*.csv`.
+Für `backtest_mit_risiko.py` liegt die alte Version als `backtest_mit_risiko_vorher.py` daneben. Lösche die neue Datei und benenne die alte zurück. Weil die Änderung nur Zusätze enthält, funktioniert aber auch die neue Datei mit dem alten Code.
