@@ -1,0 +1,134 @@
+"""
+Tests fuer paper_trading_mt5.py OHNE MetaTrader: ein nachgebautes "Fake-MT5" spielt den Broker.
+Start:  python -m unittest test_paper_trading.py -v
+Prueft die Logik (Demo-Pflicht, Lots, Stops, Risiko-Schicht), nicht die echte Verbindung.
+"""
+import datetime as dt
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+import numpy as np
+
+import paper_trading_mt5 as pt
+
+
+class FakeMT5:
+    ACCOUNT_TRADE_MODE_DEMO, ACCOUNT_TRADE_MODE_REAL = 0, 2
+    TIMEFRAME_D1 = 16408
+    TRADE_ACTION_DEAL, TRADE_ACTION_SLTP = 1, 6
+    ORDER_TYPE_BUY, ORDER_TYPE_SELL = 0, 1
+    ORDER_TIME_GTC = 0
+    ORDER_FILLING_FOK, ORDER_FILLING_IOC, ORDER_FILLING_RETURN = 0, 1, 2
+    TRADE_RETCODE_DONE = 10009
+
+    def __init__(self, trend=+1, demo=True, positionen=None):
+        self.modus = 0 if demo else 2
+        self.gesendet = []
+        self.positionen = positionen or []
+        rng = np.random.default_rng(3)
+        n = 600
+        close = 4000 * np.exp(np.cumsum(rng.normal(0.002 * trend, 0.008, n)))
+        t0 = int(dt.datetime(2024, 1, 1).timestamp())
+        self.rates = np.zeros(n, dtype=[("time", "i8"), ("open", "f8"), ("high", "f8"), ("low", "f8"),
+                                        ("close", "f8"), ("tick_volume", "i8"), ("spread", "i4"),
+                                        ("real_volume", "i8")])
+        self.rates["time"] = t0 + np.arange(n) * 86400
+        self.rates["close"] = close
+        self.rates["open"] = close * 0.999
+        self.rates["high"] = close * 1.006
+        self.rates["low"] = close * 0.994
+        self.rates["spread"] = 50                         # 50 Punkte a 0.01 = 0.5
+        self.letzter = float(close[-1])
+
+    def initialize(self): return True
+    def shutdown(self): pass
+    def last_error(self): return (0, "ok")
+    def account_info(self):
+        return NS(login=123, company="Testbroker", server="Demo", currency="EUR",
+                  equity=10_000.0, balance=10_000.0, trade_mode=self.modus)
+    def symbol_select(self, s, an): return True
+    def symbols_get(self, group=""): return [NS(name="US500", description="S&P 500")]
+    def copy_rates_from_pos(self, s, tf, start, n): return self.rates[-n:]
+    def symbol_info(self, s):
+        # 1 Lot = 1 x Index, 1 Punkt Bewegung = 1 EUR
+        return NS(trade_tick_value=0.01, trade_tick_size=0.01, volume_min=0.1, volume_max=100,
+                  volume_step=0.1, filling_mode=2, digits=2, point=0.01)
+    def symbol_info_tick(self, s): return NS(bid=self.letzter - 0.25, ask=self.letzter + 0.25)
+    def positions_get(self, **k): return self.positionen
+    def order_send(self, anfrage):
+        self.gesendet.append(anfrage)
+        return NS(retcode=self.TRADE_RETCODE_DONE, comment="done", price=anfrage.get("price", 0))
+
+
+class TestPaperTrading(unittest.TestCase):
+    def setUp(self):
+        self.ordner = tempfile.TemporaryDirectory()
+        self.alt_ordner, self.alt_zustand = pt.ORDNER, pt.ZUSTAND
+        pt.ORDNER = Path(self.ordner.name)
+        pt.ZUSTAND = pt.ORDNER / "paper_zustand.json"
+        pt.SYMBOLE = {"US500": "Aktien USA"}
+
+    def tearDown(self):
+        pt.ORDNER, pt.ZUSTAND, pt.mt5 = self.alt_ordner, self.alt_zustand, None
+        self.ordner.cleanup()
+
+    def test_echtgeldkonto_wird_verweigert(self):
+        pt.mt5 = FakeMT5(demo=False)
+        with self.assertRaises(SystemExit) as e:
+            pt.tageslauf(handeln=True)
+        self.assertIn("KEIN Demokonto", str(e.exception))
+
+    def test_trockenlauf_sendet_nichts(self):
+        pt.mt5 = f = FakeMT5(trend=+1)
+        aktionen = pt.tageslauf(handeln=False, heute=dt.date.today())
+        self.assertEqual(f.gesendet, [])
+        self.assertEqual(aktionen[0]["aktion"], "KAUF")
+        self.assertFalse((pt.ORDNER / "paper_protokoll.csv").exists())
+
+    def test_kauf_mit_stop_und_risiko_groesse(self):
+        pt.mt5 = f = FakeMT5(trend=+1)
+        pt.tageslauf(handeln=True, heute=dt.date.today())
+        self.assertEqual(len(f.gesendet), 1)
+        o = f.gesendet[0]
+        self.assertEqual(o["type"], f.ORDER_TYPE_BUY)
+        self.assertLess(o["sl"], o["price"])
+        # Verlust bis Stop hoechstens 1 % von 10.000 EUR (Lot-Wert 1 EUR pro Punkt)
+        self.assertLessEqual(o["volume"] * (o["price"] - o["sl"]), 100 + 1e-6)
+        self.assertAlmostEqual(o["volume"] * 10 % 1, 0)       # Vielfaches von 0.1 Lot
+        self.assertTrue((pt.ORDNER / "paper_protokoll.csv").exists())
+        self.assertTrue((pt.ORDNER / "vorhersagen.csv").exists())   # 18
+
+    def test_abwaertstrend_kein_kauf_offene_position_schliessen(self):
+        pos = NS(symbol="US500", magic=pt.MAGIC, volume=0.5, price_open=4000, sl=3800, tp=0,
+                 price_current=3000, ticket=7)
+        pt.mt5 = f = FakeMT5(trend=-1, positionen=[pos])
+        pt.tageslauf(handeln=True, heute=dt.date.today())
+        self.assertEqual(len(f.gesendet), 1)
+        self.assertEqual(f.gesendet[0]["type"], f.ORDER_TYPE_SELL)
+        self.assertEqual(f.gesendet[0]["position"], 7)
+
+    def test_fremde_positionen_werden_ignoriert(self):
+        fremd = NS(symbol="US500", magic=999, volume=1, price_open=1, sl=0, tp=0, price_current=1, ticket=1)
+        pt.mt5 = f = FakeMT5(trend=-1, positionen=[fremd])
+        pt.tageslauf(handeln=True, heute=dt.date.today())
+        self.assertEqual(f.gesendet, [])
+
+    def test_notaus_datei_blockiert_kauf(self):
+        (Path(self.ordner.name) / "NOTAUS.txt").write_text("Test", encoding="utf-8")
+        pt.mt5 = f = FakeMT5(trend=+1)
+        aktionen = pt.tageslauf(handeln=True, heute=dt.date.today())
+        self.assertEqual(f.gesendet, [])
+        self.assertIn("Notaus", aktionen[0]["info"])
+
+    def test_lots_runden(self):
+        info = NS(volume_step=0.01, volume_min=0.01, volume_max=50)
+        self.assertEqual(pt.lots_runden(0.1279, info), 0.12)
+        self.assertEqual(pt.lots_runden(0.005, info), 0.0)
+        self.assertEqual(pt.lots_runden(80, info), 50)
+
+
+if __name__ == "__main__":
+    unittest.main()

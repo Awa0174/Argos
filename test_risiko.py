@@ -1,0 +1,167 @@
+"""
+Tests fuer risiko.py - je Baustein mindestens ein Test.
+Start:  python -m unittest test_risiko.py -v
+Alles gruen ("OK") = die Risiko-Schicht verhaelt sich wie gedacht.
+"""
+import datetime as dt
+import tempfile
+import unittest
+from pathlib import Path
+
+import pandas as pd
+
+from risiko import (Order, Position, RisikoEinstellungen, RisikoManager, atr,
+                    lade_termine)
+
+HEUTE = dt.date(2026, 11, 17)
+
+
+def kauf(ticker="SPY", kurs=100.0, stop=95.0, markt="Aktien USA", strategie="Test"):
+    return Order(ticker, +1, kurs, stop=stop, markt=markt, strategie=strategie)
+
+
+class TestRisiko(unittest.TestCase):
+    def setUp(self):
+        self.rm = RisikoManager(RisikoEinstellungen())
+        self.rm.update(HEUTE, 10_000)
+
+    # 1 Dynamic Position Sizing
+    def test_1_groesse_aus_risiko_und_stop(self):
+        # 1 % von 10.000 = 100 Risiko, Stopabstand 5 -> 20 Stueck
+        self.assertEqual(self.rm.positionsgroesse(10_000, 100, 95), 20)
+        # Weiter Stop (hohe Volatilitaet) -> kleinere Position
+        self.assertEqual(self.rm.positionsgroesse(10_000, 100, 90), 10)
+        # Sehr enger Stop -> Deckel max_positionswert 30 % = 30 Stueck
+        self.assertEqual(self.rm.positionsgroesse(10_000, 100, 99.9), 30)
+
+    # 2 Daily Loss Circuit Breaker
+    def test_2_tagesverlust_stoppt_neue_trades(self):
+        self.rm.update(HEUTE + dt.timedelta(days=1), 9_600)       # -4 % an einem Tag
+        e = self.rm.pruefe_order(kauf(), HEUTE + dt.timedelta(days=1), {}, 9_600)
+        self.assertFalse(e.erlaubt)
+        self.assertIn("Tagesverlust", e.gruende[0])
+        # Verkaufen bleibt erlaubt
+        self.assertTrue(self.rm.pruefe_order(Order("SPY", -1, 100, oeffnet=False),
+                                             HEUTE + dt.timedelta(days=1), {}, 9_600).erlaubt)
+        # Nach der Pause wieder frei
+        self.assertTrue(self.rm.pruefe_order(kauf(), HEUTE + dt.timedelta(days=3), {}, 9_600).erlaubt)
+
+    # 3 Volatility-Aware Stops
+    def test_3_stop_folgt_volatilitaet(self):
+        self.assertEqual(self.rm.stop_kurs(100, 2), 94)          # 3 x ATR 2
+        self.assertEqual(self.rm.stop_kurs(100, 4), 88)          # doppelte Vola, doppelter Abstand
+        self.assertEqual(self.rm.stop_kurs(100, 2, richtung=-1), 106)
+        p = Position("SPY", 10, 100, 94)
+        self.rm.nachziehen(p, 110, 2)
+        self.assertEqual(p.stop, 104)                            # nachgezogen
+        self.rm.nachziehen(p, 101, 2)
+        self.assertEqual(p.stop, 104)                            # nie zurueck
+        h = pd.Series([11, 12, 13.0]); l = pd.Series([9, 10, 11.0]); c = pd.Series([10, 11, 12.0])
+        self.assertAlmostEqual(atr(h, l, c, 2).iloc[-1], 2.0)
+
+    # 4 Maximum Drawdown Guardian
+    def test_4_drawdown_halbiert_und_sperrt(self):
+        self.rm.e.max_tagesverlust = 1.0                          # Tagesverlust-Sperre hier ausblenden
+        self.rm.update(HEUTE + dt.timedelta(days=1), 11_000)    # neuer Hoechststand
+        self.rm.update(HEUTE + dt.timedelta(days=10), 9_800)    # -10,9 %
+        e = self.rm.pruefe_order(kauf(), HEUTE + dt.timedelta(days=11), {}, 9_800)
+        self.assertTrue(e.erlaubt)
+        self.assertEqual(e.menge, 9)                             # halbes Risiko: 49 / 5 = 9
+        self.rm.update(HEUTE + dt.timedelta(days=20), 8_700)    # -20,9 %
+        self.assertFalse(self.rm.pruefe_order(kauf(), HEUTE + dt.timedelta(days=21), {}, 8_700).erlaubt)
+        self.rm.drawdown_entsperren()
+        self.assertTrue(self.rm.pruefe_order(kauf(), HEUTE + dt.timedelta(days=21), {}, 8_700).erlaubt)
+
+    # 5 Correlation Risk Manager
+    def test_5_klumpenrisiko(self):
+        korr = pd.DataFrame([[1, 0.9, 0.1], [0.9, 1, 0.1], [0.1, 0.1, 1]],
+                            index=["SPY", "QQQ", "GLD"], columns=["SPY", "QQQ", "GLD"])
+        pos = {"SPY": Position("SPY", 30, 100, 95, "Aktien USA", "Test")}   # Risiko 150
+        # QQQ haengt an SPY: gemeinsam max 2 % = 200 -> nur noch 50 frei -> 10 Stueck
+        e = self.rm.pruefe_order(kauf("QQQ", markt="Tech"), HEUTE, pos, 10_000, korrelationen=korr)
+        self.assertEqual(e.menge, 10)
+        # GLD ist unabhaengig -> volle 20 Stueck
+        e = self.rm.pruefe_order(kauf("GLD", markt="Rohstoffe"), HEUTE, pos, 10_000, korrelationen=korr)
+        self.assertEqual(e.menge, 20)
+
+    # 6 Spread Protection
+    def test_6_spread(self):
+        self.assertFalse(self.rm.pruefe_order(kauf(), HEUTE, {}, 10_000, spread=0.01).erlaubt)
+        self.assertFalse(self.rm.pruefe_order(kauf(), HEUTE, {}, 10_000, spread=0.004,
+                                              normaler_spread=0.001).erlaubt)
+        self.assertTrue(self.rm.pruefe_order(kauf(), HEUTE, {}, 10_000, spread=0.0015,
+                                             normaler_spread=0.001).erlaubt)
+
+    # 7 Slippage Protection
+    def test_7_slippage(self):
+        self.assertAlmostEqual(self.rm.limitkurs(kauf(kurs=100)), 101)
+        self.assertAlmostEqual(self.rm.limitkurs(Order("SPY", -1, 100)), 99)
+        self.assertTrue(self.rm.pruefe_fill(kauf(kurs=100), 100.8))
+        self.assertFalse(self.rm.pruefe_fill(kauf(kurs=100), 102))
+        self.assertEqual(self.rm.fehler_in_folge, 1)              # zaehlt als technischer Fehler
+
+    # 8 Event Risk Lock
+    def test_8_event_sperre(self):
+        with tempfile.TemporaryDirectory() as ordner:
+            datei = Path(ordner) / "termine.csv"
+            datei.write_text("datum;ereignis;wichtigkeit\n2026-12-09;FOMC;hoch\n2026-12-01;Kleinkram;niedrig\n",
+                             encoding="utf-8")
+            rm = RisikoManager(termine=lade_termine(datei))
+        rm.update(dt.date(2026, 12, 1), 10_000)
+        self.assertTrue(rm.pruefe_order(kauf(), dt.date(2026, 12, 1), {}, 10_000).erlaubt)  # niedrig zaehlt nicht
+        self.assertTrue(rm.pruefe_order(kauf(), dt.date(2026, 12, 7), {}, 10_000).erlaubt)
+        self.assertFalse(rm.pruefe_order(kauf(), dt.date(2026, 12, 8), {}, 10_000).erlaubt)  # Tag davor
+        self.assertFalse(rm.pruefe_order(kauf(), dt.date(2026, 12, 9), {}, 10_000).erlaubt)  # Termintag
+        self.assertTrue(rm.pruefe_order(kauf(), dt.date(2026, 12, 10), {}, 10_000).erlaubt)
+
+    # 9 Exposure Budgeting
+    def test_9_exposure_budget(self):
+        pos = {"QQQ": Position("QQQ", 50, 100, 99, "Aktien USA", "Test")}   # 5.000 = 50 % im Markt
+        e = self.rm.pruefe_order(kauf(), HEUTE, pos, 10_000)
+        self.assertEqual(e.menge, 10)                              # Markt max 60 % -> nur 1.000 frei
+        voll = {t: Position(t, 25, 100, 99, m, "Test")
+                for t, m in [("A", "x"), ("B", "y"), ("C", "z"), ("D", "w")]}  # 100 % investiert
+        self.assertFalse(self.rm.pruefe_order(kauf(markt="neu"), HEUTE, voll, 10_000).erlaubt)
+
+    # 10 Emergency Kill Switch
+    def test_10_kill_switch(self):
+        for _ in range(3):
+            self.rm.pruefe_kurs("SPY", float("nan"))
+        self.assertTrue(self.rm.ist_notaus())
+        self.assertFalse(self.rm.pruefe_order(kauf(), HEUTE, {}, 10_000).erlaubt)
+        self.assertFalse(self.rm.pruefe_order(Order("SPY", -1, 100, oeffnet=False), HEUTE, {}, 10_000).erlaubt)
+        self.rm.notaus_zuruecksetzen()
+        self.assertTrue(self.rm.pruefe_order(kauf(), HEUTE, {}, 10_000).erlaubt)
+
+    def test_10_kill_switch_datei_und_fehlerzaehler(self):
+        with tempfile.TemporaryDirectory() as ordner:
+            datei = Path(ordner) / "NOTAUS.txt"
+            rm = RisikoManager(notaus_datei=datei)
+            datei.write_text("von Hand")                           # manueller Notaus
+            self.assertTrue(rm.ist_notaus())
+            rm.notaus_zuruecksetzen()
+            self.assertFalse(datei.exists())
+
+            def kaputte_order():
+                raise ConnectionError("Broker nicht erreichbar")
+            for _ in range(3):
+                rm.sicher_ausfuehren(kaputte_order)
+            self.assertTrue(rm.ist_notaus())
+            self.assertTrue(datei.exists())                        # bleibt auch nach Neustart bestehen
+            self.assertTrue(RisikoManager(notaus_datei=datei).ist_notaus())
+
+    def test_ohne_stop_kein_einstieg(self):
+        self.assertFalse(self.rm.pruefe_order(Order("SPY", 1, 100), HEUTE, {}, 10_000).erlaubt)
+
+
+class TestBacktestDemo(unittest.TestCase):
+    def test_demo_laeuft(self):
+        import backtest_mit_risiko as b
+        daten = b.demo_daten(list(b.WERTE), "2015-01-01", tage=800)
+        df = b.backtest(daten, RisikoManager())
+        self.assertEqual(len(df), 800)
+        self.assertTrue((df["konto"] > 0).all())
+
+
+if __name__ == "__main__":
+    unittest.main()

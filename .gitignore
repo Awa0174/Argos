@@ -1,0 +1,37 @@
+# Python-Umgebung und Zwischenablagen
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Zugangsdaten - niemals ins Repo
+.env
+*.env
+*.key
+secrets*
+zugangsdaten*
+
+# Ergebnisse und Zustaende aus Laeufen (entstehen lokal neu)
+NOTAUS.txt
+holdout_tresor.json
+tresor.json
+paper_konto.csv
+paper_protokoll.csv
+paper_zustand.json
+risiko_protokoll.txt
+signale_bericht.txt
+validierung_bericht.txt
+vorhersagen.csv
+vorhersagen_ausgang.csv
+*_bericht.txt
+*_protokoll.*
+*.log
+
+# Heruntergeladene Kursdaten und Caches
+daten/
+cache/
+*.parquet
+*.pkl
+
+# Sicherungskopien
+*_vorher.py

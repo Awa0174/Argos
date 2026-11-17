@@ -1,0 +1,593 @@
+"""
+Validierungs-Schicht fuer die Trading-KI
+========================================
+
+Frage, die diese Datei beantwortet: Hat eine Strategie einen ECHTEN Vorteil,
+oder sieht sie nur zufaellig gut aus?
+
+Die Bausteine (Nummern wie in deiner Liste, Kategorie B):
+  11 Historical Replay Engine        -> simuliere(), daten_bis(), pruefe_lookahead()
+  12 Walk-Forward Optimization       -> walk_forward()
+  13 Monte-Carlo Trade Simulator     -> monte_carlo()
+  14 Transaction Cost Simulator      -> KostenModell, kosten_stresstest()
+  15 Strategy Benchmarking           -> benchmark_tabelle(), vorteil_gegen()
+  16 Out-of-Sample Testing           -> teile_holdout(), HoldoutTresor
+  18 Prediction Memory               -> eigene Datei vorhersagen.py
+  19 Statistical Significance        -> sharpe_test(), deflated_sharpe(), zufallstest()
+  20 Strategy Decay Detector         -> verfall_pruefen()
+  (17 Paper Trading kommt separat.)
+
+Wie eine Strategie hier aussieht
+--------------------------------
+Eine Strategie ist eine Funktion   strategie(daten, params) -> gewichte
+  daten    : dict  Ticker -> DataFrame mit Open, High, Low, Close (wie in backtest_mit_risiko.py)
+  params   : dict  z. B. {"sma": 200}
+  gewichte : DataFrame (Zeilen = Tage, Spalten = Ticker), Zielanteil am Konto,
+             entschieden mit dem SCHLUSSKURS dieses Tages. 0.25 = 25 % des Kontos in diesem Wert.
+Gehandelt wird erst am naechsten Morgen zur Eroeffnung. Das erledigt simuliere().
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+from statistics import NormalDist
+from typing import Callable
+
+import numpy as np
+import pandas as pd
+
+TAGE_PRO_JAHR = 252
+_N = NormalDist()            # Standard-Normalverteilung (fuer p-Werte)
+
+
+# ===========================================================================
+# Kennzahlen (als Zahlen, damit man damit rechnen kann)
+# ===========================================================================
+def kennzahlen(renditen: pd.Series) -> dict:
+    """Tagesrenditen -> wichtigste Kennzahlen. Gleiche Formeln wie in erster_backtest.py."""
+    r = renditen.dropna()
+    if len(r) < 2:
+        return {"CAGR": np.nan, "Vola": np.nan, "Sharpe": np.nan, "MaxDD": np.nan, "Tage": len(r)}
+    equity = (1 + r).cumprod()
+    jahre = len(r) / TAGE_PRO_JAHR
+    std = r.std()
+    return {
+        "CAGR": equity.iloc[-1] ** (1 / jahre) - 1 if equity.iloc[-1] > 0 else -1.0,
+        "Vola": std * math.sqrt(TAGE_PRO_JAHR),
+        "Sharpe": r.mean() / std * math.sqrt(TAGE_PRO_JAHR) if std > 0 else 0.0,
+        "MaxDD": (equity / equity.cummax() - 1).min(),
+        "Tage": len(r),
+    }
+
+
+def sharpe(renditen: pd.Series) -> float:
+    """Jahres-Sharpe ohne risikofreien Zins."""
+    r = renditen.dropna()
+    s = r.std()
+    return float(r.mean() / s * math.sqrt(TAGE_PRO_JAHR)) if s > 0 else 0.0
+
+
+def zeige(tabelle: pd.DataFrame) -> str:
+    """Huebsche Ausgabe: Prozente als Prozent, Sharpe mit 2 Stellen."""
+    t = tabelle.copy().astype(object)
+    for spalte in t.columns:
+        for zeile in t.index:
+            v = tabelle.loc[zeile, spalte]
+            if isinstance(v, (float, np.floating)) and not pd.isna(v):
+                if spalte in ("CAGR", "Vola", "MaxDD", "Kosten/Jahr") or zeile in ("CAGR", "Vola", "MaxDD"):
+                    t.loc[zeile, spalte] = f"{v:7.2%}"
+                else:
+                    t.loc[zeile, spalte] = f"{v:7.2f}"
+    return t.to_string()
+
+
+# ===========================================================================
+# 14  Transaction Cost Simulator
+# ===========================================================================
+@dataclass
+class KostenModell:
+    """Alle Kosten eines Trades. Prozentwerte als Dezimalzahl (0.001 = 0,1 %).
+
+    Standardwerte = grobe Annahme fuer grosse US-ETFs bei einem Online-Broker.
+    Lieber zu hoch als zu niedrig ansetzen!"""
+    gebuehr_prozent: float = 0.0005    # Provision in % vom Ordervolumen
+    gebuehr_fix: float = 1.0           # feste Gebuehr pro Order (in Konto-Waehrung)
+    spread: float = 0.0004             # Abstand Geld/Brief. Pro Kauf ODER Verkauf zahlst du die Haelfte
+    slippage: float = 0.0005           # Kurs bewegt sich gegen dich, bis die Order ausgefuehrt ist
+    finanzierung_pa: float = 0.06      # Zins pro Jahr auf geliehenes Geld (nur bei Hebel > 100 %)
+    leihgebuehr_pa: float = 0.01       # Gebuehr pro Jahr fuer Leerverkaeufe (negative Gewichte)
+    konto: float = 10_000              # Kontogroesse, um feste Gebuehren in % umzurechnen
+
+    def satz(self) -> float:
+        """Prozentuale Kosten pro Kauf oder Verkauf (ohne Fixgebuehr)."""
+        return self.gebuehr_prozent + self.spread / 2 + self.slippage
+
+    def mal(self, faktor: float) -> "KostenModell":
+        """Kopie mit allen Kosten mal faktor (fuer den Stresstest)."""
+        return KostenModell(self.gebuehr_prozent * faktor, self.gebuehr_fix * faktor,
+                            self.spread * faktor, self.slippage * faktor,
+                            self.finanzierung_pa * faktor, self.leihgebuehr_pa * faktor, self.konto)
+
+
+KEINE_KOSTEN = KostenModell(0, 0, 0, 0, 0, 0)
+
+
+# ===========================================================================
+# 11  Historical Replay Engine
+# ===========================================================================
+def daten_bis(daten: dict[str, pd.DataFrame], datum) -> dict[str, pd.DataFrame]:
+    """Nur das, was am Abend von 'datum' bekannt war (inklusive Schlusskurs dieses Tages)."""
+    return {t: df.loc[:datum] for t, df in daten.items()}
+
+
+def daten_zwischen(daten: dict[str, pd.DataFrame], von=None, bis=None) -> dict[str, pd.DataFrame]:
+    return {t: df.loc[von:bis] for t, df in daten.items()}
+
+
+@dataclass
+class Simulation:
+    renditen: pd.Series          # Tagesrendite des Kontos NACH Kosten
+    brutto: pd.Series            # Tagesrendite VOR Kosten
+    kosten: pd.Series            # Kosten pro Tag (Anteil am Konto)
+    gewichte: pd.DataFrame       # tatsaechlich gehaltene Gewichte (ab Eroeffnung)
+    trades: int                  # Anzahl Orders
+
+    @property
+    def kosten_pro_jahr(self) -> float:
+        return float(self.kosten.mean() * TAGE_PRO_JAHR)
+
+
+def simuliere(daten: dict[str, pd.DataFrame], ziel_gewichte: pd.DataFrame,
+              kosten: KostenModell | None = None, ausfuehrung: str = "open") -> Simulation:
+    """Spielt Zielgewichte zeitlich korrekt ab.
+
+    Ablauf je Tag t:
+      - Abends (Schluss t-1) hat die Strategie Gewichte entschieden.
+      - Ueber Nacht halten wir noch die ALTEN Gewichte (Kursluecke Schluss t-1 -> Eroeffnung t).
+      - Zur Eroeffnung t wird umgeschichtet (Kosten!), danach gelten die neuen Gewichte bis Schluss t.
+    ausfuehrung="close": vereinfacht, Handel zum Schlusskurs des Signaltags (wie erster_backtest.py).
+    """
+    kosten = kosten or KostenModell()
+    ticker = list(ziel_gewichte.columns)
+    close = pd.DataFrame({t: daten[t]["Close"] for t in ticker}).reindex(ziel_gewichte.index)
+    opn = pd.DataFrame({t: daten[t]["Open"] for t in ticker}).reindex(ziel_gewichte.index)
+
+    neu = ziel_gewichte.shift(1).fillna(0.0)           # abends entschieden -> morgens gehandelt
+    alt = neu.shift(1).fillna(0.0)
+    if ausfuehrung == "open":
+        luecke = (opn / close.shift(1) - 1).fillna(0.0)     # Schluss gestern -> Eroeffnung heute
+        tagsueber = (close / opn - 1).fillna(0.0)           # Eroeffnung -> Schluss
+        brutto = (1 + (alt * luecke).sum(axis=1)) * (1 + (neu * tagsueber).sum(axis=1)) - 1
+    elif ausfuehrung == "close":
+        brutto = (neu * close.pct_change().fillna(0.0)).sum(axis=1)
+    else:
+        raise ValueError("ausfuehrung muss 'open' oder 'close' sein")
+
+    umschichtung = (neu - alt).abs()
+    anzahl_orders = (umschichtung > 1e-9).sum(axis=1)
+    k = umschichtung.sum(axis=1) * kosten.satz()                       # Gebuehr %, Spread, Slippage
+    k += anzahl_orders * kosten.gebuehr_fix / kosten.konto             # feste Gebuehren
+    hebel = (neu.abs().sum(axis=1) - 1).clip(lower=0)
+    k += hebel * kosten.finanzierung_pa / TAGE_PRO_JAHR                # Finanzierung
+    k += (-neu.clip(upper=0)).sum(axis=1) * kosten.leihgebuehr_pa / TAGE_PRO_JAHR   # Leerverkauf
+
+    return Simulation(renditen=brutto - k, brutto=brutto, kosten=k, gewichte=neu,
+                      trades=int(anzahl_orders.sum()))
+
+
+def pruefe_lookahead(strategie: Callable, daten: dict[str, pd.DataFrame], params: dict,
+                     stichproben: int = 15, seed: int = 0) -> list[str]:
+    """Findet 'Blick in die Zukunft' (Look-ahead-Bias), den haeufigsten Backtest-Fehler.
+
+    Idee: Das Gewicht fuer Tag t muss gleich sein, egal ob die Strategie die
+    GANZE Historie sieht oder nur die Daten bis t. Ist es anders, hat die Strategie
+    Daten nach t benutzt. Rueckgabe: Liste der Abweichungen (leer = alles in Ordnung)."""
+    voll = strategie(daten, params)
+    rng = np.random.default_rng(seed)
+    index = voll.index
+    kandidaten = rng.choice(np.arange(len(index) // 4, len(index) - 1),
+                            size=min(stichproben, len(index) // 2), replace=False)
+    fehler = []
+    for i in sorted(kandidaten):
+        datum = index[i]
+        teil = strategie(daten_bis(daten, datum), params)
+        a, b = voll.loc[datum].fillna(0), teil.loc[datum].fillna(0)
+        if not np.allclose(a.values, b.values, atol=1e-9):
+            fehler.append(f"{datum.date()}: mit allen Daten {a.round(4).to_dict()}, "
+                          f"nur bis zu diesem Tag {b.round(4).to_dict()}")
+    return fehler
+
+
+# ===========================================================================
+# 16  Out-of-Sample Testing
+# ===========================================================================
+def teile_holdout(daten: dict[str, pd.DataFrame], anteil: float = 0.2):
+    """Letzte 'anteil' der Zeit wegschliessen. Rueckgabe: (entwicklungs_daten, holdout_start).
+    Alles Forschen (12, 13, 15, 19) passiert NUR mit entwicklungs_daten."""
+    index = next(iter(daten.values())).index
+    start = index[int(len(index) * (1 - anteil))]
+    entwicklung = {t: df.loc[df.index < start] for t, df in daten.items()}
+    return entwicklung, start
+
+
+class HoldoutTresor:
+    """Merkt sich in einer Datei, wie oft der Holdout schon angeschaut wurde.
+
+    Der Holdout ist nur beim ERSTEN Blick ein ehrlicher Test. Wer danach die
+    Strategie aendert und wieder schaut, optimiert auf den Holdout - dann ist er
+    wertlos. Der Tresor verhindert das nicht technisch, macht es aber sichtbar."""
+
+    def __init__(self, pfad: str | Path = "holdout_tresor.json"):
+        self.pfad = Path(pfad)
+
+    def _lesen(self) -> list[dict]:
+        if self.pfad.exists():
+            return json.loads(self.pfad.read_text(encoding="utf-8"))
+        return []
+
+    def bisherige_blicke(self) -> list[dict]:
+        return self._lesen()
+
+    def oeffnen(self, strategie_name: str, params: dict, holdout_start, ergebnis: dict) -> list[str]:
+        """Eintrag schreiben. Rueckgabe: Warnungen (leer = erster, ehrlicher Blick)."""
+        eintraege = self._lesen()
+        fingerabdruck = hashlib.sha256(
+            json.dumps([strategie_name, params], sort_keys=True, default=str).encode()).hexdigest()[:12]
+        warnungen = []
+        gleiche = [e for e in eintraege if e["fingerabdruck"] == fingerabdruck]
+        if gleiche:
+            warnungen.append(f"Genau diese Strategie wurde schon am {gleiche[0]['zeit']} auf dem Holdout "
+                             f"getestet. Das Ergebnis ist dasselbe - schau nicht so oft hin.")
+        elif eintraege:
+            warnungen.append(f"Der Holdout wurde schon {len(eintraege)}x angeschaut (andere Strategien/Parameter). "
+                             f"Er ist nicht mehr unberuehrt. Ehrlich waere: neue Daten abwarten (Paper Trading).")
+        eintraege.append({
+            "zeit": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "strategie": strategie_name, "params": params, "fingerabdruck": fingerabdruck,
+            "holdout_start": str(holdout_start)[:10],
+            "ergebnis": {k: (round(float(v), 4) if isinstance(v, (int, float, np.floating)) else v)
+                         for k, v in ergebnis.items()},
+        })
+        self.pfad.write_text(json.dumps(eintraege, indent=2, ensure_ascii=False), encoding="utf-8")
+        return warnungen
+
+
+# ===========================================================================
+# 12  Walk-Forward Optimization
+# ===========================================================================
+def parameter_gitter(**werte) -> list[dict]:
+    """parameter_gitter(sma=[100, 200], x=[1, 2]) -> alle 4 Kombinationen als dicts."""
+    namen = list(werte)
+    kombis = [{}]
+    for n in namen:
+        kombis = [{**k, n: v} for k in kombis for v in werte[n]]
+    return kombis
+
+
+@dataclass
+class WalkForwardErgebnis:
+    tabelle: pd.DataFrame                  # eine Zeile pro Fenster
+    oos_renditen: pd.Series                # alle Testfenster aneinandergehaengt
+    renditen_je_param: dict                # vollstaendige Renditen je Parameter (fuer 19)
+    anzahl_versuche: int
+
+    @property
+    def effizienz(self) -> float:
+        """OOS-Sharpe / In-Sample-Sharpe. Unter ca. 0,5: starke Ueberanpassung."""
+        is_s = self.tabelle["Sharpe_Training"].mean()
+        return float(self.tabelle["Sharpe_Test"].mean() / is_s) if is_s > 0 else float("nan")
+
+    @property
+    def parameter_stabil(self) -> bool:
+        """Wurde in den meisten Fenstern derselbe Parameter gewaehlt?"""
+        haeufigster = self.tabelle["bester_Param"].value_counts().iloc[0]
+        return haeufigster / len(self.tabelle) >= 0.5
+
+
+def walk_forward(bewerte: Callable[[dict], pd.Series], gitter: list[dict],
+                 index: pd.DatetimeIndex, training_jahre: float = 4, test_jahre: float = 1,
+                 vorlauf_tage: int = 0, verankert: bool = False,
+                 ziel: Callable[[pd.Series], float] = sharpe) -> WalkForwardErgebnis:
+    """Optimieren auf Training, pruefen auf dem direkt folgenden Test-Zeitraum, weiterschieben.
+
+    bewerte(params) -> Tagesrenditen ueber die GANZE Zeit (Strategie ist kausal, siehe
+    pruefe_lookahead). Wir rechnen jeden Parameter EINMAL und schneiden dann Fenster heraus.
+    vorlauf_tage: am Anfang ueberspringen (z. B. 200 Tage, bis der SMA existiert).
+    verankert=True: Training beginnt immer am Anfang (waechst), sonst rollendes Fenster.
+
+    |---- Training ----|- Test -|
+         |---- Training ----|- Test -|
+              |---- Training ----|- Test -|      -> Testteile zusammen = ehrliche OOS-Kurve
+    """
+    cache = {json.dumps(p, sort_keys=True): bewerte(p) for p in gitter}
+    tr, te = int(training_jahre * TAGE_PRO_JAHR), int(test_jahre * TAGE_PRO_JAHR)
+    zeilen, oos = [], []
+    start = vorlauf_tage
+    while start + tr + te <= len(index):
+        t_von = vorlauf_tage if verankert else start
+        train = index[t_von:start + tr]
+        test = index[start + tr:start + tr + te]
+        werte = {k: ziel(r.loc[train[0]:train[-1]]) for k, r in cache.items()}
+        bester = max(werte, key=werte.get)
+        r_test = cache[bester].loc[test[0]:test[-1]]
+        oos.append(r_test)
+        zeilen.append({
+            "Training": f"{train[0].date()} bis {train[-1].date()}",
+            "Test": f"{test[0].date()} bis {test[-1].date()}",
+            "bester_Param": bester,
+            "Sharpe_Training": werte[bester],
+            "Sharpe_Test": ziel(r_test),
+        })
+        start += te
+    if not zeilen:
+        raise ValueError("Zu wenig Daten fuer ein einziges Training+Test-Fenster. "
+                         "training_jahre/test_jahre verkleinern.")
+    return WalkForwardErgebnis(pd.DataFrame(zeilen), pd.concat(oos), cache, len(gitter))
+
+
+# ===========================================================================
+# 13  Monte-Carlo Trade Simulator
+# ===========================================================================
+def _block_stichprobe(n: int, laenge: int, block: int, rng) -> np.ndarray:
+    """Indizes fuer einen Block-Bootstrap: zufaellige Bloecke aus der Historie aneinanderreihen.
+    Bloecke statt Einzeltage, damit ruhige und hektische Phasen zusammenbleiben."""
+    starts = rng.integers(0, n - block + 1, size=math.ceil(laenge / block))
+    return (starts[:, None] + np.arange(block)[None, :]).ravel()[:laenge]
+
+
+def monte_carlo(renditen: pd.Series, durchlaeufe: int = 2000, jahre: float | None = None,
+                block: int = 20, seed: int = 0) -> pd.DataFrame:
+    """Wuerfelt aus den echten Tagesrenditen viele moegliche andere Verlaeufe.
+    Rueckgabe: eine Zeile pro Durchlauf mit CAGR, MaxDD, Endwert (Startwert 1)."""
+    r = renditen.dropna().values
+    laenge = int((jahre or len(r) / TAGE_PRO_JAHR) * TAGE_PRO_JAHR)
+    rng = np.random.default_rng(seed)
+    ergebnisse = np.empty((durchlaeufe, 3))
+    for i in range(durchlaeufe):
+        pfad = np.cumprod(1 + r[_block_stichprobe(len(r), laenge, block, rng)])
+        maxdd = (pfad / np.maximum.accumulate(pfad) - 1).min()
+        ergebnisse[i] = (pfad[-1] ** (TAGE_PRO_JAHR / laenge) - 1, maxdd, pfad[-1])
+    return pd.DataFrame(ergebnisse, columns=["CAGR", "MaxDD", "Endwert"])
+
+
+def monte_carlo_bericht(mc: pd.DataFrame, dd_grenze: float = 0.20) -> dict:
+    """Die wichtigsten Antworten aus der Monte-Carlo-Wolke.
+    dd_grenze: z. B. dd_sperre aus RisikoEinstellungen -> wie oft wuerde sie ausloesen?"""
+    return {
+        "CAGR Median": mc["CAGR"].median(),
+        "CAGR schlechteste 5 %": mc["CAGR"].quantile(0.05),
+        "MaxDD Median": mc["MaxDD"].median(),
+        "MaxDD schlechteste 5 %": mc["MaxDD"].quantile(0.05),
+        "MaxDD schlechteste 1 %": mc["MaxDD"].quantile(0.01),
+        "Wahrscheinlichkeit Verlust": (mc["Endwert"] < 1).mean(),
+        f"Wahrscheinlichkeit Drawdown > {dd_grenze:.0%}": (mc["MaxDD"] < -dd_grenze).mean(),
+    }
+
+
+# ===========================================================================
+# 19  Statistical Significance Analyzer
+# ===========================================================================
+@dataclass
+class Signifikanz:
+    sharpe_jahr: float
+    p_wert: float          # Wahrscheinlichkeit, so ein Ergebnis OHNE echten Vorteil zu sehen
+    beschreibung: str
+
+    @property
+    def signifikant(self) -> bool:
+        return self.p_wert < 0.05
+
+
+def _sharpe_standardfehler(r: np.ndarray, sr: float) -> float:
+    """Standardfehler des (Tages-)Sharpe nach Lo (2002) / Mertens (2002).
+    Beruecksichtigt Schiefe und dicke Enden - beides typisch fuer Renditen."""
+    schiefe = pd.Series(r).skew()
+    woelbung = pd.Series(r).kurt() + 3          # pandas liefert "Exzess"-Kurtosis
+    return math.sqrt(max(1e-12, (1 - schiefe * sr + (woelbung - 1) / 4 * sr ** 2) / (len(r) - 1)))
+
+
+def sharpe_test(renditen: pd.Series, sharpe_schwelle_jahr: float = 0.0) -> Signifikanz:
+    """Probabilistic Sharpe Ratio: Ist der Sharpe wirklich groesser als die Schwelle?"""
+    r = renditen.dropna().values
+    sr = r.mean() / r.std(ddof=1) if r.std() > 0 else 0.0
+    sr0 = sharpe_schwelle_jahr / math.sqrt(TAGE_PRO_JAHR)
+    z = (sr - sr0) / _sharpe_standardfehler(r, sr)
+    p = 1 - _N.cdf(z)
+    return Signifikanz(sr * math.sqrt(TAGE_PRO_JAHR), p,
+                       f"Sharpe {sr * math.sqrt(TAGE_PRO_JAHR):.2f} ueber {len(r) / TAGE_PRO_JAHR:.1f} Jahre")
+
+
+def deflated_sharpe(renditen: pd.Series, sharpes_aller_versuche: list[float]) -> Signifikanz:
+    """Deflated Sharpe Ratio (Bailey & Lopez de Prado, 2014).
+
+    Problem: Wer 50 Varianten testet und die beste nimmt, findet IMMER etwas Gutes -
+    auch bei reinem Zufall. Die DSR hebt deshalb die Huerde an: Erwartet wird der
+    Sharpe, den der beste von N Zufallsversuchen haette. Erst darueber zaehlt es.
+    sharpes_aller_versuche: Jahres-Sharpes ALLER getesteten Varianten (auch der schlechten!)."""
+    n = len(sharpes_aller_versuche)
+    if n <= 1:
+        return sharpe_test(renditen)
+    var = float(np.var(np.array(sharpes_aller_versuche) / math.sqrt(TAGE_PRO_JAHR), ddof=1))
+    gamma = 0.5772156649                                      # Euler-Mascheroni-Konstante
+    erwartetes_maximum = math.sqrt(var) * ((1 - gamma) * _N.inv_cdf(1 - 1 / n)
+                                           + gamma * _N.inv_cdf(1 - 1 / (n * math.e)))
+    ergebnis = sharpe_test(renditen, erwartetes_maximum * math.sqrt(TAGE_PRO_JAHR))
+    ergebnis.beschreibung += (f", Huerde wegen {n} Versuchen: Sharpe "
+                              f"{erwartetes_maximum * math.sqrt(TAGE_PRO_JAHR):.2f}")
+    return ergebnis
+
+
+def zufallstest(daten: dict[str, pd.DataFrame], gewichte: pd.DataFrame,
+                kosten: KostenModell | None = None, durchlaeufe: int = 500,
+                seed: int = 0) -> Signifikanz:
+    """Zufalls-Timing-Test: Gleiche Strategie, aber die Signale zeitlich zufaellig verschoben.
+
+    Investitionsquote, Anzahl Trades und Haltedauer bleiben gleich, nur das TIMING ist
+    Zufall. Ist die echte Strategie nicht klar besser als die meisten Zufallsversionen,
+    steckt der Gewinn im Markt (z. B. 'Aktien steigen meistens'), nicht im Timing."""
+    rng = np.random.default_rng(seed)
+    echt = sharpe(simuliere(daten, gewichte, kosten).renditen)
+    n = len(gewichte)
+    besser_oder_gleich = 0
+    for _ in range(durchlaeufe):
+        verschiebung = int(rng.integers(n // 10, n - n // 10))
+        zufall = pd.DataFrame(np.roll(gewichte.fillna(0).values, verschiebung, axis=0),
+                              index=gewichte.index, columns=gewichte.columns)
+        if sharpe(simuliere(daten, zufall, kosten).renditen) >= echt:
+            besser_oder_gleich += 1
+    p = (besser_oder_gleich + 1) / (durchlaeufe + 1)
+    return Signifikanz(echt, p, f"{besser_oder_gleich} von {durchlaeufe} Zufalls-Timings waren gleich gut oder besser")
+
+
+def vorteil_gegen(a: pd.Series, b: pd.Series, durchlaeufe: int = 2000, block: int = 20,
+                  seed: int = 0) -> Signifikanz:
+    """Ist Strategie a wirklich besser als Benchmark b (Sharpe-Differenz)?
+    Gepaarter Block-Bootstrap: dieselben Tage fuer beide ziehen, Differenz messen."""
+    df = pd.concat([a, b], axis=1).dropna()
+    x, y = df.iloc[:, 0].values, df.iloc[:, 1].values
+    def _sr(v):
+        s = v.std()
+        return v.mean() / s * math.sqrt(TAGE_PRO_JAHR) if s > 0 else 0.0
+    echt = _sr(x) - _sr(y)
+    rng = np.random.default_rng(seed)
+    diffs = np.empty(durchlaeufe)
+    for i in range(durchlaeufe):
+        idx = _block_stichprobe(len(x), len(x), block, rng)
+        diffs[i] = _sr(x[idx]) - _sr(y[idx])
+    p = float((diffs <= 0).mean())
+    return Signifikanz(echt, p, f"Sharpe-Unterschied {echt:+.2f}")
+
+
+# ===========================================================================
+# 15  Strategy Benchmarking
+# ===========================================================================
+def benchmark_tabelle(kandidaten: dict[str, pd.Series], kosten_je: dict[str, float] | None = None) -> pd.DataFrame:
+    """Kennzahlen aller Kandidaten nebeneinander, gleicher Zeitraum fuer alle."""
+    gemeinsam = pd.concat(kandidaten, axis=1).dropna()
+    zeilen = {name: kennzahlen(gemeinsam[name]) for name in kandidaten}
+    t = pd.DataFrame(zeilen).T
+    if kosten_je:
+        t["Kosten/Jahr"] = pd.Series(kosten_je)
+    return t
+
+
+# 14 (Teil 2)
+def kosten_stresstest(strategie: Callable, daten: dict[str, pd.DataFrame], params: dict,
+                      kosten: KostenModell, faktoren=(0, 1, 2, 3)) -> pd.DataFrame:
+    """Wie aendert sich das Ergebnis, wenn alles doppelt oder dreimal so teuer ist?
+    Bricht der Vorteil schon bei 2x zusammen, ist er zu duenn fuer die echte Welt."""
+    g = strategie(daten, params)
+    zeilen = {}
+    for f in faktoren:
+        sim = simuliere(daten, g, kosten.mal(f))
+        zeilen[f"Kosten x{f}"] = {**kennzahlen(sim.renditen), "Kosten/Jahr": sim.kosten_pro_jahr}
+    return pd.DataFrame(zeilen).T
+
+
+# ===========================================================================
+# 20  Strategy Decay Detector
+# ===========================================================================
+def _cusum_schwelle(k: float, fehlalarm_tage: float) -> float:
+    """Schwelle h, sodass ohne echten Verfall im Schnitt erst nach 'fehlalarm_tage' ein
+    Fehlalarm kommt (Naeherung von Siegmund fuer den CUSUM-Test)."""
+    lo, hi = 0.01, 1e4
+    for _ in range(200):
+        h = (lo + hi) / 2
+        x = 2 * k * h
+        arl0 = (math.exp(x) - x - 1) / (2 * k * k)
+        lo, hi = (h, hi) if arl0 < fehlalarm_tage else (lo, h)
+    return (lo + hi) / 2
+
+
+@dataclass
+class VerfallErgebnis:
+    status: str                    # "ok", "beobachten" oder "abschalten"
+    gruende: list[str]
+    rollender_sharpe: pd.Series
+    cusum: pd.Series
+    schwelle: float
+    erwartete_erkennung_tage: float
+
+    def __str__(self):
+        return f"{self.status.upper()}: " + ("; ".join(self.gruende) or "keine Auffaelligkeit")
+
+
+def verfall_pruefen(live_renditen: pd.Series, backtest_renditen: pd.Series,
+                    fenster: int = 126, fehlalarm_jahre: float = 10,
+                    max_dd_grenze: float | None = None) -> VerfallErgebnis:
+    """Laesst die Strategie nach? Vergleicht neue Renditen (Paper/Live oder spaeterer Zeitraum)
+    mit dem, was der Backtest versprochen hat.
+
+    Drei Signale:
+      1. CUSUM: summiert, wie stark die Renditen Tag fuer Tag hinter der Erwartung bleiben.
+         Ueber der Schwelle -> 'abschalten'. Halbe Schwelle -> 'beobachten'.
+      2. Rollender Sharpe ueber 'fenster' Tage unter 0 -> 'beobachten'.
+      3. Drawdown groesser als max_dd_grenze (z. B. schlechteste 1 % aus Monte-Carlo) -> 'abschalten'.
+    """
+    mu, sigma = backtest_renditen.mean(), backtest_renditen.std()
+    r = live_renditen.dropna()
+    gruende = []
+    status = "ok"
+    if mu <= 0 or sigma <= 0:
+        return VerfallErgebnis("abschalten", ["Backtest hatte gar keinen positiven Vorteil"],
+                               pd.Series(dtype=float), pd.Series(dtype=float), float("nan"), float("nan"))
+    k = mu / sigma / 2              # halber Weg zwischen "Vorteil wie im Backtest" und "kein Vorteil"
+    h = _cusum_schwelle(k, fehlalarm_jahre * TAGE_PRO_JAHR)
+    x = 2 * k * h
+    erkennung = (math.exp(-x) + x - 1) / (2 * k * k)    # mittlere Tage bis Alarm, wenn Vorteil = 0
+
+    z = (mu - r) / sigma - k
+    s, werte = 0.0, []
+    for v in z.values:
+        s = max(0.0, s + v)
+        werte.append(s)
+    cusum = pd.Series(werte, index=r.index)
+    rollend = r.rolling(fenster).mean() / r.rolling(fenster).std() * math.sqrt(TAGE_PRO_JAHR)
+
+    if len(cusum) and cusum.iloc[-1] > h:
+        status = "abschalten"
+        gruende.append(f"CUSUM {cusum.iloc[-1]:.1f} ueber Schwelle {h:.1f}: Renditen bleiben "
+                       f"dauerhaft hinter dem Backtest zurueck")
+    elif len(cusum) and cusum.iloc[-1] > h / 2:
+        status = "beobachten"
+        gruende.append(f"CUSUM {cusum.iloc[-1]:.1f} ueber halber Schwelle {h / 2:.1f}")
+    if len(rollend.dropna()) and rollend.iloc[-1] < 0:
+        if status == "ok":
+            status = "beobachten"
+        gruende.append(f"Sharpe der letzten {fenster} Tage: {rollend.iloc[-1]:.2f}")
+    if max_dd_grenze is not None and len(r):
+        eq = (1 + r).cumprod()
+        dd = (eq / eq.cummax() - 1).iloc[-1]
+        if dd < -abs(max_dd_grenze):
+            status = "abschalten"
+            gruende.append(f"Aktueller Drawdown {dd:.1%} schlimmer als im Backtest plausibel "
+                           f"({-abs(max_dd_grenze):.1%})")
+    return VerfallErgebnis(status, gruende, rollend, cusum, h, erkennung)
+
+
+def verfall_an_risiko_melden(ergebnis: VerfallErgebnis, risiko) -> None:
+    """Verbindung zu risiko.py: Bei 'abschalten' wird der Notaus (Baustein 10) ausgeloest.
+    Bestehende Positionen kann man weiter schliessen, aber keine neuen eroeffnen."""
+    if ergebnis.status == "abschalten":
+        risiko.notaus_ausloesen("Strategy Decay: " + "; ".join(ergebnis.gruende))
+
+
+# ===========================================================================
+# Beispiel-Strategien (fuer Tests und validierung_starten.py)
+# ===========================================================================
+def sma_strategie(daten: dict[str, pd.DataFrame], params: dict) -> pd.DataFrame:
+    """Gleiche Regel wie erster_backtest.py, fuer mehrere Werte: ueber dem SMA -> investiert.
+    Das Konto wird gleichmaessig auf alle Werte verteilt (je 1/Anzahl)."""
+    close = pd.DataFrame({t: d["Close"] for t, d in daten.items()})
+    sma = close.rolling(params["sma"]).mean()
+    return (close > sma).astype(float) / close.shape[1]
+
+
+def halten_strategie(daten: dict[str, pd.DataFrame], params: dict | None = None) -> pd.DataFrame:
+    """Benchmark: alles gleichmaessig kaufen und liegen lassen."""
+    close = pd.DataFrame({t: d["Close"] for t, d in daten.items()})
+    return pd.DataFrame(1.0 / close.shape[1], index=close.index, columns=close.columns)

@@ -1,0 +1,90 @@
+# Paper Trading mit MetaTrader 5: Anleitung (Punkt 17)
+
+Die SMA-Regel handelt mit echten Kursen und Spreads auf deinem **Demokonto**. Jede Order läuft durch `risiko.py`.
+Das Programm bricht ab, sobald das eingeloggte Konto kein Demokonto ist.
+
+## Schritt 1: MetaTrader 5 installieren und anmelden (einmalig)
+
+1. MetaTrader 5 **von der Webseite deines Brokers** herunterladen, also von dem Broker, bei dem dein Demokonto liegt. Dann ist der richtige Server schon eingetragen. Alternativ geht der Download von metatrader5.com.
+2. Installieren und starten.
+3. Gehe auf **Datei → Bei Handelskonto anmelden**. Trage Login, Passwort und Server deines Demokontos ein und setze den Haken bei „Passwort speichern“. Die Zugangsdaten stehen in der E-Mail oder im Kundenbereich deines Brokers.
+4. Unten rechts muss eine Verbindung angezeigt werden (kein „Keine Verbindung“). Oben links im Navigator sollte bei deinem Konto „Demo“ stehen.
+5. Gehe auf **Extras → Optionen → Expert Advisors** und setze den Haken bei **„Algorithmischen Handel erlauben“**. Klicke danach oben in der Leiste auf **„Algo Trading“**, sodass der Knopf grün ist.
+
+Deine Zugangsdaten gehören **nicht** in den Code. Das Python-Programm nutzt einfach das MT5, das gerade geöffnet und eingeloggt ist.
+
+## Schritt 2: Python-Paket installieren (einmalig)
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+pip install MetaTrader5
+```
+
+Das Paket gibt es nur für Windows. Falls `pip` meldet, dass keine passende Version gefunden wurde, liegt es meist an der Python-Version. Schick mir dann die Fehlermeldung.
+
+## Schritt 3: Symbolnamen herausfinden und eintragen
+
+Jeder Broker benennt die Märkte anders. Der S&P 500 heißt zum Beispiel `US500`, `SPX500`, `US500.cash` oder `USA500`.
+
+```powershell
+python paper_trading_mt5.py --symbole 500     # sucht alles mit "500" im Namen
+python paper_trading_mt5.py --symbole XAU     # Gold
+```
+
+Trag die richtigen Namen oben in `paper_trading_mt5.py` bei `SYMBOLE` ein:
+
+```python
+SYMBOLE = {
+    "US500": "Aktien USA",
+    "XAUUSD": "Rohstoffe",
+}
+```
+
+## Schritt 4: Trockenlauf (es wird nichts gesendet)
+
+```powershell
+python paper_trading_mt5.py
+```
+
+Das Programm zeigt dir für jedes Symbol, was es tun würde, zum Beispiel KAUF, KEIN KAUF (mit Grund), SCHLIESSEN oder STOP NACHZIEHEN. Dazu kommen die Lots, der Kurs und der Stop.
+Prüfe, ob das plausibel ist: Ist der Stop unter dem Kurs? Sind die Lots klein?
+
+## Schritt 5: Wirklich handeln (Demokonto)
+
+```powershell
+python paper_trading_mt5.py --handeln
+```
+
+Lass das **einmal pro Tag** laufen, am besten abends nach US-Handelsschluss (ab etwa 22:30 Uhr deutscher Zeit). MT5 muss dabei geöffnet sein.
+Was dabei passiert:
+
+| Datei | Inhalt |
+|---|---|
+| `paper_protokoll.csv` | jede Aktion mit Zeit, Lots, Kurs und Stop |
+| `paper_konto.csv` | Kontostand pro Tag. Daraus wird ab 60 Tagen der Verfalls-Check (20) |
+| `paper_zustand.json` | Gedächtnis der Risiko-Schicht zwischen den Tagen (Höchststand, Sperren) |
+| `vorhersagen.csv` | jeder Einstieg als Vorhersage „in 20 Handelstagen höher“ (18). Wird automatisch ausgewertet |
+
+Der Stop liegt als echte Stop-Loss-Order beim Broker. Er greift also auch, wenn dein Laptop aus ist.
+
+## Was im Vergleich zum Backtest anders ist
+
+- **Die Positionsgröße wird in Lots gerechnet** und auf die erlaubte Schrittweite **abgerundet**, oft 0,01 oder 0,1. Bei 10.000 € Demokonto und 1 % Risiko ist die Position manchmal kleiner als das Minimum. Dann steht dort „KEIN KAUF … unter Minimum“. Das ist Absicht, denn die Risiko-Schicht wird nie überschritten.
+- **Der Spread-Schutz (Baustein 6) arbeitet jetzt wirklich.** Der aktuelle Spread wird mit dem üblichen Spread der letzten 60 Tage verglichen.
+- **Bei CFDs fallen Übernachtkosten an** (Swap). Die tauchen im Backtest nicht auf. Ein fairer Vergleich wäre `KostenModell(finanzierung_pa=0.05)` in der Validierung, wobei der Wert vom Broker abhängt.
+- Das Programm behandelt **nur seine eigenen Positionen**, erkennbar an der Kennzahl `MAGIC`. Was du von Hand in MT5 handelst, fasst es nicht an.
+
+## Testen ohne MetaTrader
+
+```powershell
+python -m unittest test_paper_trading.py -v   # 7 Tests mit einem nachgebauten MT5, am Ende "OK"
+```
+
+Die Tests prüfen: Ein Echtgeldkonto wird abgelehnt, der Trockenlauf sendet nichts, der Stop liegt unter dem Kurs, das Risiko bleibt höchstens 1 %, die Datei `NOTAUS.txt` blockiert, und fremde Positionen bleiben unberührt.
+**Ehrlich gesagt:** Mit einem echten MT5 konnte ich das Programm nicht testen. Beim ersten echten Lauf bitte immer zuerst den Trockenlauf machen und mir die Ausgabe schicken.
+
+## Notbremse und Rückgängig machen
+
+- **Sofort stoppen:** Lege im Ordner eine Datei `NOTAUS.txt` an. Dann eröffnet das Programm nichts Neues mehr. Zum Entsperren löschst du die Datei.
+- **Alles schließen:** In MT5 im Fenster „Handel“ mit Rechtsklick auf die Position → Schließen.
+- **Rückgängig machen:** Lösche `paper_trading_mt5.py`, `test_paper_trading.py`, `ANLEITUNG_PAPER_TRADING.md` und die `paper_*`-Dateien. Am Rest ändert sich nichts.
