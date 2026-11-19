@@ -48,3 +48,7 @@ Die alte Version liegt als `paper_trading_mt5_vorher.py` im Ordner. Umbenennen g
 ## Schlüssel
 
 Die Schlüssel stehen in `schluessel.env` im Ordner `trading_ki` (eine Zeile je Schlüssel, z. B. `FRED_API_KEY=...`). `schluessel.py` liest die Datei automatisch. Durch `*.env` in `.gitignore` kommt sie nie ins Repo. Ein mit `setx` gesetzter Schlüssel hat Vorrang. Neuen Schlüssel bekommen: einfach die Zeile in der Datei ersetzen.
+
+## Übungsregel
+
+Weil am 19.11.2026 keine Regel bestanden hat, handelt **SMA 200 (SPY) auf US500 als Übung** mit Spielgeld. Das ist keine Gewinnerwartung, sondern dient dazu, Orders, Spreads, Stops und die Risiko-Schicht echt kennenzulernen. In der Statuszeile steht dann `[UEBUNG: ...]`. Abschalten: in `regeln.py` die Zeile `UEBUNGSREGELN = {"SMA 200 (SPY)"}` durch `UEBUNGSREGELN = set()` ersetzen.

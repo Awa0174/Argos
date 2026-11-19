@@ -219,6 +219,11 @@ class Entscheidung:
     regeln: list[str] = field(default_factory=list)   # die freigegebenen Regeln, die mitgestimmt haben
 
 
+# UEBUNGSREGELN handeln mit Spielgeld, OBWOHL sie die Pruefung nicht bestanden haben.
+# Awa hat das am 19.11.2026 so gewaehlt: Kein Trade = nichts ueber Ausfuehrung, Spreads und
+# Risiko-Schicht lernen. Das ist KEINE Gewinnerwartung. Leere Menge = wieder ganz streng.
+UEBUNGSREGELN = {"SMA 200 (SPY)"}
+
 MAX_DATEN_ALTER_TAGE = 5         # sind die Yahoo-Daten aelter, wird heute nicht neu entschieden
 
 
@@ -230,10 +235,12 @@ def stimmen_heute(regeln: list[Regel], freigabe: dict, heute: pd.Timestamp | Non
     stimmen = []
     for r in regeln:
         e = eintraege.get(r.name, {})
-        frei = bool(e.get("freigegeben"))
-        params = e.get("params") if frei and e.get("params") else r.standard
+        geprueft = bool(e.get("freigegeben"))
+        uebung = r.name in UEBUNGSREGELN and not geprueft
+        frei = geprueft or uebung
+        params = e.get("params") if geprueft and e.get("params") else r.standard
         zeile = {"regel": r.name, "bereich": r.bereich, "ziel": r.ziel, "mt5": r.mt5_symbol,
-                 "freigegeben": frei, "params": params, "gewicht": None, "datum": None, "fehler": ""}
+                 "freigegeben": frei, "uebung": uebung, "params": params, "gewicht": None, "datum": None, "fehler": ""}
         try:
             g = r.strategie(r.daten, params)[r.ziel].dropna()
             zeile["gewicht"], zeile["datum"] = float(g.iloc[-1]), g.index[-1]
@@ -261,8 +268,10 @@ def entscheiden(stimmen: list[dict], symbole: list[str]) -> dict[str, Entscheidu
             continue
         mittel = sum(z["gewicht"] for z in frei) / len(frei)
         ja = sum(z["gewicht"] >= 0.5 for z in frei)
+        uebung = " [UEBUNG: " + ", ".join(z["regel"] for z in frei if z.get("uebung")) + "]" \
+            if any(z.get("uebung") for z in frei) else ""
         ergebnis[sym] = Entscheidung(sym, mittel >= 0.5, f"{ja} von {len(frei)} freigegebenen Regeln "
-                                     f"sagen investiert (Mittel {mittel:.2f})", [z["regel"] for z in frei])
+                                     f"sagen investiert (Mittel {mittel:.2f}){uebung}", [z["regel"] for z in frei])
     return ergebnis
 
 

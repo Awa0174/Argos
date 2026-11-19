@@ -81,6 +81,27 @@ class TestStimmen(unittest.TestCase):
             self.assertEqual(len(datei.read_text(encoding="utf-8").strip().splitlines()), 3)
 
 
+class TestUebung(unittest.TestCase):
+    def test_uebungsregel_handelt_und_ist_markiert(self):
+        kurse = demo_daten(["SPY"], "2015-01-01", tage=800, seed=2)
+        r = rg.Regel("SMA 200 (SPY)", "Grundregel", "SPY", v.sma_strategie, [{"sma": 200}], {"sma": 200}, kurse)
+        alt = set(rg.UEBUNGSREGELN)
+        try:
+            rg.UEBUNGSREGELN.clear()
+            rg.UEBUNGSREGELN.add("SMA 200 (SPY)")
+            st = rg.stimmen_heute([r], {}, heute=kurse["SPY"].index[-1])
+            self.assertTrue(st[0]["freigegeben"] and st[0]["uebung"])
+            e = rg.entscheiden(st, ["US500"])["US500"]
+            self.assertIn("UEBUNG", e.text)
+            self.assertEqual(e.regeln, ["SMA 200 (SPY)"])
+            rg.UEBUNGSREGELN.clear()
+            st = rg.stimmen_heute([r], {}, heute=kurse["SPY"].index[-1])
+            self.assertFalse(st[0]["freigegeben"])
+        finally:
+            rg.UEBUNGSREGELN.clear()
+            rg.UEBUNGSREGELN.update(alt)
+
+
 class TestSammeln(unittest.TestCase):
     def test_fehlender_fred_schluessel_wird_gemeldet(self):
         import os

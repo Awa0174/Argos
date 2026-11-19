@@ -378,7 +378,8 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
         genutzt = [r for e_ in entscheidungen.values() for r in e_.regeln]
         nur_sma = bool(genutzt) and all(r.startswith("SMA 200") for r in genutzt)
         if nur_sma:
-            verfall_check(equity, kerzen, risiko)
+            mit_regel = {s: k for s, k in kerzen.items() if entscheidungen.get(s) and entscheidungen[s].regeln}
+            verfall_check(equity, mit_regel, risiko)
         else:
             print("\n20: Verfalls-Check vergleicht bisher nur mit dem SMA-200-Backtest; "
                   "fuer andere freigegebene Regeln folgt er spaeter.")
