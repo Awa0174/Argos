@@ -70,3 +70,16 @@ def kuenstliche_kurse(n: int = 3000, seed: int = 1, regime_wechsel: tuple[int, .
     vol = rng.lognormal(15, 0.3, n)
     return {"TEST": pd.DataFrame({"Open": open_, "High": high, "Low": low, "Close": close, "Volume": vol},
                                  index=index)}
+
+
+def nichtlineare_aufgabe(n: int = 3000, seed: int = 0, staerke: float = 1.0) -> tuple[pd.DataFrame, pd.Series]:
+    """Wie kuenstliche_aufgabe, aber das Ziel haengt von einer WECHSELWIRKUNG ab:
+    steigt eher, wenn a und b dasselbe Vorzeichen haben (z. B. 'Trend UND niedrige Vola').
+    Eine logistische Regression (nur gerade Linien) kann das nicht lernen, Boosting schon."""
+    rng = np.random.default_rng(seed)
+    index = pd.bdate_range("2010-01-04", periods=n)
+    a, b = rng.normal(size=n), rng.normal(size=n)
+    logit = staerke * 1.5 * np.tanh(a * b)
+    y = (rng.random(n) < 1 / (1 + np.exp(-logit))).astype(float)
+    X = pd.DataFrame({"gut:a": a, "gut:b": b, "rauschen:r0": rng.normal(size=n)}, index=index)
+    return X, pd.Series(y, index=index, name="ziel")
