@@ -123,6 +123,18 @@ class TestPaperTrading(unittest.TestCase):
         self.assertEqual(f.gesendet, [])
         self.assertIn("Notaus", aktionen[0]["info"])
 
+    def test_status_zeile_erklaert_warum_nichts_passiert(self):
+        import contextlib, io
+        pt.mt5 = FakeMT5(trend=-1)
+        puffer = io.StringIO()
+        with contextlib.redirect_stdout(puffer):
+            aktionen = pt.tageslauf(handeln=False, heute=dt.date.today())
+        text = puffer.getvalue()
+        self.assertEqual(aktionen, [])
+        self.assertIn("Status je Symbol:", text)
+        self.assertIn("unter SMA200", text)
+        self.assertIn("kein Einstieg", text)
+
     def test_lots_runden(self):
         info = NS(volume_step=0.01, volume_min=0.01, volume_max=50)
         self.assertEqual(pt.lots_runden(0.1279, info), 0.12)

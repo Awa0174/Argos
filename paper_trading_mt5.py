@@ -206,11 +206,13 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
 
     # Daten und Positionen holen
     kerzen, infos = {}, {}
+    status = {}                       # je Symbol eine Zeile: WARUM passiert etwas (oder nicht)?
     for s in SYMBOLE:
         k = tageskerzen(s)
         info = mt5.symbol_info(s)
         if k is None or info is None or len(k) < SMA_TAGE + 20:
             print(f"  {s}: keine oder zu wenig Daten - Symbolname richtig? (--symbole hilft)")
+            status[s] = "keine oder zu wenig Kursdaten -> uebersprungen"
             continue
         kerzen[s], infos[s] = k, info
     meine = {p.symbol: p for p in (mt5.positions_get() or []) if p.magic == MAGIC}
@@ -240,9 +242,12 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
         kurs = float(close.iloc[-1])
         tick = mt5.symbol_info_tick(s)
         if tick is None or not risiko.pruefe_kurs(s, (tick.bid + tick.ask) / 2, kurs):
+            status[s] = "aktueller Kurs fehlt oder unplausibel -> uebersprungen (siehe Risiko-Zeilen)"
             continue
         risiko.erfolg_melden()
         ueber = kurs > sma
+        lage = f"Schluss {kurs:.2f} {'UEBER' if ueber else 'unter'} SMA{SMA_TAGE} {sma:.2f}"
+        status[s] = lage
         if not ueber:
             ausgestoppt.discard(s)
         w = geld_pro_kurspunkt(info)
@@ -257,6 +262,7 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
                 aktionen.append({"zeit": zeit, "symbol": s, "aktion": "SCHLIESSEN", "lots": p.volume,
                                  "kurs": tick.bid, "stop": "", "info": f"Schluss {kurs} unter SMA {sma:.2f}"})
                 senden(anfrage, handeln, risiko)
+                status[s] = f"{lage} -> Position wird geschlossen"
                 continue
             neu_sl = round(risiko.stop_kurs(kurs, a), info.digits)          # 3 Trailing Stop
             if neu_sl > p.sl:
@@ -265,9 +271,16 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
                 aktionen.append({"zeit": zeit, "symbol": s, "aktion": "STOP NACHZIEHEN", "lots": p.volume,
                                  "kurs": kurs, "stop": neu_sl, "info": f"vorher {p.sl}"})
                 senden(anfrage, handeln, risiko)
+                status[s] = f"{lage} -> Position halten, Stop nachziehen"
+            else:
+                status[s] = f"{lage} -> Position halten (Stop {p.sl} bleibt)"
             continue
 
-        if not ueber or s in ausgestoppt:
+        if not ueber:
+            status[s] = f"{lage} -> kein Einstieg (Regel: nur kaufen, wenn ueber SMA)"
+            continue
+        if s in ausgestoppt:
+            status[s] = f"{lage} -> kein Einstieg, wurde ausgestoppt (erst wieder nach Fall unter SMA)"
             continue
 
         # Einstieg: Vorschlag an die Risiko-Schicht
@@ -284,12 +297,14 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
                 f"Groesse {ent.menge:.4f} Lot unter Minimum {info.volume_min}"
             aktionen.append({"zeit": zeit, "symbol": s, "aktion": "KEIN KAUF", "lots": 0,
                              "kurs": preis, "stop": stop, "info": grund})
+            status[s] = f"{lage} -> Signal, aber KEIN KAUF ({grund})"
             continue
         anfrage = dict(action=mt5.TRADE_ACTION_DEAL, symbol=s, volume=lots, type=mt5.ORDER_TYPE_BUY,
                        price=preis, sl=stop, deviation=MAX_ABWEICHUNG_PUNKTE, magic=MAGIC,
                        comment="SMA rein", type_time=mt5.ORDER_TIME_GTC, type_filling=fuellart(info))
         aktionen.append({"zeit": zeit, "symbol": s, "aktion": "KAUF", "lots": lots, "kurs": preis,
                          "stop": stop, "info": "; ".join(ent.gruende)})
+        status[s] = f"{lage} -> KAUF {lots} Lot, Stop {stop}"
         ergebnis = senden(anfrage, handeln, risiko)
         if ergebnis is not None:
             risiko.pruefe_fill(Order(s, +1, preis), ergebnis.price)            # 7 Slippage-Kontrolle
@@ -300,6 +315,10 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
                                   kommentar=f"Einstieg Paper, Stop {stop}")
 
     # Ausgabe und Protokolle
+    print()
+    print("Status je Symbol:")
+    for s_, text in status.items():
+        print(f"  {s_:<10} {text}")
     print()
     for a_ in aktionen:
         print(f"  {a_['symbol']:<10} {a_['aktion']:<16} Lots {a_['lots']:<8} Kurs {a_['kurs']:<10} "
