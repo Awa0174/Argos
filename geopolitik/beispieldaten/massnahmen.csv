@@ -1,0 +1,14 @@
+# UEBUNGSDATEN. Die Eintraege mit "angelehnt an" folgen echten Faellen, sind aber VEREINFACHT
+# (Ausnahmen, Vorgeschichte und genaue Uhrzeiten fehlen). Vor echter Nutzung mit der
+# Primaerquelle pruefen (Federal Register, Amtsblatt der EU, MOFCOM). "uebung_" ist frei erfunden.
+id,titel,angekuendigt,wirksam_ab,aufgehoben_ab,art,von,gegen,produkt,satz,schaerfe,quelle,primaerquelle
+cn_ga_2023,China: Genehmigungspflicht Gallium (angelehnt an MOFCOM 07/2023),2023-07-03,2023-08-01,,exportkontrolle,CN,*,Gallium,,0.3,MOFCOM,ja
+cn_ge_2023,China: Genehmigungspflicht Germanium (angelehnt an MOFCOM 07/2023),2023-07-03,2023-08-01,,exportkontrolle,CN,*,Germanium,,0.3,MOFCOM,ja
+cn_ga_us_2024,China: Exportverbot Gallium in die USA (angelehnt an MOFCOM 12/2024),2024-12-03,2024-12-03,,exportkontrolle,CN,US,Gallium,,1.0,MOFCOM,ja
+cn_ge_us_2024,China: Exportverbot Germanium in die USA (angelehnt an MOFCOM 12/2024),2024-12-03,2024-12-03,,exportkontrolle,CN,US,Germanium,,1.0,MOFCOM,ja
+eu_ru_2022,EU: breite Sanktionen gegen Russland (stark vereinfacht),2022-02-25,2022-02-25,,sanktion,EU,RU,*,,0.6,Amtsblatt der EU,ja
+uebung_reederei,Uebung: Listung einer erfundenen Reederei,2025-01-15 14:00,2025-01-15,,sanktion,US,unternehmen:Beispiel-Reederei,*,,1.0,erfunden,nein
+uebung_solar_1,Uebung: Zusatzzoll 25 % auf Solarmodule aus CN,2025-03-03 21:30,2025-04-01,2025-07-01,zoll,US,CN,Solarmodule,25,,erfunden,nein
+uebung_solar_2,Uebung: Zusatzzoll auf Solarmodule aus CN steigt auf 50 %,2025-06-10 15:00,2025-07-01,,zoll,US,CN,Solarmodule,50,,erfunden,nein
+uebung_solar_3,Uebung: 10 % auf Solarmodule aus allen Laendern,2025-06-10 15:00,2025-07-01,,zoll,US,*,Solarmodule,10,,erfunden,nein
+uebung_cn_vergeltung,Uebung: CN Vergeltungszoll auf US-Agrarprodukte,2025-03-04 08:00,2025-03-10,,zoll,CN,US,Agrar,15,,erfunden,nein
