@@ -177,7 +177,7 @@ NICHT_ANGESCHLOSSEN = [
     Hinweis("Geopolitik", "51-55, 57-60", "Lagebericht, keine Kauf/Verkauf-Regel",
             "braucht eigene CSV-Daten; Ausgabe ist ein Bericht, kein Signal"),
     Hinweis("Firmenanalyse", "61-68", "Einzelaktien, bei MT5-Demo nicht handelbar",
-            "laeuft weiter als Bericht (python -m unternehmen.starten)"),
+            "laeuft weiter als Bericht (python -m unternehmen.analyse TICKER)"),
     Hinweis("Prognosemodelle", "81-90", "noch nicht angeschlossen",
             "bringen eigene Walk-Forward-Pruefung mit; Anschluss ist der naechste Schritt"),
 ]
