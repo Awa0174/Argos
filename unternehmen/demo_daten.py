@@ -190,6 +190,28 @@ ACHT_K_SONDER = [
 ]
 
 
+# Prognosen (Guidance) in den Pressemitteilungen: je Quartalsende der Satz zur Jahresprognose
+GUIDANCE = {
+    "2024-12-31": "For fiscal 2025, the Company expects revenue of $6.4 billion to $6.6 billion "
+                  "and diluted EPS of $3.40 to $3.60.",
+    "2025-03-31": "Demo Corp reaffirms its full-year 2025 outlook: revenue of $6.4 billion to $6.6 billion "
+                  "and diluted EPS of $3.40 to $3.60.",
+    "2025-06-30": "The Company lowers its full-year 2025 guidance and now expects revenue of $6.1 billion "
+                  "to $6.3 billion and diluted EPS of $2.60 to $2.80.",
+    "2025-09-30": "For fiscal 2025, Demo Corp now expects revenue of $6.2 billion to $6.3 billion "
+                  "and diluted EPS of $2.40 to $2.50.",
+}
+
+
+def _pressemitteilung(ende: pd.Timestamp) -> str:
+    w = _wahre_quartalszahlen().loc[ende]
+    satz = GUIDANCE.get(ende.strftime("%Y-%m-%d"), "")
+    return (f"<html><body><p><b>Demo Corp Reports Results for the Period Ended {ende:%B %d, %Y}</b></p>"
+            f"<p>Revenue was ${w['umsatz'] / 1e9:.2f} billion. Diluted EPS was ${w['eps']:.2f}.</p>"
+            f"<p>Outlook</p><p>{satz}</p><p>This press release contains forward-looking statements.</p>"
+            f"</body></html>")
+
+
 def _form4_xml(tag, name, rolle, code, stueck, preis, plan) -> str:
     direktor = "1" if rolle == "Director" else "0"
     officer = "0" if rolle == "Director" else "1"
@@ -241,7 +263,12 @@ def demo_submissions_und_dokumente() -> tuple[dict, dict[str, bytes]]:
         while pm.dayofweek >= 5:
             pm -= pd.Timedelta(days=1)
         nr += 1
-        zeilen.append(dict(accessionNumber=f"0009999999-{pm:%y}-{nr:06d}", filingDate=pm.strftime("%Y-%m-%d"),
+        accn_pm = f"0009999999-{pm:%y}-{nr:06d}"
+        basis = f"https://www.sec.gov/Archives/edgar/data/{CIK}/{accn_pm.replace('-', '')}/"
+        dokumente[basis + "index.json"] = json.dumps({"directory": {"item": [
+            {"name": "pm.htm"}, {"name": "demo-ex991.htm"}, {"name": "0009999999-index.htm"}]}}).encode()
+        dokumente[basis + "demo-ex991.htm"] = _pressemitteilung(ende).encode()
+        zeilen.append(dict(accessionNumber=accn_pm, filingDate=pm.strftime("%Y-%m-%d"),
                            reportDate=pm.strftime("%Y-%m-%d"), acceptanceDateTime=pm.strftime("%Y-%m-%d") + "T07:00:00.000Z",
                            form="8-K", items="2.02,9.01", primaryDocument="pm.htm", primaryDocDescription="8-K"))
     for tag, zeit, items in ACHT_K_SONDER:
