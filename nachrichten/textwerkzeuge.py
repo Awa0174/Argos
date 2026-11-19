@@ -53,10 +53,26 @@ def normalisiere(text: str) -> str:
     return t.replace("\x00", ".").replace("\x01", ",").strip()
 
 
-def woerter(text: str, ohne_fuellwoerter: bool = True) -> list[str]:
-    """Woerter (und Zahlen ohne Trennzeichen) in Kleinschreibung."""
+_ENDUNGEN = ("ungen", "ung", "ing", "ern", "ies", "ed", "es", "en", "er", "em", "s", "e", "n")
+
+
+def stamm(wort: str) -> str:
+    """Sehr einfacher Wortstamm fuer Deutsch und Englisch: haengt typische Endungen ab, damit
+    'rates'/'rate' oder 'Zinsen'/'Zins' gleich gezaehlt werden. Kein echter Linguistik-Stemmer,
+    aber fuer Aehnlichkeitsvergleiche ausreichend. Zahlen und kurze Woerter bleiben unveraendert."""
+    if len(wort) <= 4 or wort.isdigit():
+        return wort
+    for e in _ENDUNGEN:
+        if wort.endswith(e) and len(wort) - len(e) >= 4:
+            return wort[: -len(e)]
+    return wort
+
+
+def woerter(text: str, ohne_fuellwoerter: bool = True, staemme: bool = False) -> list[str]:
+    """Woerter (und Zahlen ohne Trennzeichen) in Kleinschreibung. staemme=True: nur Wortstaemme."""
     w = _WORT.findall(normalisiere(text).replace(".", " ").replace(",", " "))
-    return [x for x in w if not (ohne_fuellwoerter and x in STOPPWOERTER)]
+    w = [x for x in w if not (ohne_fuellwoerter and x in STOPPWOERTER)]
+    return [stamm(x) for x in w] if staemme else w
 
 
 _ZAHL = re.compile(r"(?<![\w.,])[-+]?\d{1,3}(?:([.,])\d{3})+(?:[.,]\d+)?(?![\d.,]?\d)|(?<![\w.,])[-+]?\d+(?:[.,]\d+)?(?![\d.,]?\d)")
@@ -165,3 +181,16 @@ class Vereinigung:
 
     def gruppen(self) -> dict:
         return {e: self.wurzel(e) for e in self.eltern}
+
+
+def idf(dokument_haeufigkeit: Counter, anzahl_dokumente: int, wort: str) -> float:
+    """Inverse Dokumenthaeufigkeit: seltene Woerter ('Chapter', 'Nvidia') wiegen mehr als haeufige
+    ('Markt'). +1-Glaettung, damit unbekannte Woerter nicht unendlich zaehlen."""
+    return math.log((anzahl_dokumente + 1) / (dokument_haeufigkeit.get(wort, 0) + 1)) + 1.0
+
+
+def tfidf(woerter_liste: list[str], dokument_haeufigkeit: Counter, anzahl_dokumente: int) -> Counter:
+    """Wortzaehlung gewichtet mit idf. Die Haeufigkeiten MUESSEN aus der Vergangenheit stammen,
+    sonst steckt Wissen aus der Zukunft im Gewicht."""
+    tf = Counter(woerter_liste)
+    return Counter({w: (1 + math.log(n)) * idf(dokument_haeufigkeit, anzahl_dokumente, w) for w, n in tf.items()})
