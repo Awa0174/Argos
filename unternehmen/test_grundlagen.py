@@ -154,6 +154,21 @@ class TestFundamentaldaten(unittest.TestCase):
         self.assertTrue(np.isnan(h[T("2025-03-03")]))                 # vor der Meldung: unbekannt
         self.assertAlmostEqual(h[T("2025-03-05")], self.wahr.loc[T("2024-12-31"), "umsatz"], places=-1)
 
+    def test_geschaeftsjahr_bis_september_mit_52_wochen(self):
+        # Geschaeftsjahr 01.10.2023 bis 28.09.2024 (wie bei Apple), Quartale zu 13 Wochen
+        def f(start, ende, wert, accn, filed):
+            return {"start": start, "end": ende, "val": wert, "accn": accn, "form": "10-Q" if accn != "k" else "10-K",
+                    "filed": filed}
+        werte = [f("2023-10-01", "2023-12-30", 100, "q1", "2024-02-01"),
+                 f("2023-10-01", "2024-03-30", 210, "q2", "2024-05-02"),
+                 f("2023-10-01", "2024-06-29", 330, "q3", "2024-08-01"),
+                 f("2023-10-01", "2024-09-28", 460, "k", "2024-11-01")]
+        cf = {"facts": {"us-gaap": {"NetCashProvidedByUsedInOperatingActivities": {"units": {"USD": werte}}}}}
+        q = fd.quartale(fd.fakten_tabelle(cf), fd.ZEITRAUM_KONZEPTE["operativer_cashflow"])
+        self.assertEqual(list(q["wert"]), [100, 110, 120, 130])
+        self.assertEqual(q.index[-1], T("2024-09-28"))
+        self.assertEqual(fd.ttm(q["wert"]).iloc[-1], 460)
+
     def test_ttm_nur_ohne_luecken(self):
         r = pd.Series([1.0, 2, 3, 4, 5], index=pd.to_datetime(
             ["2024-03-31", "2024-06-30", "2024-09-30", "2024-12-31", "2025-03-31"]))
