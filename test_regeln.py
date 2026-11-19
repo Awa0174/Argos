@@ -108,6 +108,27 @@ class TestSammeln(unittest.TestCase):
         self.assertTrue(any(h.bereich == "Kaputt" for h in hinweise))
 
 
+class TestSchluessel(unittest.TestCase):
+    def test_datei_setzt_nur_fehlende_variablen(self):
+        import os
+        import schluessel
+        with tempfile.TemporaryDirectory() as d:
+            datei = Path(d) / "schluessel.env"
+            datei.write_text("# Kommentar\nTEST_ARGOS_A=eins\nTEST_ARGOS_B=\"zwei\"\n", encoding="utf-8")
+            os.environ["TEST_ARGOS_B"] = "schon da"
+            try:
+                namen = schluessel.laden(datei)
+                self.assertEqual(namen, ["TEST_ARGOS_A"])
+                self.assertEqual(os.environ["TEST_ARGOS_A"], "eins")
+                self.assertEqual(os.environ["TEST_ARGOS_B"], "schon da")
+            finally:
+                os.environ.pop("TEST_ARGOS_A", None)
+                os.environ.pop("TEST_ARGOS_B", None)
+
+    def test_gitignore_schuetzt_die_datei(self):
+        self.assertIn("*.env", (Path(__file__).parent / ".gitignore").read_text(encoding="utf-8"))
+
+
 class TestPruefen(unittest.TestCase):
     def test_demo_lauf_schreibt_nur_demo_freigabe(self):
         with tempfile.TemporaryDirectory() as d:

@@ -27,6 +27,7 @@ from __future__ import annotations
 import gzip
 import json
 import os
+import schluessel  # noqa: F401  liest schluessel.env (nur auf deinem Laptop)
 import time
 import urllib.error
 import urllib.request

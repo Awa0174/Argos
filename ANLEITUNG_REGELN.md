@@ -44,3 +44,7 @@ Die alte Version liegt als `paper_trading_mt5_vorher.py` im Ordner. Umbenennen g
 ## Tests
 
 `python -m unittest test_regeln.py test_paper_trading.py -v`
+
+## Schlüssel
+
+Die Schlüssel stehen in `schluessel.env` im Ordner `trading_ki` (eine Zeile je Schlüssel, z. B. `FRED_API_KEY=...`). `schluessel.py` liest die Datei automatisch. Durch `*.env` in `.gitignore` kommt sie nie ins Repo. Ein mit `setx` gesetzter Schlüssel hat Vorrang. Neuen Schlüssel bekommen: einfach die Zeile in der Datei ersetzen.
