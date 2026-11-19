@@ -13,6 +13,18 @@ from types import SimpleNamespace as NS
 import numpy as np
 
 import paper_trading_mt5 as pt
+import regeln as rg
+
+
+def regeln_attrappe(investiert, regeln=("SMA 200 (SPY)",)):
+    """Ersetzt die Regel-Zentrale: alle Symbole bekommen dieselbe Entscheidung."""
+    def frage(symbole):
+        text = {True: "1 von 1 freigegebenen Regeln sagen investiert", False: "0 von 1 freigegebenen Regeln "
+                "sagen investiert", None: "Regel ohne aktuelle Daten"}[investiert]
+        stimmen = [{"regel": "21 Multi-Timeframe", "bereich": "Gold-Signale", "ziel": "GLD", "mt5": "XAUUSD",
+                    "freigegeben": False, "gewicht": 1.0, "datum": dt.datetime(2026, 11, 19), "fehler": ""}]
+        return {s: rg.Entscheidung(s, investiert, text, list(regeln)) for s in symbole}, stimmen
+    return frage
 
 
 class FakeMT5:
@@ -70,10 +82,15 @@ class TestPaperTrading(unittest.TestCase):
         pt.ORDNER = Path(self.ordner.name)
         pt.ZUSTAND = pt.ORDNER / "paper_zustand.json"
         pt.SYMBOLE = {"US500": "Aktien USA"}
+        self.alt_frage = pt.regel_entscheidungen
 
     def tearDown(self):
         pt.ORDNER, pt.ZUSTAND, pt.mt5 = self.alt_ordner, self.alt_zustand, None
+        pt.regel_entscheidungen = self.alt_frage
         self.ordner.cleanup()
+
+    def regeln(self, investiert, **k):
+        pt.regel_entscheidungen = regeln_attrappe(investiert, **k)
 
     def test_echtgeldkonto_wird_verweigert(self):
         pt.mt5 = FakeMT5(demo=False)
@@ -82,6 +99,7 @@ class TestPaperTrading(unittest.TestCase):
         self.assertIn("KEIN Demokonto", str(e.exception))
 
     def test_trockenlauf_sendet_nichts(self):
+        self.regeln(True)
         pt.mt5 = f = FakeMT5(trend=+1)
         aktionen = pt.tageslauf(handeln=False, heute=dt.date.today())
         self.assertEqual(f.gesendet, [])
@@ -89,6 +107,7 @@ class TestPaperTrading(unittest.TestCase):
         self.assertFalse((pt.ORDNER / "paper_protokoll.csv").exists())
 
     def test_kauf_mit_stop_und_risiko_groesse(self):
+        self.regeln(True)
         pt.mt5 = f = FakeMT5(trend=+1)
         pt.tageslauf(handeln=True, heute=dt.date.today())
         self.assertEqual(len(f.gesendet), 1)
@@ -104,6 +123,7 @@ class TestPaperTrading(unittest.TestCase):
     def test_abwaertstrend_kein_kauf_offene_position_schliessen(self):
         pos = NS(symbol="US500", magic=pt.MAGIC, volume=0.5, price_open=4000, sl=3800, tp=0,
                  price_current=3000, ticket=7)
+        self.regeln(False)
         pt.mt5 = f = FakeMT5(trend=-1, positionen=[pos])
         pt.tageslauf(handeln=True, heute=dt.date.today())
         self.assertEqual(len(f.gesendet), 1)
@@ -112,12 +132,14 @@ class TestPaperTrading(unittest.TestCase):
 
     def test_fremde_positionen_werden_ignoriert(self):
         fremd = NS(symbol="US500", magic=999, volume=1, price_open=1, sl=0, tp=0, price_current=1, ticket=1)
+        self.regeln(False)
         pt.mt5 = f = FakeMT5(trend=-1, positionen=[fremd])
         pt.tageslauf(handeln=True, heute=dt.date.today())
         self.assertEqual(f.gesendet, [])
 
     def test_notaus_datei_blockiert_kauf(self):
         (Path(self.ordner.name) / "NOTAUS.txt").write_text("Test", encoding="utf-8")
+        self.regeln(True)
         pt.mt5 = f = FakeMT5(trend=+1)
         aktionen = pt.tageslauf(handeln=True, heute=dt.date.today())
         self.assertEqual(f.gesendet, [])
@@ -125,6 +147,7 @@ class TestPaperTrading(unittest.TestCase):
 
     def test_status_zeile_erklaert_warum_nichts_passiert(self):
         import contextlib, io
+        self.regeln(False)
         pt.mt5 = FakeMT5(trend=-1)
         puffer = io.StringIO()
         with contextlib.redirect_stdout(puffer):
@@ -132,8 +155,33 @@ class TestPaperTrading(unittest.TestCase):
         text = puffer.getvalue()
         self.assertEqual(aktionen, [])
         self.assertIn("Status je Symbol:", text)
-        self.assertIn("unter SMA200", text)
+        self.assertIn("0 von 1 freigegebenen Regeln", text)
         self.assertIn("kein Einstieg", text)
+        self.assertIn("Schattenregeln", text)
+
+    def test_unklare_lage_kauft_nicht_und_schliesst_nicht(self):
+        pos = NS(symbol="US500", magic=pt.MAGIC, volume=0.5, price_open=4000, sl=3800, tp=0,
+                 price_current=3000, ticket=7)
+        self.regeln(None)
+        pt.mt5 = f = FakeMT5(trend=-1, positionen=[pos])
+        pt.tageslauf(handeln=True, heute=dt.date.today())
+        self.assertFalse(any(o.get("type") == f.ORDER_TYPE_SELL for o in f.gesendet))
+        pt.mt5 = f = FakeMT5(trend=+1)
+        self.assertEqual([a for a in pt.tageslauf(handeln=True, heute=dt.date.today()) if a["aktion"] == "KAUF"], [])
+
+    def test_regel_zentrale_kaputt_heisst_nichts_tun(self):
+        def kaputt(symbole):
+            raise RuntimeError("kein Netz")
+        pt.regel_entscheidungen = kaputt
+        pt.mt5 = f = FakeMT5(trend=+1)
+        pt.tageslauf(handeln=True, heute=dt.date.today())
+        self.assertEqual(f.gesendet, [])
+
+    def test_stimmen_werden_beim_handeln_mitgeschrieben(self):
+        self.regeln(True)
+        pt.mt5 = FakeMT5(trend=+1)
+        pt.tageslauf(handeln=True, heute=dt.date.today())
+        self.assertTrue((pt.ORDNER / pt.STIMMEN_DATEI).exists())
 
     def test_lots_runden(self):
         info = NS(volume_step=0.01, volume_min=0.01, volume_max=50)

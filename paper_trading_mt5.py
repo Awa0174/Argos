@@ -2,10 +2,14 @@
 17  Paper Trading Laboratory - ueber dein MetaTrader-5-DEMOkonto
 ==============================================================
 
-Dieselbe SMA-Regel wie im Backtest, aber jetzt mit echten Kursen, echten Spreads und
-echter Order-Abwicklung, nur mit Spielgeld. Jede Order laeuft durch risiko.py.
+Gehandelt wird nur, was die Regel-Zentrale (regeln.py) FREIGEGEBEN hat: Eine Regel muss vorher
+in  python regeln_pruefen.py  alle fuenf Pruefungen bestehen. Nicht freigegebene Regeln rechnen
+trotzdem jeden Tag mit und werden in regeln_stimmen.csv mitgeschrieben (Schattenbetrieb).
+Gibt es fuer ein Symbol keine freigegebene Regel, wird dort nichts Neues gekauft und eine eigene
+offene Position geschlossen. Jede Order laeuft durch risiko.py.
 
 Voraussetzungen (einmalig):
+  0. python regeln_pruefen.py   (schreibt regeln_freigabe.json; danach etwa einmal im Monat wiederholen)
   1. MetaTrader 5 ist geoeffnet und mit dem DEMOkonto eingeloggt.
   2. In MT5: Extras -> Optionen -> Expert Advisors -> "Algorithmischen Handel erlauben" anhaken
      und oben in der Leiste den Knopf "Algo Trading" einschalten (gruen).
@@ -35,6 +39,7 @@ import pandas as pd
 
 from risiko import (Order, Position, RisikoEinstellungen, RisikoManager, atr,
                     lade_termine)
+import regeln as rg
 import validierung as v
 from vorhersagen import VorhersageGedaechtnis
 
@@ -45,8 +50,9 @@ SYMBOLE = {
     "US500": "Aktien USA",       # S&P 500 (oft auch "SPX500", "US500.cash", "USA500")
     "XAUUSD": "Rohstoffe",       # Gold
 }
-SMA_TAGE = 200
-STRATEGIE = "SMA200"
+SMA_TAGE = 200                   # nur noch fuer die Mindest-Datenmenge und den Verfalls-Check
+STRATEGIE = "REGELN"             # Name fuer die Risiko-Schicht (Exposure-Budget je Strategie)
+STIMMEN_DATEI = "regeln_stimmen.csv"
 MAGIC = 200200                   # Kennzahl: so erkennt das Programm SEINE Positionen
 MAX_ABWEICHUNG_PUNKTE = 50       # akzeptierte Kursabweichung bei Ausfuehrung (in Punkten)
 VORHERSAGE_TAGE = 20             # 18: jeder Einstieg wird als Vorhersage "in 20 Handelstagen hoeher" gespeichert
@@ -187,6 +193,25 @@ def senden(anfrage: dict, handeln: bool, risiko: RisikoManager):
     return ergebnis
 
 
+# ---- Regeln fragen ------------------------------------------------------------
+def regel_entscheidungen(symbole: list[str]) -> tuple[dict, list[dict]]:
+    """Fragt die Regel-Zentrale: Was sagen die FREIGEGEBENEN Regeln heute je Symbol?
+    Rueckgabe: ({symbol: Entscheidung}, alle Stimmen inkl. Schattenregeln).
+    Tests ersetzen diese Funktion durch eine Attrappe."""
+    freigabe = rg.freigabe_laden()
+    if not freigabe:
+        print("  HINWEIS: regeln_freigabe.json fehlt. Erst  python regeln_pruefen.py  starten.")
+        print("           Bis dahin ist keine Regel freigegeben: es wird nichts Neues gekauft.")
+    elif freigabe.get("kuenstlich"):
+        print("  HINWEIS: regeln_freigabe.json stammt aus einem --demo-Lauf und wird ignoriert.")
+        freigabe = {}
+    else:
+        print(f"  Freigabe-Liste vom {freigabe.get('geprueft_am', '?')}")
+    regeln, _ = rg.sammeln()
+    stimmen = rg.stimmen_heute(regeln, freigabe)
+    return rg.entscheiden(stimmen, symbole), stimmen
+
+
 # ---- Ein Tageslauf ------------------------------------------------------------
 def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]:
     konto = verbinden()
@@ -230,6 +255,11 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
             w = geld_pro_kurspunkt(infos[s])
             positionen[s] = Position(s, p.volume, p.price_open * w, p.sl * w,
                                      SYMBOLE[s], STRATEGIE, kurs=p.price_current * w)
+    try:
+        entscheidungen, stimmen = regel_entscheidungen(list(kerzen))
+    except Exception as e:                           # noqa: BLE001 - lieber nichts tun als falsch handeln
+        print(f"  Regel-Zentrale nicht erreichbar ({type(e).__name__}: {e}) -> heute nichts Neues")
+        entscheidungen, stimmen = {}, []
     closes = pd.DataFrame({s: k["Close"] for s, k in kerzen.items()}).dropna()
     korrelationen = closes.pct_change().tail(risiko.e.korrelation_tage).corr() if len(closes) else None
 
@@ -237,7 +267,6 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
     gedaechtnis = VorhersageGedaechtnis(ORDNER)
     for s, k in kerzen.items():
         info, close = infos[s], k["Close"]
-        sma = close.rolling(SMA_TAGE).mean().iloc[-1]
         a = atr(k["High"], k["Low"], close, risiko.e.atr_tage).iloc[-1]
         kurs = float(close.iloc[-1])
         tick = mt5.symbol_info_tick(s)
@@ -245,22 +274,23 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
             status[s] = "aktueller Kurs fehlt oder unplausibel -> uebersprungen (siehe Risiko-Zeilen)"
             continue
         risiko.erfolg_melden()
-        ueber = kurs > sma
-        lage = f"Schluss {kurs:.2f} {'UEBER' if ueber else 'unter'} SMA{SMA_TAGE} {sma:.2f}"
+        e = entscheidungen.get(s) or rg.Entscheidung(s, None, "keine Antwort der Regel-Zentrale")
+        investiert = e.investiert                    # True = rein/halten, False = raus, None = unklar
+        lage = f"Schluss {kurs:.2f}, Regeln: {e.text}"
         status[s] = lage
-        if not ueber:
+        if investiert is False:
             ausgestoppt.discard(s)
         w = geld_pro_kurspunkt(info)
 
         if s in meine:
             p = meine[s]
-            if not ueber:                                             # Verkaufssignal
+            if investiert is False:                                   # Verkaufssignal
                 anfrage = dict(action=mt5.TRADE_ACTION_DEAL, symbol=s, volume=p.volume,
                                type=mt5.ORDER_TYPE_SELL, position=p.ticket, price=tick.bid,
-                               deviation=MAX_ABWEICHUNG_PUNKTE, magic=MAGIC, comment="SMA raus",
+                               deviation=MAX_ABWEICHUNG_PUNKTE, magic=MAGIC, comment="Regeln raus",
                                type_time=mt5.ORDER_TIME_GTC, type_filling=fuellart(info))
                 aktionen.append({"zeit": zeit, "symbol": s, "aktion": "SCHLIESSEN", "lots": p.volume,
-                                 "kurs": tick.bid, "stop": "", "info": f"Schluss {kurs} unter SMA {sma:.2f}"})
+                                 "kurs": tick.bid, "stop": "", "info": e.text})
                 senden(anfrage, handeln, risiko)
                 status[s] = f"{lage} -> Position wird geschlossen"
                 continue
@@ -276,11 +306,14 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
                 status[s] = f"{lage} -> Position halten (Stop {p.sl} bleibt)"
             continue
 
-        if not ueber:
-            status[s] = f"{lage} -> kein Einstieg (Regel: nur kaufen, wenn ueber SMA)"
+        if investiert is None:
+            status[s] = f"{lage} -> kein Einstieg (Lage unklar, lieber nichts tun)"
+            continue
+        if not investiert:
+            status[s] = f"{lage} -> kein Einstieg"
             continue
         if s in ausgestoppt:
-            status[s] = f"{lage} -> kein Einstieg, wurde ausgestoppt (erst wieder nach Fall unter SMA)"
+            status[s] = f"{lage} -> kein Einstieg, wurde ausgestoppt (erst wieder, nachdem die Regeln einmal 'raus' sagten)"
             continue
 
         # Einstieg: Vorschlag an die Risiko-Schicht
@@ -301,7 +334,7 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
             continue
         anfrage = dict(action=mt5.TRADE_ACTION_DEAL, symbol=s, volume=lots, type=mt5.ORDER_TYPE_BUY,
                        price=preis, sl=stop, deviation=MAX_ABWEICHUNG_PUNKTE, magic=MAGIC,
-                       comment="SMA rein", type_time=mt5.ORDER_TIME_GTC, type_filling=fuellart(info))
+                       comment="Regeln rein", type_time=mt5.ORDER_TIME_GTC, type_filling=fuellart(info))
         aktionen.append({"zeit": zeit, "symbol": s, "aktion": "KAUF", "lots": lots, "kurs": preis,
                          "stop": stop, "info": "; ".join(ent.gruende)})
         status[s] = f"{lage} -> KAUF {lots} Lot, Stop {stop}"
@@ -312,13 +345,17 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
             meine[s] = True
             ziel = (pd.Timestamp(heute) + pd.offsets.BDay(VORHERSAGE_TAGE)).date()
             gedaechtnis.speichern(STRATEGIE, s, close.index[-1], kurs, ziel, +1,
-                                  kommentar=f"Einstieg Paper, Stop {stop}")
+                                  kommentar=f"Einstieg Paper, Stop {stop}, Regeln: {' + '.join(e.regeln)}")
 
     # Ausgabe und Protokolle
     print()
     print("Status je Symbol:")
     for s_, text in status.items():
         print(f"  {s_:<10} {text}")
+    schatten = [z for z in stimmen if not z["freigegeben"] and z["gewicht"] is not None]
+    if schatten:
+        print(f"\nSchattenregeln (nicht freigegeben, handeln NICHT, nur mitgeschrieben): "
+              f"{sum(z['gewicht'] >= 0.5 for z in schatten)} von {len(schatten)} wuerden heute investieren")
     print()
     for a_ in aktionen:
         print(f"  {a_['symbol']:<10} {a_['aktion']:<16} Lots {a_['lots']:<8} Kurs {a_['kurs']:<10} "
@@ -330,13 +367,21 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
 
     if handeln:
         protokoll(aktionen)
+        if stimmen:
+            rg.stimmen_protokollieren(stimmen, ORDNER / STIMMEN_DATEI)
         offen = [s for s in meine if s in SYMBOLE]
         zustand_speichern(risiko, offen, list(ausgestoppt))
         equity = konto_merken(heute, mt5.account_info().equity)
         neu = gedaechtnis.auswerten({s: k["Close"] for s, k in kerzen.items()})
         if neu:
             print(f"\n18: {neu} Vorhersage(n) ausgewertet: {gedaechtnis.statistik()}")
-        verfall_check(equity, kerzen, risiko)
+        genutzt = [r for e_ in entscheidungen.values() for r in e_.regeln]
+        nur_sma = bool(genutzt) and all(r.startswith("SMA 200") for r in genutzt)
+        if nur_sma:
+            verfall_check(equity, kerzen, risiko)
+        else:
+            print("\n20: Verfalls-Check vergleicht bisher nur mit dem SMA-200-Backtest; "
+                  "fuer andere freigegebene Regeln folgt er spaeter.")
     mt5.shutdown()
     return aktionen
 
