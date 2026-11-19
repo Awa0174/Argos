@@ -1,0 +1,951 @@
+{
+ "stand": "2026-11-19",
+ "zustaende": {
+  "echt": "Läuft mit echten Daten",
+  "kuenstlich": "Gebaut, Tests grün, aber nur mit künstlichen Daten geprüft",
+  "wartet_auf_awa": "Gebaut, braucht noch einen Schlüssel oder Daten von dir",
+  "teilweise": "Nur teilweise oder als Ersatz gebaut",
+  "nicht_gebaut": "Bewusst nicht gebaut (Begründung in der Anleitung)",
+  "fehlt": "Idee noch nicht geschickt, nichts gebaut"
+ },
+ "kategorien": [
+  {
+   "id": "A",
+   "name": "Risiko-Schicht",
+   "bereich": "1-10",
+   "ort": "main",
+   "auf_laptop": true,
+   "tests": {
+    "anzahl": 13,
+    "ergebnis": "OK"
+   },
+   "anleitung": "ANLEITUNG_RISIKO.md",
+   "start": "python backtest_mit_risiko.py --demo"
+  },
+  {
+   "id": "B",
+   "name": "Validierung",
+   "bereich": "11-20",
+   "ort": "main",
+   "auf_laptop": true,
+   "tests": {
+    "anzahl": 25,
+    "ergebnis": "OK"
+   },
+   "anleitung": "ANLEITUNG_VALIDIERUNG.md",
+   "start": "python validierung_starten.py --demo"
+  },
+  {
+   "id": "C",
+   "name": "Gold-Signale",
+   "bereich": "21-30",
+   "ort": "main",
+   "auf_laptop": true,
+   "tests": {
+    "anzahl": 16,
+    "ergebnis": "OK"
+   },
+   "anleitung": "ANLEITUNG_SIGNALE.md",
+   "start": "python signale_validieren.py --demo"
+  },
+  {
+   "id": "D",
+   "name": "Makro und Zentralbanken",
+   "bereich": "31-40",
+   "ort": "main",
+   "auf_laptop": true,
+   "tests": {
+    "anzahl": 31,
+    "ergebnis": "OK"
+   },
+   "anleitung": "ANLEITUNG_MAKRO.md",
+   "start": "python makro_starten.py --demo"
+  },
+  {
+   "id": "E",
+   "name": "Nachrichtenmotor",
+   "bereich": "41-50",
+   "ort": "main",
+   "auf_laptop": false,
+   "tests": {
+    "anzahl": 79,
+    "ergebnis": "OK"
+   },
+   "anleitung": "nachrichten/ANLEITUNG_NACHRICHTEN.md",
+   "start": "python -m nachrichten.starten --demo"
+  },
+  {
+   "id": "F",
+   "name": "Geopolitik",
+   "bereich": "51-60",
+   "ort": "main",
+   "auf_laptop": true,
+   "tests": {
+    "anzahl": 81,
+    "ergebnis": "OK"
+   },
+   "anleitung": "geopolitik/ANLEITUNG_GEOPOLITIK.md",
+   "start": "python -m geopolitik.geopolitik_starten --demo"
+  },
+  {
+   "id": "G",
+   "name": "Unternehmensanalyse (SEC)",
+   "bereich": "61-70",
+   "ort": "main",
+   "auf_laptop": false,
+   "tests": {
+    "anzahl": 50,
+    "ergebnis": "OK"
+   },
+   "anleitung": "unternehmen/ANLEITUNG_UNTERNEHMEN.md",
+   "start": "python -m unternehmen.analyse --demo"
+  },
+  {
+   "id": "H",
+   "name": "Alternative Daten",
+   "bereich": "71-80",
+   "ort": "main",
+   "auf_laptop": false,
+   "tests": {
+    "anzahl": 31,
+    "ergebnis": "OK"
+   },
+   "anleitung": "alternativ/ANLEITUNG_ALTERNATIV.md",
+   "start": "python -m alternativ.starten --demo"
+  },
+  {
+   "id": "I",
+   "name": "Prognosemodelle",
+   "bereich": "81-90",
+   "ort": "main",
+   "auf_laptop": false,
+   "tests": {
+    "anzahl": 88,
+    "ergebnis": "OK"
+   },
+   "anleitung": "ANLEITUNG_MODELLE.md",
+   "start": "python -m modelle.starten --demo"
+  }
+ ],
+ "bausteine": [
+  {
+   "nr": 1,
+   "kategorie": "A",
+   "name": "Positionsgröße nach Risiko",
+   "zustand": "kuenstlich",
+   "datei": "risiko.py",
+   "braucht": null,
+   "notiz": "Hängt schon im Paper Trading, hat dort aber noch keine echte Order geprüft."
+  },
+  {
+   "nr": 2,
+   "kategorie": "A",
+   "name": "Tagesverlust-Sperre",
+   "zustand": "kuenstlich",
+   "datei": "risiko.py",
+   "braucht": null,
+   "notiz": "Hängt schon im Paper Trading, hat dort aber noch keine echte Order geprüft."
+  },
+  {
+   "nr": 3,
+   "kategorie": "A",
+   "name": "Stops nach Schwankung (ATR)",
+   "zustand": "kuenstlich",
+   "datei": "risiko.py",
+   "braucht": null,
+   "notiz": "Hängt schon im Paper Trading, hat dort aber noch keine echte Order geprüft."
+  },
+  {
+   "nr": 4,
+   "kategorie": "A",
+   "name": "Drawdown-Wächter",
+   "zustand": "kuenstlich",
+   "datei": "risiko.py",
+   "braucht": null,
+   "notiz": "Hängt schon im Paper Trading, hat dort aber noch keine echte Order geprüft."
+  },
+  {
+   "nr": 5,
+   "kategorie": "A",
+   "name": "Klumpenrisiko (Korrelation)",
+   "zustand": "kuenstlich",
+   "datei": "risiko.py",
+   "braucht": null,
+   "notiz": "Hängt schon im Paper Trading, hat dort aber noch keine echte Order geprüft."
+  },
+  {
+   "nr": 6,
+   "kategorie": "A",
+   "name": "Spread-Schutz",
+   "zustand": "kuenstlich",
+   "datei": "risiko.py",
+   "braucht": null,
+   "notiz": "Hängt schon im Paper Trading, hat dort aber noch keine echte Order geprüft. Greift im Backtest nie, weil Tagesdaten keine echten Spreads haben."
+  },
+  {
+   "nr": 7,
+   "kategorie": "A",
+   "name": "Slippage-Schutz",
+   "zustand": "kuenstlich",
+   "datei": "risiko.py",
+   "braucht": null,
+   "notiz": "Hängt schon im Paper Trading, hat dort aber noch keine echte Order geprüft."
+  },
+  {
+   "nr": 8,
+   "kategorie": "A",
+   "name": "Termin-Sperre (FOMC)",
+   "zustand": "kuenstlich",
+   "datei": "risiko.py",
+   "braucht": null,
+   "notiz": "Hängt schon im Paper Trading, hat dort aber noch keine echte Order geprüft."
+  },
+  {
+   "nr": 9,
+   "kategorie": "A",
+   "name": "Exposure-Budgets",
+   "zustand": "kuenstlich",
+   "datei": "risiko.py",
+   "braucht": null,
+   "notiz": "Hängt schon im Paper Trading, hat dort aber noch keine echte Order geprüft."
+  },
+  {
+   "nr": 10,
+   "kategorie": "A",
+   "name": "Notaus",
+   "zustand": "kuenstlich",
+   "datei": "risiko.py",
+   "braucht": null,
+   "notiz": "Hängt schon im Paper Trading, hat dort aber noch keine echte Order geprüft."
+  },
+  {
+   "nr": 11,
+   "kategorie": "B",
+   "name": "Replay-Check gegen Zukunftsblick",
+   "zustand": "kuenstlich",
+   "datei": "validierung.py",
+   "braucht": null,
+   "notiz": "Echter Lauf mit Yahoo noch nicht gemacht (kein Bericht auf dem Laptop)."
+  },
+  {
+   "nr": 12,
+   "kategorie": "B",
+   "name": "Walk-Forward",
+   "zustand": "kuenstlich",
+   "datei": "validierung.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 13,
+   "kategorie": "B",
+   "name": "Monte-Carlo",
+   "zustand": "kuenstlich",
+   "datei": "validierung.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 14,
+   "kategorie": "B",
+   "name": "Kosten-Simulation",
+   "zustand": "kuenstlich",
+   "datei": "validierung.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 15,
+   "kategorie": "B",
+   "name": "Vergleich mit einfachen Strategien",
+   "zustand": "kuenstlich",
+   "datei": "validierung.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 16,
+   "kategorie": "B",
+   "name": "Holdout-Tresor",
+   "zustand": "kuenstlich",
+   "datei": "validierung.py",
+   "braucht": null,
+   "notiz": "Erst ganz am Ende und nur einmal öffnen."
+  },
+  {
+   "nr": 17,
+   "kategorie": "B",
+   "name": "Paper Trading auf MT5",
+   "zustand": "echt",
+   "datei": "paper_trading_mt5.py",
+   "braucht": null,
+   "notiz": "Trockenlauf mit MetaQuotes-Demokonto läuft fehlerfrei. Noch keine echte Demo-Order (--handeln). Die neue Version mit Statuszeilen liegt nur auf dem Laptop, nicht im Repo."
+  },
+  {
+   "nr": 18,
+   "kategorie": "B",
+   "name": "Vorhersage-Gedächtnis",
+   "zustand": "kuenstlich",
+   "datei": "vorhersagen.py",
+   "braucht": null,
+   "notiz": "Wird vom Paper Trading benutzt, hat aber noch keine echte Vorhersage ausgewertet."
+  },
+  {
+   "nr": 19,
+   "kategorie": "B",
+   "name": "Signifikanz-Tests",
+   "zustand": "kuenstlich",
+   "datei": "validierung.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 20,
+   "kategorie": "B",
+   "name": "Verfalls-Erkennung",
+   "zustand": "kuenstlich",
+   "datei": "validierung.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 21,
+   "kategorie": "C",
+   "name": "Mehrere Zeitfenster",
+   "zustand": "kuenstlich",
+   "datei": "signale.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 22,
+   "kategorie": "C",
+   "name": "Gold-Dollar-Divergenz",
+   "zustand": "kuenstlich",
+   "datei": "signale.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 23,
+   "kategorie": "C",
+   "name": "Handelszeiten (Asien/Europa/US)",
+   "zustand": "teilweise",
+   "datei": "signale.py",
+   "braucht": null,
+   "notiz": "Mit Tagesdaten nur Nacht gegen US-Tag. Getrennt geht erst mit Stundendaten aus MT5."
+  },
+  {
+   "nr": 24,
+   "kategorie": "C",
+   "name": "Ausbruch mit Volumen",
+   "zustand": "kuenstlich",
+   "datei": "signale.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 25,
+   "kategorie": "C",
+   "name": "Mean Reversion",
+   "zustand": "kuenstlich",
+   "datei": "signale.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 26,
+   "kategorie": "C",
+   "name": "Volatilitäts-Kompression",
+   "zustand": "kuenstlich",
+   "datei": "signale.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 27,
+   "kategorie": "C",
+   "name": "VWAP-Abstand",
+   "zustand": "teilweise",
+   "datei": "signale.py",
+   "braucht": null,
+   "notiz": "Ersatz: 20-Tage-VWAP aus Tagesdaten statt echtem Intraday-VWAP."
+  },
+  {
+   "nr": 28,
+   "kategorie": "C",
+   "name": "Order Flow",
+   "zustand": "nicht_gebaut",
+   "datei": null,
+   "braucht": null,
+   "notiz": "Braucht kostenpflichtige CME-Tickdaten."
+  },
+  {
+   "nr": 29,
+   "kategorie": "C",
+   "name": "Spot-Futures-Basis",
+   "zustand": "nicht_gebaut",
+   "datei": null,
+   "braucht": null,
+   "notiz": "Kein sauberer Spot-Goldpreis bei Yahoo."
+  },
+  {
+   "nr": 30,
+   "kategorie": "C",
+   "name": "Cross-Asset-Bestätigung",
+   "zustand": "kuenstlich",
+   "datei": "signale.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 31,
+   "kategorie": "D",
+   "name": "Überraschungs-Detektor (Wirtschaftsdaten)",
+   "zustand": "wartet_auf_awa",
+   "datei": "makro_signale.py",
+   "braucht": "FRED_API_KEY",
+   "notiz": ""
+  },
+  {
+   "nr": 32,
+   "kategorie": "D",
+   "name": "Veröffentlichungs-Zeitstempel (ALFRED)",
+   "zustand": "wartet_auf_awa",
+   "datei": "makro_daten.py",
+   "braucht": "FRED_API_KEY",
+   "notiz": ""
+  },
+  {
+   "nr": 33,
+   "kategorie": "D",
+   "name": "Inflations-Nowcast",
+   "zustand": "wartet_auf_awa",
+   "datei": "makro_signale.py",
+   "braucht": "FRED_API_KEY",
+   "notiz": ""
+  },
+  {
+   "nr": 34,
+   "kategorie": "D",
+   "name": "Arbeitsmarkt-Revisionen",
+   "zustand": "wartet_auf_awa",
+   "datei": "makro_signale.py",
+   "braucht": "FRED_API_KEY",
+   "notiz": ""
+  },
+  {
+   "nr": 35,
+   "kategorie": "D",
+   "name": "Zentralbank-Sprache",
+   "zustand": "kuenstlich",
+   "datei": "zentralbank_sprache.py",
+   "braucht": null,
+   "notiz": "Fed-Texte lädt das Programm selbst (ohne Schlüssel), noch nie echt gelaufen. EZB-Texte musst du selbst ablegen."
+  },
+  {
+   "nr": 36,
+   "kategorie": "D",
+   "name": "(Idee noch nicht geschickt)",
+   "zustand": "fehlt",
+   "datei": null,
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 37,
+   "kategorie": "D",
+   "name": "(Idee noch nicht geschickt)",
+   "zustand": "fehlt",
+   "datei": null,
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 38,
+   "kategorie": "D",
+   "name": "(Idee noch nicht geschickt)",
+   "zustand": "fehlt",
+   "datei": null,
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 39,
+   "kategorie": "D",
+   "name": "(Idee noch nicht geschickt)",
+   "zustand": "fehlt",
+   "datei": null,
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 40,
+   "kategorie": "D",
+   "name": "(Idee noch nicht geschickt)",
+   "zustand": "fehlt",
+   "datei": null,
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 41,
+   "kategorie": "E",
+   "name": "Nachrichten sammeln (GDELT, RSS)",
+   "zustand": "kuenstlich",
+   "datei": "nachrichten/sammler.py",
+   "braucht": null,
+   "notiz": "GDELT braucht keinen Schlüssel, wurde aber noch nie echt abgerufen."
+  },
+  {
+   "nr": 42,
+   "kategorie": "E",
+   "name": "Meldungen einordnen",
+   "zustand": "kuenstlich",
+   "datei": "nachrichten/klassifikation.py",
+   "braucht": null,
+   "notiz": "Nur an 43 selbst geschriebenen Schlagzeilen gemessen."
+  },
+  {
+   "nr": 43,
+   "kategorie": "E",
+   "name": "Dubletten erkennen",
+   "zustand": "kuenstlich",
+   "datei": "nachrichten/dubletten.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 44,
+   "kategorie": "E",
+   "name": "Unabhängige Quellen zählen",
+   "zustand": "kuenstlich",
+   "datei": "nachrichten/unabhaengigkeit.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 45,
+   "kategorie": "E",
+   "name": "Zeitstempel je Meldung",
+   "zustand": "kuenstlich",
+   "datei": "nachrichten/meldung.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 46,
+   "kategorie": "E",
+   "name": "Abgleich mit Primärquellen",
+   "zustand": "kuenstlich",
+   "datei": "nachrichten/primaerquellen.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 47,
+   "kategorie": "E",
+   "name": "Passt die Kursreaktion?",
+   "zustand": "kuenstlich",
+   "datei": "nachrichten/marktreaktion.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 48,
+   "kategorie": "E",
+   "name": "Neuigkeitswert",
+   "zustand": "kuenstlich",
+   "datei": "nachrichten/neuigkeit.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 49,
+   "kategorie": "E",
+   "name": "Stimmung",
+   "zustand": "kuenstlich",
+   "datei": "nachrichten/stimmung.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 50,
+   "kategorie": "E",
+   "name": "Mehrere Sprachen",
+   "zustand": "kuenstlich",
+   "datei": "nachrichten/sprachen.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 51,
+   "kategorie": "F",
+   "name": "Zölle",
+   "zustand": "wartet_auf_awa",
+   "datei": "geopolitik/handel.py",
+   "braucht": "eigene CSV-Daten (massnahmen, importe)",
+   "notiz": ""
+  },
+  {
+   "nr": 52,
+   "kategorie": "F",
+   "name": "Sanktionen",
+   "zustand": "wartet_auf_awa",
+   "datei": "geopolitik/handel.py",
+   "braucht": "eigene CSV-Daten; OFAC-Liste lädt das Programm selbst",
+   "notiz": ""
+  },
+  {
+   "nr": 53,
+   "kategorie": "F",
+   "name": "Export-Beschränkungen",
+   "zustand": "wartet_auf_awa",
+   "datei": "geopolitik/engpaesse.py",
+   "braucht": "eigene CSV-Daten",
+   "notiz": "Rohstoffanteile in den Beispieldaten sind ungeprüfte Näherungen."
+  },
+  {
+   "nr": 54,
+   "kategorie": "F",
+   "name": "Gesetzes-Tracker",
+   "zustand": "wartet_auf_awa",
+   "datei": "geopolitik/gesetze.py",
+   "braucht": "eigene CSV-Daten (gesetze.csv)",
+   "notiz": ""
+  },
+  {
+   "nr": 55,
+   "kategorie": "F",
+   "name": "Wahl-Szenarien",
+   "zustand": "wartet_auf_awa",
+   "datei": "geopolitik/wahlen.py",
+   "braucht": "eigene CSV-Daten (umfragen.csv)",
+   "notiz": ""
+  },
+  {
+   "nr": 56,
+   "kategorie": "F",
+   "name": "Konflikt-Index (GDELT)",
+   "zustand": "kuenstlich",
+   "datei": "geopolitik/konflikt.py",
+   "braucht": null,
+   "notiz": "Läuft ohne Schlüssel, noch nie echt abgerufen. Demo-Validierung Gold: nichts bestanden (erwartet bei Zufallsdaten)."
+  },
+  {
+   "nr": 57,
+   "kategorie": "F",
+   "name": "Diplomatische Reaktionen",
+   "zustand": "wartet_auf_awa",
+   "datei": "geopolitik/diplomatie.py",
+   "braucht": "eigene CSV-Daten (aussagen.csv)",
+   "notiz": ""
+  },
+  {
+   "nr": 58,
+   "kategorie": "F",
+   "name": "Meerengen (Schiffsverkehr)",
+   "zustand": "wartet_auf_awa",
+   "datei": "geopolitik/engpaesse.py",
+   "braucht": "PortWatch-Datei von dir (transits.csv)",
+   "notiz": "Referenzwerte in referenz/engpaesse.csv sind ungeprüfte Näherungen."
+  },
+  {
+   "nr": 59,
+   "kategorie": "F",
+   "name": "Medien-Vergleich",
+   "zustand": "wartet_auf_awa",
+   "datei": "geopolitik/medien.py",
+   "braucht": "eigene CSV-Daten (artikel.csv)",
+   "notiz": ""
+  },
+  {
+   "nr": 60,
+   "kategorie": "F",
+   "name": "Szenario-Buch",
+   "zustand": "wartet_auf_awa",
+   "datei": "geopolitik/szenarien.py",
+   "braucht": "eigene Szenarien",
+   "notiz": ""
+  },
+  {
+   "nr": 61,
+   "kategorie": "G",
+   "name": "Quartalsbericht-Vergleich",
+   "zustand": "wartet_auf_awa",
+   "datei": "unternehmen/filing_vergleich.py",
+   "braucht": "SEC_USER_AGENT (Name und Mail, kostenlos)",
+   "notiz": ""
+  },
+  {
+   "nr": 62,
+   "kategorie": "G",
+   "name": "Gewinn-Überraschung",
+   "zustand": "wartet_auf_awa",
+   "datei": "unternehmen/ueberraschung.py",
+   "braucht": "SEC_USER_AGENT (Name und Mail, kostenlos)",
+   "notiz": ""
+  },
+  {
+   "nr": 63,
+   "kategorie": "G",
+   "name": "Prognose angehoben/gesenkt",
+   "zustand": "wartet_auf_awa",
+   "datei": "unternehmen/guidance.py",
+   "braucht": "SEC_USER_AGENT (Name und Mail, kostenlos)",
+   "notiz": ""
+  },
+  {
+   "nr": 64,
+   "kategorie": "G",
+   "name": "Ad-hoc-Meldungen (8-K)",
+   "zustand": "wartet_auf_awa",
+   "datei": "unternehmen/ereignisse.py",
+   "braucht": "SEC_USER_AGENT (Name und Mail, kostenlos)",
+   "notiz": ""
+  },
+  {
+   "nr": 65,
+   "kategorie": "G",
+   "name": "Insider-Käufe",
+   "zustand": "wartet_auf_awa",
+   "datei": "unternehmen/insider.py",
+   "braucht": "SEC_USER_AGENT (Name und Mail, kostenlos)",
+   "notiz": ""
+  },
+  {
+   "nr": 66,
+   "kategorie": "G",
+   "name": "Schulden-Warnung",
+   "zustand": "wartet_auf_awa",
+   "datei": "unternehmen/fundamental_warnungen.py",
+   "braucht": "SEC_USER_AGENT (Name und Mail, kostenlos)",
+   "notiz": ""
+  },
+  {
+   "nr": 67,
+   "kategorie": "G",
+   "name": "Margen-Warnung",
+   "zustand": "wartet_auf_awa",
+   "datei": "unternehmen/fundamental_warnungen.py",
+   "braucht": "SEC_USER_AGENT (Name und Mail, kostenlos)",
+   "notiz": ""
+  },
+  {
+   "nr": 68,
+   "kategorie": "G",
+   "name": "Investitions-Warnung",
+   "zustand": "wartet_auf_awa",
+   "datei": "unternehmen/fundamental_warnungen.py",
+   "braucht": "SEC_USER_AGENT (Name und Mail, kostenlos)",
+   "notiz": ""
+  },
+  {
+   "nr": 69,
+   "kategorie": "G",
+   "name": "Stellenanzeigen",
+   "zustand": "nicht_gebaut",
+   "datei": null,
+   "braucht": null,
+   "notiz": "Keine gute kostenlose Quelle."
+  },
+  {
+   "nr": 70,
+   "kategorie": "G",
+   "name": "Patente",
+   "zustand": "nicht_gebaut",
+   "datei": null,
+   "braucht": null,
+   "notiz": "Später möglich, PatentsView braucht einen Schlüssel."
+  },
+  {
+   "nr": 71,
+   "kategorie": "H",
+   "name": "Parkplätze per Satellit",
+   "zustand": "nicht_gebaut",
+   "datei": null,
+   "braucht": null,
+   "notiz": "Kostenlose Bilder zu grob."
+  },
+  {
+   "nr": 72,
+   "kategorie": "H",
+   "name": "Fabrikbau per Satellit",
+   "zustand": "nicht_gebaut",
+   "datei": null,
+   "braucht": null,
+   "notiz": "Aufwand hoch, Nutzen fraglich."
+  },
+  {
+   "nr": 73,
+   "kategorie": "H",
+   "name": "Schiffs-Positionen (AIS)",
+   "zustand": "teilweise",
+   "datei": "alternativ/schifffahrt.py",
+   "braucht": null,
+   "notiz": "Rohe AIS-Daten nur teuer. Gebaut ist ein Meerengen-Monitor mit PortWatch, keine Strategie."
+  },
+  {
+   "nr": 74,
+   "kategorie": "H",
+   "name": "Hafenstau",
+   "zustand": "teilweise",
+   "datei": "alternativ/schifffahrt.py",
+   "braucht": null,
+   "notiz": "Nur Monitor, Liegezeiten gibt es nur kostenpflichtig."
+  },
+  {
+   "nr": 75,
+   "kategorie": "H",
+   "name": "Fracht (BDRY, Cass)",
+   "zustand": "wartet_auf_awa",
+   "datei": "alternativ/fracht.py",
+   "braucht": "FRED_API_KEY",
+   "notiz": ""
+  },
+  {
+   "nr": 76,
+   "kategorie": "H",
+   "name": "Öl- und Gaslager (EIA)",
+   "zustand": "wartet_auf_awa",
+   "datei": "alternativ/energie.py",
+   "braucht": "EIA_API_KEY",
+   "notiz": ""
+  },
+  {
+   "nr": 77,
+   "kategorie": "H",
+   "name": "Stromausfälle (Ereignisstudie)",
+   "zustand": "wartet_auf_awa",
+   "datei": "alternativ/basis.py",
+   "braucht": "eigene Ereignisliste als CSV",
+   "notiz": ""
+  },
+  {
+   "nr": 78,
+   "kategorie": "H",
+   "name": "Wetter (Open-Meteo)",
+   "zustand": "kuenstlich",
+   "datei": "alternativ/wetter.py",
+   "braucht": null,
+   "notiz": "Kein Schlüssel nötig, noch nie echt abgerufen."
+  },
+  {
+   "nr": 79,
+   "kategorie": "H",
+   "name": "Google-Suchinteresse",
+   "zustand": "wartet_auf_awa",
+   "datei": "alternativ/suchinteresse.py",
+   "braucht": "Google-Trends-Dateien von dir",
+   "notiz": ""
+  },
+  {
+   "nr": 80,
+   "kategorie": "H",
+   "name": "Händlerpreise",
+   "zustand": "nicht_gebaut",
+   "datei": null,
+   "braucht": null,
+   "notiz": "Webshops auslesen verstößt oft gegen deren Regeln."
+  },
+  {
+   "nr": 81,
+   "kategorie": "I",
+   "name": "Marktphasen (Regime)",
+   "zustand": "kuenstlich",
+   "datei": "modelle/regime.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 82,
+   "kategorie": "I",
+   "name": "Strukturbrüche",
+   "zustand": "kuenstlich",
+   "datei": "modelle/strukturbruch.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 83,
+   "kategorie": "I",
+   "name": "Gradient Boosting",
+   "zustand": "kuenstlich",
+   "datei": "modelle/boosting.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 84,
+   "kategorie": "I",
+   "name": "Ereignisse aus Nachrichten",
+   "zustand": "kuenstlich",
+   "datei": "modelle/ereignisse.py",
+   "braucht": null,
+   "notiz": "Regel-Variante läuft ohne Schlüssel. Die Claude-Variante braucht ANTHROPIC_API_KEY und kostet Geld."
+  },
+  {
+   "nr": 85,
+   "kategorie": "I",
+   "name": "Belegte Recherche mit Claude",
+   "zustand": "wartet_auf_awa",
+   "datei": "modelle/belege.py",
+   "braucht": "ANTHROPIC_API_KEY (kostet Geld)",
+   "notiz": ""
+  },
+  {
+   "nr": 86,
+   "kategorie": "I",
+   "name": "Ensemble",
+   "zustand": "kuenstlich",
+   "datei": "modelle/ensemble.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 87,
+   "kategorie": "I",
+   "name": "Kalibrierung",
+   "zustand": "kuenstlich",
+   "datei": "modelle/kalibrierung.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 88,
+   "kategorie": "I",
+   "name": "Enthaltung",
+   "zustand": "kuenstlich",
+   "datei": "modelle/enthaltung.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 89,
+   "kategorie": "I",
+   "name": "Drift-Erkennung",
+   "zustand": "kuenstlich",
+   "datei": "modelle/drift.py",
+   "braucht": null,
+   "notiz": ""
+  },
+  {
+   "nr": 90,
+   "kategorie": "I",
+   "name": "Nutzen jeder Datenquelle (Ablation)",
+   "zustand": "kuenstlich",
+   "datei": "modelle/ablation.py",
+   "braucht": null,
+   "notiz": ""
+  }
+ ],
+ "extra": [
+  {
+   "id": "paper",
+   "name": "Paper Trading (MT5-Demokonto)",
+   "zustand": "echt",
+   "datei": "paper_trading_mt5.py",
+   "notiz": "Siehe 17."
+  }
+ ]
+}
