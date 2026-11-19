@@ -41,6 +41,19 @@ class TestZeitlogik(unittest.TestCase):
     def test_nach_letztem_handelstag_nat(self):
         self.assertTrue(pd.isna(g.handelstag_fuer(["2025-04-14 21:00"], HANDELSTAGE)[0]))
 
+    def test_ereignis_vor_der_liste_faellt_weg(self):
+        tage = g.handelstag_fuer(["2025-04-03 13:00", "2025-04-04 13:00", "2025-04-04 21:00",
+                                  "2025-04-05 10:00"], HANDELSTAGE)
+        self.assertTrue(pd.isna(tage[0]) and pd.isna(tage[1]))       # Do/Fr vor Boersenschluss
+        self.assertEqual(list(tage[2:]), [T("2025-04-07")] * 2)        # Fr Abend, Samstag -> Montag
+
+    def test_zustand_vor_der_liste_gilt_weiter(self):
+        werte = pd.Series([1.0, 2.0], index=["2025-03-20 13:00", "2025-04-09 21:00"])
+        s = g.zustand_auf_handelstage(werte, HANDELSTAGE)
+        self.assertEqual(s.tolist(), [1.0, 1.0, 1.0, 2.0, 2.0, 2.0])
+        self.assertTrue(g.zustand_auf_handelstage(pd.Series([1.0], index=["2025-04-10 21:00"]),
+                                                  HANDELSTAGE).iloc[:4].isna().all())
+
     def test_auf_handelstage_summiert(self):
         werte = pd.Series([0.5, 0.25, 1.0], index=["2025-04-08 13:00", "2025-04-08 14:00", "2025-04-12 09:00"])
         s = g.auf_handelstage(werte, HANDELSTAGE)

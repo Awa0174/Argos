@@ -54,12 +54,14 @@ def zeitpunkt_utc(wert) -> pd.Timestamp:
 def handelstag_fuer(zeitpunkte, handelstage: pd.DatetimeIndex, uhrzeit_bekannt=True) -> pd.DatetimeIndex:
     """Fuer jeden Zeitpunkt (UTC) den ersten Handelstag, an dessen Schlusskurs die Meldung
     schon bekannt war. uhrzeit_bekannt: ein Wert fuer alle oder eine Liste je Zeitpunkt.
-    Nach dem letzten bekannten Handelstag: NaT."""
+    Nach dem letzten Handelstag der Liste oder vor ihrem Beginn: NaT."""
     handelstage = pd.DatetimeIndex(handelstage).normalize()
     zp = pd.DatetimeIndex([zeitpunkt_utc(z) for z in zeitpunkte])
     if isinstance(uhrzeit_bekannt, bool):
         uhrzeit_bekannt = [uhrzeit_bekannt] * len(zp)
     ny = zp.tz_convert(BOERSEN_ZONE)
+    # Ereignisse, die zu einem Werktag VOR der Liste gehoeren, fallen weg, statt faelschlich
+    # am ersten Tag der Liste zu landen (Feiertage sind hier unbekannt -> Werktage Mo-Fr).
     schluss = pd.Timestamp(BOERSENSCHLUSS).time()
     ergebnis = []
     for t_utc, t_ny, bekannt in zip(zp, ny, uhrzeit_bekannt):
@@ -70,7 +72,11 @@ def handelstag_fuer(zeitpunkte, handelstage: pd.DatetimeIndex, uhrzeit_bekannt=T
             # -> erst der Handelstag NACH diesem Kalendertag.
             tag, gleicher_tag = pd.Timestamp(t_utc.date()), False
         pos = handelstage.searchsorted(tag, side="left" if gleicher_tag else "right")
-        ergebnis.append(handelstage[pos] if pos < len(handelstage) else pd.NaT)
+        naechster_werktag = pd.offsets.BDay(0).rollforward(tag if gleicher_tag else tag + pd.Timedelta(days=1))
+        if pos == 0 and len(handelstage) and naechster_werktag < handelstage[0]:
+            ergebnis.append(pd.NaT)          # gehoert zu einem Handelstag VOR der Liste
+        else:
+            ergebnis.append(handelstage[pos] if pos < len(handelstage) else pd.NaT)
     return pd.DatetimeIndex(ergebnis)
 
 
@@ -87,6 +93,20 @@ def auf_handelstage(werte: pd.Series, handelstage: pd.DatetimeIndex, uhrzeit_bek
     s = s.groupby(level=0).agg(zusammenfassen)
     s = s.reindex(pd.DatetimeIndex(handelstage).normalize())
     return s if fuellen is None else s.fillna(fuellen)
+
+
+def zustand_auf_handelstage(werte: pd.Series, handelstage: pd.DatetimeIndex, uhrzeit_bekannt=True) -> pd.Series:
+    """Fuer ZUSTAENDE (z. B. 'Risiko nach dem letzten Statuswechsel'), nicht fuer einzelne Ereignisse:
+    Je Handelstag gilt der letzte Wert, der bis dahin bekannt war - auch wenn er VOR Beginn der
+    Liste entstanden ist. Vor dem allerersten Wert: NaN."""
+    handelstage = pd.DatetimeIndex(handelstage).normalize()
+    if len(werte) == 0 or len(handelstage) == 0:
+        return pd.Series(float("nan"), index=handelstage)
+    erster = min(zeitpunkt_utc(z) for z in werte.index).tz_localize(None).normalize()
+    davor = pd.bdate_range(min(erster, handelstage[0]) - pd.Timedelta(days=7), handelstage[0], inclusive="left")
+    erweitert = davor.append(handelstage)
+    s = auf_handelstage(werte, erweitert, uhrzeit_bekannt, zusammenfassen="last", fuellen=None)
+    return s.ffill().reindex(handelstage)
 
 
 # ===========================================================================
