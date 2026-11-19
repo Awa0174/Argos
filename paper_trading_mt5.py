@@ -192,7 +192,7 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
     konto = verbinden()
     heute = heute or dt.date.today()
     zeit = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
-    print(f"Konto {konto.login} bei {konto.company} ({konto.server}), DEMO, "
+    print(f"Konto ...{str(konto.login)[-3:]} bei {konto.company} ({konto.server}), DEMO, "
           f"Equity {konto.equity:,.2f} {konto.currency}")
     print("MODUS: " + ("HANDELN (Demokonto)" if handeln else "TROCKENLAUF - es wird nichts gesendet"))
 
