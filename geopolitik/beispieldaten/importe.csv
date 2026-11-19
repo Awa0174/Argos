@@ -1,0 +1,6 @@
+# UEBUNGSDATEN, frei erfunden. Echte Zahlen: UN Comtrade (comtradeplus.un.org) oder WITS (wits.worldbank.org).
+importeur,produkt,lieferland,anteil,wert
+US,Solarmodule,CN,0.30,6
+US,Solarmodule,VN,0.25,5
+US,Solarmodule,MY,0.20,4
+US,Solarmodule,INLAND,0.25,5
