@@ -44,3 +44,7 @@ termine_makro.csv
 # Geopolitik: eigenes Szenario-Gedaechtnis und GDELT-Tageswerte (entstehen lokal)
 szenarien_buch.json
 gdelt_tage.csv
+
+# Modelle (Kategorie I): LLM-Antworten und Quellenarchiv
+llm_cache/
+quellen_archiv/
