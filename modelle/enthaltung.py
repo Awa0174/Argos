@@ -15,7 +15,9 @@ Pruefungen je Tag (die erste, die zuschlaegt, steht in 'grund'):
   5. Belege                Wie oft lag das Modell FRUEHER richtig, wenn es aehnlich sicher war?
                            Gezaehlt werden nur vergangene Tage, deren Ausgang schon feststand.
                            Die UNTERE Grenze des 95-%-Intervalls dieser Trefferquote muss ueber
-                           50 % + kosten_aufschlag liegen. Wenige Belege -> breites Intervall -> kein Signal.
+                           der Messlatte + kosten_aufschlag liegen. Messlatte = 50 % oder, falls
+                           hoeher, die Quote von stumpfem Raten derselben Richtung im selben
+                           Zeitraum (in Aufwaertsmaerkten trifft "steigt" auch ohne Koennen oft). Wenige Belege -> breites Intervall -> kein Signal.
                            Bei Horizont h zaehlen n Tage nur wie n/h unabhaengige Faelle.
 
 Ergebnis: Tabelle mit p, richtung (+1/-1), signal (+1/-1/0), grund, beleg_quote, beleg_unten, beleg_n.
@@ -49,24 +51,30 @@ class EnthaltungsRegeln:
 
 
 def _belege(p: np.ndarray, y: np.ndarray, horizont: int, regeln: EnthaltungsRegeln
-            ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+            ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Fuer jeden Tag i: Trefferquote frueherer, aehnlich sicherer Prognosen (nur Tage j mit
-    j + horizont <= i - 1, also Ausgang am Abend vor i bekannt)."""
+    j + horizont <= i - 1, also Ausgang am Abend vor i bekannt) und die 'Raten-Quote':
+    wie oft haette man im selben Zeitraum mit stumpfem Raten dieser Richtung getroffen."""
     n = len(p)
     sicher = np.abs(p - 0.5)
     seite = np.sign(p - 0.5)
     treffer = np.where(seite > 0, y == 1, y == 0).astype(float)
     bekannt = ~np.isnan(p) & ~np.isnan(y)
     quote, unten, anzahl = np.full(n, np.nan), np.full(n, np.nan), np.zeros(n)
+    raten = np.full(n, np.nan)
     for i in range(n):
         if np.isnan(p[i]):
             continue
         ende = i - horizont                       # j <= i-1-horizont
         if ende <= 0:
             continue
-        m = bekannt[:ende] & (np.abs(sicher[:ende] - sicher[i]) <= regeln.nachbarschaft)
+        zeitraum = bekannt[:ende].copy()
         if regeln.belege_fenster is not None:
-            m[: max(0, ende - regeln.belege_fenster)] = False
+            zeitraum[: max(0, ende - regeln.belege_fenster)] = False
+        if zeitraum.any():
+            steigt = (y[:ende][zeitraum] == 1).mean()
+            raten[i] = steigt if seite[i] > 0 else 1 - steigt
+        m = zeitraum & (np.abs(sicher[:ende] - sicher[i]) <= regeln.nachbarschaft)
         if regeln.getrennt_nach_richtung:
             m &= seite[:ende] == seite[i]
         k = int(m.sum())
@@ -77,7 +85,7 @@ def _belege(p: np.ndarray, y: np.ndarray, horizont: int, regeln: EnthaltungsRege
         quote[i] = t / k
         unten[i] = wilson(quote[i] * n_eff, n_eff, regeln.z)[0]
         anzahl[i] = n_eff
-    return quote, unten, anzahl
+    return quote, unten, anzahl, raten
 
 
 def entscheide(prognose: Prognose, regeln: EnthaltungsRegeln | None = None,
@@ -90,7 +98,7 @@ def entscheide(prognose: Prognose, regeln: EnthaltungsRegeln | None = None,
     idx = prognose.wahrscheinlichkeit.index
     p = prognose.wahrscheinlichkeit.values.astype(float)
     y = prognose.ziel.reindex(idx).values.astype(float)
-    quote, unten, anzahl = _belege(p, y, prognose.horizont, regeln)
+    quote, unten, anzahl, raten = _belege(p, y, prognose.horizont, regeln)
 
     richtung = np.where(np.isnan(p), 0, np.where(p >= 0.5, 1, -1))
     grund = np.array(["signal"] * len(p), dtype=object)
@@ -113,15 +121,17 @@ def entscheide(prognose: Prognose, regeln: EnthaltungsRegeln | None = None,
               np.array([f"Streuung {v:.3f}" for v in st], dtype=object))
     setze(anzahl < regeln.min_belege, "zu wenig Belege",
           np.array([f"{a:.0f} effektive Faelle" for a in anzahl], dtype=object))
-    schwelle = 0.5 + regeln.kosten_aufschlag
+    # Messlatte: 50 % ODER stumpfes Raten derselben Richtung, je nachdem was hoeher ist.
+    # Steigt Gold an 54 % aller Tage, ist "steigt" mit 54 % Treffern noch KEIN Koennen.
+    schwelle = np.fmax(0.5, np.nan_to_num(raten, nan=0.5)) + regeln.kosten_aufschlag
     setze(~(unten > schwelle), "Belege schwach",
-          np.array([f"Trefferquote {q:.1%}, untere Grenze {u:.1%}" if not np.isnan(q) else ""
-                    for q, u in zip(quote, unten)], dtype=object))
+          np.array([f"Trefferquote {q:.1%}, untere Grenze {u:.1%}, Messlatte {sw:.1%}" if not np.isnan(q) else ""
+                    for q, u, sw in zip(quote, unten, schwelle)], dtype=object))
 
     signal = np.where(grund == "signal", richtung, 0)
     return pd.DataFrame({"p": p, "richtung": richtung, "signal": signal, "grund": grund,
                          "detail": detail, "beleg_quote": quote, "beleg_unten": unten,
-                         "beleg_n": anzahl}, index=idx)
+                         "beleg_n": anzahl, "messlatte": schwelle}, index=idx)
 
 
 # ===========================================================================

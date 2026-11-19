@@ -49,6 +49,18 @@ class TestEnthaltung(unittest.TestCase):
         self.assertLess((e["signal"][hoch].iloc[1000:] != 0).mean(), 0.1)
         self.assertGreater(b["vorteil_ci"][0], 0)
 
+    def test_aufwaertsmarkt_ist_kein_koennen(self):
+        # Kurs steigt an 60 % der Tage; das Modell sagt immer irgendwas ueber 50 %, ohne Wissen.
+        rng = np.random.default_rng(16)
+        n = 4000
+        y = (rng.random(n) < 0.6).astype(float)
+        p = rng.uniform(0.55, 0.75, n)
+        idx = pd.bdate_range("2005-01-03", periods=n)
+        pr = pg.Prognose("drift", pd.Series(p, idx), pd.Series(y, idx), 1)
+        e = en.entscheide(pr)
+        self.assertLess((e["signal"] != 0).mean(), 0.03)
+        self.assertAlmostEqual(e["messlatte"].iloc[-1], 0.6, delta=0.03)
+
     def test_belege_fenster_reagiert_auf_nachlassen(self):
         rng = np.random.default_rng(15)
         n = 5000
