@@ -28,6 +28,7 @@ vorhersagen_ausgang.csv
 *.log
 
 # Heruntergeladene Kursdaten und Caches
+nachrichten_archiv*.jsonl
 daten/
 cache/
 *.parquet
