@@ -1,0 +1,14 @@
+# UEBUNGSDATEN: erfundene Wahl mit erfundenen Parteien und Instituten.
+veroeffentlicht,institut,befragte,kandidat,anteil
+2025-08-01,Institut A,1200,Partei Blau,34
+2025-08-01,Institut A,1200,Partei Rot,30
+2025-08-01,Institut A,1200,Partei Gruen,12
+2025-08-01,Institut A,1200,Partei Gelb,5
+2025-08-20,Institut B,2000,Partei Blau,32
+2025-08-20,Institut B,2000,Partei Rot,31
+2025-08-20,Institut B,2000,Partei Gruen,13
+2025-08-20,Institut B,2000,Partei Gelb,4
+2025-09-05,Institut A,1100,Partei Blau,31
+2025-09-05,Institut A,1100,Partei Rot,32
+2025-09-05,Institut A,1100,Partei Gruen,12
+2025-09-05,Institut A,1100,Partei Gelb,5

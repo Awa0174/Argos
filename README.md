@@ -14,6 +14,11 @@ Validierung bis zum Paper Trading auf einem MetaTrader-5-Demokonto.
 | Paper Trading (MT5) | `paper_trading_mt5.py`, `test_paper_trading.py` | `ANLEITUNG_PAPER_TRADING.md` |
 | Gold-Signale | `signale.py`, `signale_validieren.py`, `test_signale.py` | `ANLEITUNG_SIGNALE.md` |
 | Makro (FRED/ALFRED, Punkte 31-35) | `makro_daten.py`, `makro_signale.py`, `makro_strategie.py`, `makro_starten.py`, `makro_demo.py`, `zentralbank_sprache.py`, `konsens_beispiel.csv`, `test_makro.py` | `ANLEITUNG_MAKRO.md` |
+| Nachrichtenmotor (GDELT, Punkte 41-50) | Ordner `nachrichten/` | `nachrichten/ANLEITUNG_NACHRICHTEN.md` |
+| Geopolitik (Punkte 51-60) | Ordner `geopolitik/` (Start: `python -m geopolitik.geopolitik_starten --demo`) | `geopolitik/ANLEITUNG_GEOPOLITIK.md` |
+| Alternative Daten (Punkte 71-80) | Ordner `alternativ/`, Start: `python -m alternativ.starten --demo` | `alternativ/ANLEITUNG_ALTERNATIV.md` |
+| Prognosemodelle (81-90) | Ordner `modelle/` (Start: `python -m modelle.starten --demo`) | `ANLEITUNG_MODELLE.md` |
+| Unternehmensanalyse (SEC EDGAR, Ideen 61-68) | Ordner `unternehmen/`, Start: `python -m unternehmen.analyse --demo` | `unternehmen/ANLEITUNG_UNTERNEHMEN.md` |
 
 ## Tests
 
