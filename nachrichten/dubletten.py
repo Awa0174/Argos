@@ -22,7 +22,13 @@ und nur diese werden genau verglichen. Das ist das Standardverfahren fuer Dublet
 Textsammlungen. Es kann vereinzelt ein Paar uebersehen (bei Aehnlichkeit 0,8 praktisch nie).
 
 Werkzeuge:
-  finde_dubletten(meldungen) -> Tabelle: je Meldung Gruppe, Original ja/nein, Aehnlichkeit
+  finde_dubletten(meldungen) -> Tabelle: je Meldung Gruppe, Original ja/nein, Erstfassung ja/nein
+
+Zwei Spalten, die wichtig zu unterscheiden sind:
+  ist_original  frueheste Meldung der GANZEN Gruppe. Eine spaetere Meldung kann zwei Gruppen
+                verbinden und dabei aendern, wer Original ist -> nur fuer Rueckblicke.
+  erstfassung   "Es gab VORHER keine direkte Dublette." Haengt nur von frueheren Meldungen ab
+                -> diese Spalte ist fuer Strategien und Backtests gedacht.
   nur_originale(meldungen)   -> die Meldungen ohne Kopien
   minhash_signaturen(), lsh_kandidaten()   die Bausteine fuer grosse Mengen
 """
@@ -111,9 +117,9 @@ def finde_dubletten(meldungen: list[Meldung], schwelle: float = STANDARD_SCHWELL
                     exakt_bis: int = 400) -> pd.DataFrame:
     """Gruppiert fast gleiche Meldungen.
     Rueckgabe-Tabelle (gleiche Reihenfolge wie 'meldungen'):
-      id, gruppe (= id des Originals), ist_original, aehnlichkeit_zum_original, gruppengroesse"""
+      id, gruppe (= id des Originals), ist_original, erstfassung, aehnlichkeit_zum_original, gruppengroesse"""
     n = len(meldungen)
-    spalten = ["id", "gruppe", "ist_original", "aehnlichkeit_zum_original", "gruppengroesse"]
+    spalten = ["id", "gruppe", "ist_original", "erstfassung", "aehnlichkeit_zum_original", "gruppengroesse"]
     if n == 0:
         return pd.DataFrame(columns=spalten)
     texte = [normalisiere(m.inhalt) for m in meldungen]
@@ -127,6 +133,7 @@ def finde_dubletten(meldungen: list[Meldung], schwelle: float = STANDARD_SCHWELL
         kandidaten = lsh_kandidaten(minhash_signaturen(mengen))
 
     v = Vereinigung(range(n))
+    hat_frueheres = [False] * n
     for i, j in kandidaten:
         if not mengen[i] or not mengen[j] or abs(zeiten[i] - zeiten[j]) > zeitfenster:
             continue
@@ -134,6 +141,8 @@ def finde_dubletten(meldungen: list[Meldung], schwelle: float = STANDARD_SCHWELL
             continue
         if aehnlichkeit(mengen[i], mengen[j]) >= schwelle:
             v.verbinde(i, j)
+            if zeiten[i] != zeiten[j]:
+                hat_frueheres[i if zeiten[i] > zeiten[j] else j] = True
 
     gruppen: dict[int, list[int]] = {}
     for i, w in v.gruppen().items():
@@ -144,6 +153,7 @@ def finde_dubletten(meldungen: list[Meldung], schwelle: float = STANDARD_SCHWELL
         for k in mitglieder:
             zeilen[k] = {
                 "id": meldungen[k].id, "gruppe": meldungen[original].id, "ist_original": k == original,
+                "erstfassung": not hat_frueheres[k],
                 "aehnlichkeit_zum_original": 1.0 if k == original else round(aehnlichkeit(mengen[k], mengen[original]), 3),
                 "gruppengroesse": len(mitglieder)}
     return pd.DataFrame(zeilen, columns=spalten)

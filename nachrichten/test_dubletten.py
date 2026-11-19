@@ -53,6 +53,14 @@ class Dubletten(unittest.TestCase):
         ms = [m(TEXT), m(TEXT, "a.com", "2026-11-19T19:05:00Z"), m(TEXT, "b.com", "2026-11-19T19:06:00Z")]
         self.assertEqual([x.id for x in du.nur_originale(ms)], [ms[0].id])
 
+    def test_erstfassung_haengt_nur_von_frueheren_ab(self):
+        a = m("Gold rallies as dollar weakens and traders bet on rate cuts in December at the Fed.", "a.com", "2026-11-19T10:00:00Z")
+        b = m("Oil slumps as OPEC signals higher output and demand worries weigh on crude markets today.", "b.com", "2026-11-19T10:01:00Z")
+        bruecke = m(a.text + " " + b.text, "c.com", "2026-11-19T11:00:00Z")
+        voll = du.finde_dubletten([a, b, bruecke], schwelle=0.45).set_index("id")
+        self.assertTrue(voll.loc[a.id, "erstfassung"] and voll.loc[b.id, "erstfassung"])
+        self.assertFalse(voll.loc[bruecke.id, "erstfassung"])
+
     def test_leere_liste(self):
         self.assertEqual(len(du.finde_dubletten([])), 0)
 
