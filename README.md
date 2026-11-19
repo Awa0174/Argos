@@ -14,6 +14,7 @@ Validierung bis zum Paper Trading auf einem MetaTrader-5-Demokonto.
 | Paper Trading (MT5) | `paper_trading_mt5.py`, `test_paper_trading.py` | `ANLEITUNG_PAPER_TRADING.md` |
 | Gold-Signale | `signale.py`, `signale_validieren.py`, `test_signale.py` | `ANLEITUNG_SIGNALE.md` |
 | Makro (FRED/ALFRED, Punkte 31-35) | `makro_daten.py`, `makro_signale.py`, `makro_strategie.py`, `makro_starten.py`, `makro_demo.py`, `zentralbank_sprache.py`, `konsens_beispiel.csv`, `test_makro.py` | `ANLEITUNG_MAKRO.md` |
+| Prognosemodelle (81-90) | Ordner `modelle/` (Start: `python -m modelle.starten --demo`) | `ANLEITUNG_MODELLE.md` |
 
 ## Tests
 
