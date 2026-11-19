@@ -132,6 +132,12 @@ class TestFundamentaldaten(unittest.TestCase):
         frueh = fd.quartalstabelle(self.fakten, stand="2025-04-01", fassung="letzt")
         self.assertAlmostEqual(frueh.loc[T("2024-03-31"), "umsatz"], erst, places=0)
 
+    def test_bekannt_ab_ist_erstmeldung_auch_bei_letzter_fassung(self):
+        letzt = fd.quartalstabelle(self.fakten, fassung="letzt")
+        erst = fd.quartalstabelle(self.fakten, fassung="erst")
+        self.assertTrue(letzt["bekannt_ab"].equals(erst["bekannt_ab"]))
+        self.assertLess(letzt.loc[T("2024-03-31"), "bekannt_ab"], T("2024-06-01"))  # nicht der Korrekturtag 2025
+
     def test_kein_blick_in_die_zukunft(self):
         # Jahresbericht 2024 eingereicht Mo 03.03.2025 16:20 -> erst ab 04.03. verwendbar
         vorher = fd.quartalstabelle(self.fakten, stand="2025-03-03")

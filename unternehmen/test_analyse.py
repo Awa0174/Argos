@@ -1,0 +1,67 @@
+"""
+Gesamttest: Bericht fuer die Demo Corp, mit und ohne Stichtag. Kein Internet noetig.
+Start:  python -m unittest unternehmen.test_analyse -v
+"""
+import io
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+import pandas as pd
+
+from unternehmen import analyse, demo_daten, edgar
+
+UA = {edgar.UMGEBUNGSVARIABLE: "Argos-Test test@example.com"}
+
+
+def demo_client():
+    return edgar.SecClient(None, abruf=demo_daten.demo_abruf)
+
+
+class TestAnalyse(unittest.TestCase):
+    def test_alle_bausteine_im_bericht(self):
+        with mock.patch.dict(os.environ, UA):
+            e = analyse.analysiere(demo_client(), "DEMO")
+        nummern = {h.nr for h in e["hinweise"]}
+        self.assertTrue({61, 62, 64, 66, 67, 68} <= nummern, nummern)
+        # Prognosesenkungen zaehlen 120 Tage; Ende November 2025 ist die Senkung vom Oktober frisch
+        with mock.patch.dict(os.environ, UA):
+            herbst = analyse.analysiere(demo_client(), "DEMO", stand="2025-11-30")
+        self.assertIn(63, {h.nr for h in herbst["hinweise"]})
+        text = analyse.bericht(e)
+        for teil in ("=== 61", "=== 62", "=== 63", "=== 64", "=== 65", "=== 66", "=== 67", "=== 68"):
+            self.assertIn(teil, text)
+
+    def test_stichtag_kennt_keine_zukunft(self):
+        stand = pd.Timestamp("2025-03-31")
+        with mock.patch.dict(os.environ, UA):
+            e = analyse.analysiere(demo_client(), "DEMO", stand=stand)
+        self.assertTrue((e["meldungen"]["verfuegbar_ab"] <= stand).all())
+        self.assertTrue((e["tabelle"]["bekannt_ab"] <= stand).all())
+        self.assertTrue((e["insider"]["verfuegbar_ab"] <= stand).all())
+        self.assertTrue((e["guidance"]["verfuegbar_ab"] <= stand).all())
+        texte = " ".join(h.text for h in e["hinweise"])
+        self.assertNotIn("4.02", texte)                      # kam erst am 28.04.2025
+        self.assertNotIn("Firmenwertabschreibung", texte)    # kam erst im Herbst 2025
+        self.assertIn("Cluster", texte)                      # Insiderkaeufe im Maerz 2025 schon bekannt
+
+    def test_kommandozeile_demo(self):
+        with tempfile.TemporaryDirectory() as ordner, mock.patch.object(analyse, "BERICHT_ORDNER", Path(ordner)):
+            ausgabe = io.StringIO()
+            with redirect_stdout(ausgabe):
+                self.assertEqual(analyse.main(["--demo", "--ohne-insider", "--ohne-guidance"]), 0)
+            self.assertTrue((Path(ordner) / "DEMO_bericht.txt").exists())
+            self.assertIn("UNTERNEHMENSANALYSE DEMO", ausgabe.getvalue())
+
+    def test_fehlender_user_agent_gibt_verstaendliche_meldung(self):
+        with mock.patch.dict(os.environ, {edgar.UMGEBUNGSVARIABLE: ""}):
+            with redirect_stdout(io.StringIO()), mock.patch("sys.stderr", new_callable=io.StringIO) as fehler:
+                self.assertEqual(analyse.main(["AAPL"]), 1)
+            self.assertIn("SEC_USER_AGENT", fehler.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

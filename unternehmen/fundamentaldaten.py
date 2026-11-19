@@ -285,6 +285,12 @@ def quartalstabelle(fakten: pd.DataFrame, stand=None, fassung: str = "erst") -> 
     if teile:
         t["finanzschulden"] = t[teile].sum(axis=1, min_count=1)
 
+    # bekannt_ab = wann die Zahlen dieses Quartals ZUERST verfuegbar waren (Quartalsbericht selbst),
+    # auch bei fassung="letzt" - spaetere Vergleichszahlen in neueren Berichten zaehlen hier nicht.
+    if fassung != "erst":
+        for k in ("umsatz", "nettogewinn", "operatives_ergebnis"):
+            if k in bekannt:
+                bekannt[k] = quartale(fakten, ZEITRAUM_KONZEPTE[k], "USD", stand, "erst")["verfuegbar_ab"]
     haupt = [bekannt[k] for k in ("umsatz", "nettogewinn", "operatives_ergebnis") if k in bekannt]
     t["bekannt_ab"] = pd.concat(haupt, axis=1).max(axis=1).reindex(t.index) if haupt else pd.NaT
     t.index.name = "quartalsende"
