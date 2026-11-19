@@ -48,3 +48,7 @@ gdelt_tage.csv
 # Modelle (Kategorie I): LLM-Antworten und Quellenarchiv
 llm_cache/
 quellen_archiv/
+
+# Unternehmensanalyse: SEC-Cache und Berichte
+unternehmen/sec_cache/
+unternehmen/konsens.csv
