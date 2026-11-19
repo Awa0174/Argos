@@ -64,7 +64,6 @@ def _wahre_quartalszahlen() -> pd.DataFrame:
     # Bilanz am Quartalsende
     t["kasse"] = 400e6 + np.arange(len(t)) * 5e6
     t["umlauf"] = t["kasse"] + t["umsatz"] * 0.5
-    t["bilanz"] = 6000e6 + np.arange(len(t)) * 60e6
     schulden = 1500e6 + np.arange(len(t)) * 10e6
     schulden[t["jahr"].values >= 2025] += np.array([600e6, 900e6, 1200e6, 1500e6])
     t["schulden_lang"] = schulden * 0.8
@@ -73,6 +72,7 @@ def _wahre_quartalszahlen() -> pd.DataFrame:
     t["kurzfr_verb"] = t["schulden_kurz"] + t["umsatz"] * 0.3
     t["eigenkapital"] = 3000e6 + t["netto"].cumsum()
     t["gewinnruecklagen"] = 1000e6 + t["netto"].cumsum()
+    t["bilanz"] = t["eigenkapital"] + t["schulden_lang"] + t["kurzfr_verb"] + 800e6
     return t
 
 
@@ -144,6 +144,12 @@ def demo_companyfacts() -> dict:
             else:
                 neu("EarningsPerShareDiluted", "USD/shares", js, e, round(ytd["netto"].sum() / 200e6, 2),
                     accn, form, filed)
+        # Neue, auffaellige Posten 2025: Restrukturierung ab Q1, Firmenwertabschreibung in Q3
+        if jahr == 2025:
+            neu("RestructuringCharges", "USD", pd.Timestamp("2025-01-01"), ende, 15e6 * q, accn, form, filed)
+            if q >= 3:
+                neu("GoodwillImpairmentLoss", "USD", pd.Timestamp("2025-07-01"), pd.Timestamp("2025-09-30"),
+                    80e6, accn, form, filed)
         # Bilanz: Quartalsende und letztes Geschaeftsjahresende
         for e in {ende, pd.Timestamp(f"{jahr - 1}-12-31")}:
             if e in w.index:
