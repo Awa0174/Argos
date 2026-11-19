@@ -23,11 +23,11 @@ Stand: 19.11.2026. Die gleiche Liste steht maschinenlesbar in `bausteine.json` (
 | B Validierung | 11-20 | main | ja | 25 OK |
 | C Gold-Signale | 21-30 | main | ja | 16 OK |
 | D Makro und Zentralbanken | 31-40 | main | ja | 31 OK |
-| E Nachrichtenmotor | 41-50 | PR #3 (nicht gemergt) | nein | 79 OK |
-| F Geopolitik | 51-60 | PR #4 (nicht gemergt) | ja | 81 OK |
-| G Unternehmensanalyse (SEC) | 61-70 | PR #2 (nicht gemergt) | nein | 50 OK |
-| H Alternative Daten | 71-80 | PR #1 (nicht gemergt) | nein | 31 OK |
-| I Prognosemodelle | 81-90 | PR #5 (nicht gemergt) | nein | 88 OK |
+| E Nachrichtenmotor | 41-50 | main | nein | 79 OK |
+| F Geopolitik | 51-60 | main | ja | 81 OK |
+| G Unternehmensanalyse (SEC) | 61-70 | main | nein | 50 OK |
+| H Alternative Daten | 71-80 | main | nein | 31 OK |
+| I Prognosemodelle | 81-90 | main | nein | 88 OK |
 
 ## A Risiko-Schicht (1-10)
 

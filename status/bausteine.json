@@ -65,7 +65,7 @@
    "id": "E",
    "name": "Nachrichtenmotor",
    "bereich": "41-50",
-   "ort": "PR #3",
+   "ort": "main",
    "auf_laptop": false,
    "tests": {
     "anzahl": 79,
@@ -78,7 +78,7 @@
    "id": "F",
    "name": "Geopolitik",
    "bereich": "51-60",
-   "ort": "PR #4",
+   "ort": "main",
    "auf_laptop": true,
    "tests": {
     "anzahl": 81,
@@ -91,7 +91,7 @@
    "id": "G",
    "name": "Unternehmensanalyse (SEC)",
    "bereich": "61-70",
-   "ort": "PR #2",
+   "ort": "main",
    "auf_laptop": false,
    "tests": {
     "anzahl": 50,
@@ -104,7 +104,7 @@
    "id": "H",
    "name": "Alternative Daten",
    "bereich": "71-80",
-   "ort": "PR #1",
+   "ort": "main",
    "auf_laptop": false,
    "tests": {
     "anzahl": 31,
@@ -117,7 +117,7 @@
    "id": "I",
    "name": "Prognosemodelle",
    "bereich": "81-90",
-   "ort": "PR #5",
+   "ort": "main",
    "auf_laptop": false,
    "tests": {
     "anzahl": 88,
