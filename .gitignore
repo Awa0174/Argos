@@ -39,3 +39,7 @@ cache/
 # Makro: FRED-Cache und erzeugte Dateien
 makro_cache/
 termine_makro.csv
+
+# Modelle (Kategorie I): LLM-Antworten und Quellenarchiv
+llm_cache/
+quellen_archiv/
