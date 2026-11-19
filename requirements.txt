@@ -3,5 +3,6 @@ numpy
 matplotlib
 yfinance
 scikit-learn
+scipy
 jupyter
 ipykernel
