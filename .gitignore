@@ -35,3 +35,7 @@ cache/
 
 # Sicherungskopien
 *_vorher.py
+
+# Makro: FRED-Cache und erzeugte Dateien
+makro_cache/
+termine_makro.csv
