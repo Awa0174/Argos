@@ -1,0 +1,22 @@
+# Gewichte 0 bis 1. land->rohstoff = ca. Anteil an der Weltproduktion (Groessenordnung nach
+# USGS Mineral Commodity Summaries; VOR NUTZUNG im aktuellen Bericht pruefen: pubs.usgs.gov).
+# Alle anderen Gewichte sind ANNAHMEN zum Ueben. Firmennamen sind erfunden.
+von_typ,von,nach_typ,nach,gewicht,quelle
+land,CN,rohstoff,Gallium,0.98,USGS ca. (Rohgallium)
+land,ANDERE,rohstoff,Gallium,0.02,USGS ca.
+land,CN,rohstoff,Germanium,0.60,USGS ca. (bitte pruefen)
+land,RU,rohstoff,Germanium,0.05,USGS ca. (bitte pruefen)
+land,ANDERE,rohstoff,Germanium,0.35,Rest
+land,RU,rohstoff,Palladium,0.40,USGS ca.
+land,ZA,rohstoff,Palladium,0.36,USGS ca.
+land,ANDERE,rohstoff,Palladium,0.24,Rest
+rohstoff,Gallium,branche,Halbleiter,0.5,Annahme
+rohstoff,Germanium,branche,Glasfaser und Optik,0.6,Annahme
+rohstoff,Palladium,branche,Autokatalysatoren,0.8,Annahme
+branche,Halbleiter,unternehmen,Beispiel Chip AG,0.7,Annahme
+branche,Autokatalysatoren,unternehmen,Beispiel Auto AG,0.5,Annahme
+unternehmen,Beispiel-Reederei,unternehmen,Beispiel Logistik AG,0.4,Annahme (Grosskunde)
+land,RU,unternehmen,Beispiel Handels AG,0.3,Annahme (30 % Umsatz in RU)
+land,VN,unternehmen,Beispiel Solar VN GmbH,1.0,Annahme (produziert nur in VN)
+land,CN,unternehmen,Beispiel Solar AG,0.7,Annahme (70 % der Produktion in CN)
+land,MY,unternehmen,Beispiel Solar AG,0.3,Annahme

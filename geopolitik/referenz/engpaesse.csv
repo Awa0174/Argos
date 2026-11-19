@@ -1,0 +1,13 @@
+# Wichtige Handelsrouten (Chokepoints). Zahlen sind GROESSENORDNUNGEN, gerundet, aus der
+# Erinnerung an die EIA-Uebersicht "World Oil Transit Chokepoints" und Berichte 2023/2024.
+# VOR NUTZUNG pruefen: https://www.eia.gov/international/analysis/special-topics/World_Oil_Transit_Chokepoints
+# Leere Zelle = keine verlaessliche Zahl bekannt. oel = Rohoel und Oelprodukte in Mio. Barrel pro Tag.
+engpass,region,oel_mio_barrel_tag,oel_stand,lng_anteil_welthandel,weitere_gueter,umweg,umweg_tage_zusaetzlich,stichwoerter
+Hormus,Persischer Golf,20,2024,0.20,Duenger;Aluminium,teils Pipelines (Saudi-Arabien;VAE),,hormus;hormuz
+Malakka,Suedostasien,23,2023,,Container;Kohle;Palmoel,Lombok/Sunda,,malakka;malacca;singapur-strasse;singapore strait
+Suezkanal,Aegypten,9,H1 2023 (vor den Angriffen im Roten Meer),,Container;Getreide,Kap der Guten Hoffnung,10,suez
+Bab el-Mandeb,Rotes Meer,8.6,H1 2023 (2024 deutlich weniger),,Container;Getreide,Kap der Guten Hoffnung,10,bab.el.mandeb;rote[sn]? meer;red sea;huthi;houthi
+Panamakanal,Mittelamerika,,,,Container;Fluessiggas LPG;Getreide,Kap Hoorn oder Suez,,panama
+Tuerkische Meerengen,Schwarzes Meer,3,2023,,Getreide;Stahl,keiner,,bosporus;bosphorus;dardanellen;dardanelles;turkish straits
+Daenische Meerengen,Ostsee,5,2023,,,keiner,,daenische meerengen;danish straits;oeresund
+Taiwanstrasse,Ostasien,,,,Container;Halbleiter,oestlich um Taiwan,,taiwanstra[sß]e;taiwan strait

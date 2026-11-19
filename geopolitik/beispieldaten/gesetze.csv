@@ -1,0 +1,16 @@
+# UEBUNGSDATEN, frei erfunden. Jede Zeile = ein Statuswechsel. Nie aendern, nur anhaengen.
+# branchen: Wirkung -3 (stark belastend) bis +3 (stark beguenstigend), getrennt mit ';'
+vorhaben,titel,region,stufe,zeitpunkt,branchen,quelle
+G1,Uebung: Sondersteuer auf Bankgewinne,DE,eingebracht,2024-01-10,Banken:-2,erfunden
+G1,,DE,ausschuss,2024-02-01,,erfunden
+G1,,DE,erste_kammer,2024-03-14 16:30,,erfunden
+G1,,DE,zweite_kammer,2024-04-05,,erfunden
+G1,,DE,in_kraft,2024-07-01,,erfunden
+G2,Uebung: Foerderung Waermepumpen,DE,eingebracht,2024-02-20,Heizungsbau:2;Gasversorger:-1,erfunden
+G2,,DE,ausschuss,2024-03-10,,erfunden
+G2,,DE,gescheitert,2024-06-20,,erfunden
+G3,Uebung: Chip-Subventionen,US,eingebracht,2024-05-02,Halbleiter:2,erfunden
+G3,,US,ausschuss,2024-05-30,,erfunden
+G3,,US,erste_kammer,2024-09-12 18:00,,erfunden
+G4,Uebung: Strengere Kapitalregeln,EU,eingebracht,2024-06-03,Banken:-1;Versicherungen:-1,erfunden
+G4,,EU,einigung,2024-10-15,,erfunden

@@ -40,3 +40,7 @@ cache/
 # Makro: FRED-Cache und erzeugte Dateien
 makro_cache/
 termine_makro.csv
+
+# Geopolitik: eigenes Szenario-Gedaechtnis und GDELT-Tageswerte (entstehen lokal)
+szenarien_buch.json
+gdelt_tage.csv
