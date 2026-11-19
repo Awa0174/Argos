@@ -188,3 +188,16 @@ def betroffene_rohstoffe(lage: pd.DataFrame, engpaesse: pd.DataFrame | None = No
     if not starts:
         return pd.DataFrame(columns=["typ", "name", "betroffenheit", "ausloeser"])
     return als_verknuepfungen(engpaesse).betroffen_von_vielen(starts)
+
+
+def demo_transits(einbruch_ab="2024-01-01", rueckgang=0.5, seed=1):
+    """KUENSTLICHE Daten im PortWatch-Format zum Ueben und Testen. Suezkanal ~70 Schiffe/Tag mit Wochenrhythmus und Rauschen; ab 'einbruch_ab' faellt er um
+    'rueckgang'. Panamakanal bleibt ruhig."""
+    rng = np.random.default_rng(seed)
+    tage = pd.date_range("2023-01-01", "2024-03-31", freq="D")
+    woche = 1 + 0.08 * np.sin(2 * np.pi * np.asarray(tage.dayofweek) / 7)
+    suez = 70 * woche + rng.normal(0, 4, len(tage))
+    suez[tage >= pd.Timestamp(einbruch_ab)] *= (1 - rueckgang)
+    panama = 35 * woche + rng.normal(0, 3, len(tage))
+    return pd.DataFrame({"date": list(tage) * 2, "portname": ["Suez Canal"] * len(tage) + ["Panama Canal"] * len(tage),
+                         "n_total": np.r_[suez, panama].round(), "n_tanker": np.r_[suez, panama].round() // 4})

@@ -49,12 +49,15 @@ DEUTUNG = re.compile(
     re.IGNORECASE)
 POSITIV = re.compile(
     r"\b(erfolg\w*|gewinn\w*|st[äa]rk\w*|einigung|entspann\w*|wachstum|aufschwung|chance\w*|fortschritt\w*|"
-    r"stabil\w*|success\w*|gain\w*|strong\w*|agreement|relief|growth|recovery|opportunit\w*|progress|stable)\b",
+    r"stabil\w*|sch[üu]tz\w*|mutig\w*|klug\w*|st[äa]rk\w*|sicher\w*|success\w*|gain\w*|strong\w*|agreement|"
+    r"relief|growth|recovery|opportunit\w*|progress|stable|protect\w*|bold|wise|boost\w*)\b",
     re.IGNORECASE)
 NEGATIV = re.compile(
     r"\b(krise\w*|verlust\w*|schw[äa]ch\w*|eskal\w*|angst|[äa]ngste|einbruch|absturz|gefahr\w*|"
     r"bedroh\w*|schaden|sch[äa]den|chaos|crisis|loss\w*|weak\w*|escalat\w*|fear\w*|slump|crash\w*|danger\w*|"
-    r"threat\w*|damage\w*|chaos|turmoil)\b", re.IGNORECASE)
+    r"threat\w*|damage\w*|chaos|turmoil|gef[äa]hr\w*|verheerend\w*|r[üu]cksichtslos\w*|katastroph\w*|"
+    r"desaster\w*|schock\w*|ausbrems\w*|bremst|disastrous|devastat\w*|reckless|harm\w*|hurt\w*|shock\w*)\b",
+    re.IGNORECASE)
 
 EINHEIT_NORMAL = {"prozent": "%", "percent": "%", "pct": "%", "mrd.": "mrd", "mrd": "mrd", "milliarden": "mrd",
                   "billion": "mrd", "mio.": "mio", "mio": "mio", "millionen": "mio", "million": "mio",

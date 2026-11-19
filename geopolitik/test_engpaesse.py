@@ -13,22 +13,9 @@ from geopolitik.grundlagen import Ereignis
 T = pd.Timestamp
 
 
-def kuenstliche_transits(einbruch_ab="2024-01-01", rueckgang=0.5, seed=1):
-    """Suezkanal ~70 Schiffe/Tag mit Wochenrhythmus und Rauschen; ab 'einbruch_ab' faellt er um
-    'rueckgang'. Panamakanal bleibt ruhig."""
-    rng = np.random.default_rng(seed)
-    tage = pd.date_range("2023-01-01", "2024-03-31", freq="D")
-    woche = 1 + 0.08 * np.sin(2 * np.pi * np.asarray(tage.dayofweek) / 7)
-    suez = 70 * woche + rng.normal(0, 4, len(tage))
-    suez[tage >= T(einbruch_ab)] *= (1 - rueckgang)
-    panama = 35 * woche + rng.normal(0, 3, len(tage))
-    return pd.DataFrame({"date": list(tage) * 2, "portname": ["Suez Canal"] * len(tage) + ["Panama Canal"] * len(tage),
-                         "n_total": np.r_[suez, panama].round(), "n_tanker": np.r_[suez, panama].round() // 4})
-
-
 class TestTransits(unittest.TestCase):
     def setUp(self):
-        self.t = e.lade_transits(kuenstliche_transits(),
+        self.t = e.lade_transits(e.demo_transits(),
                                  namen={"Suez Canal": "Suezkanal", "Panama Canal": "Panamakanal"})
         self.a = e.transit_anomalien(self.t)
 
