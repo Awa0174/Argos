@@ -183,21 +183,25 @@ def guete(p, y) -> dict:
             "auc": auc(p, y), "trefferquote": float(((p > 0.5) == (y == 1)).mean())}
 
 
+def block_indizes(n: int, block: int, durchlaeufe: int, seed: int = 0) -> np.ndarray:
+    """Zeilennummern fuer Block-Bootstrap: je Durchlauf n Zeilen aus zufaellig gezogenen,
+    zusammenhaengenden Bloecken. Form (durchlaeufe, n)."""
+    rng = np.random.default_rng(seed)
+    block = max(1, min(block, n))
+    anzahl = int(np.ceil(n / block))
+    starts = rng.integers(0, n - block + 1, size=(durchlaeufe, anzahl))
+    return (starts[:, :, None] + np.arange(block)[None, None, :]).reshape(durchlaeufe, -1)[:, :n]
+
+
 def block_bootstrap_mittel(werte: np.ndarray, block: int = 20, durchlaeufe: int = 2000,
                            seed: int = 0) -> np.ndarray:
     """Mittelwerte von Block-Bootstrap-Stichproben. Bloecke statt einzelner Tage, weil
     sich ueberlappende Ziele (Horizont > 1) und Marktphasen benachbarte Tage aehnlich machen."""
     x = np.asarray(werte, float)
     x = x[~np.isnan(x)]
-    n = len(x)
-    if n == 0:
+    if len(x) == 0:
         return np.array([np.nan])
-    block = max(1, min(block, n))
-    rng = np.random.default_rng(seed)
-    anzahl = int(np.ceil(n / block))
-    starts = rng.integers(0, n - block + 1, size=(durchlaeufe, anzahl))
-    idx = (starts[:, :, None] + np.arange(block)[None, None, :]).reshape(durchlaeufe, -1)[:, :n]
-    return x[idx].mean(axis=1)
+    return x[block_indizes(len(x), block, durchlaeufe, seed)].mean(axis=1)
 
 
 def vergleiche(a: Prognose, b: Prognose, mass: str = "log_loss", block: int | None = None,
