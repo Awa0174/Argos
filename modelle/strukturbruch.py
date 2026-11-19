@@ -97,12 +97,13 @@ def bocpd(x: pd.Series, hazard: float = 1 / 1000, max_lauf: int = 1500, anlauf: 
     beob = _NormalGamma(anfang) if modell == "normal" else _BetaBernoulli(anfang)
     p_lauf = np.array([1.0])
     log_h, log_1mh = math.log(hazard), math.log1p(-hazard)
-    ruhe_bis = erste[0] + anlauf + k            # vorher ist JEDE Laufzeit kurz -> kein Ergebnis
+    gesehen, ruhe = 0, anlauf + k               # vorher ist JEDE Laufzeit kurz -> kein Ergebnis
     for t in range(erste[0], n):
         if not ok[t]:
-            if t >= ruhe_bis:
+            if gesehen >= ruhe:
                 out.iloc[t] = out.iloc[t - 1]
             continue
+        gesehen += 1
         v = werte[t]
         logpred = beob.log_vorhersage(v)
         log_p = np.log(np.maximum(p_lauf, 1e-300)) + logpred
@@ -113,7 +114,7 @@ def bocpd(x: pd.Series, hazard: float = 1 / 1000, max_lauf: int = 1500, anlauf: 
             p_neu = p_neu[:max_lauf]
         beob.lernen(v, max_lauf)
         p_lauf = p_neu
-        if t >= ruhe_bis:
+        if gesehen >= ruhe:
             laeufe = np.arange(len(p_lauf))
             out.iloc[t] = [float(p_lauf[:k + 1].sum()), float(laeufe[np.argmax(p_lauf)]),
                            float((laeufe * p_lauf).sum())]
@@ -185,12 +186,21 @@ def pelt(x: pd.Series, strafe: float | None = None, min_abstand: int = 20) -> li
 def fehler_bruch(prognose: Prognose, **kw) -> pd.DataFrame:
     """BOCPD auf der Trefferquote des Modells (Richtung stimmte: ja/nein). Ob Tag t ein Treffer
     war, weiss man erst an t+horizont - die Reihe wird deshalb um 'horizont' Tage verschoben.
-    (Der Log-Loss selbst ist stark schief verteilt; das Normal-Modell meldete darauf zu oft Brueche.)"""
+    (Der Log-Loss selbst ist stark schief verteilt; das Normal-Modell meldete darauf zu oft Brueche.)
+    Bei Horizont h > 1 ueberlappen die Ziele: benachbarte Treffer haengen zusammen, BOCPD nimmt aber
+    unabhaengige Beobachtungen an. Deshalb zaehlt nur jeder h-te Tag (auf kuenstlichen Daten mit h=5
+    sonst ~26 statt ~1 Fehlalarm in 17 Jahren). k und hazard werden passend umgerechnet."""
+    h = max(1, prognose.horizont)
     d = pd.DataFrame({"p": prognose.wahrscheinlichkeit, "y": prognose.ziel})
     treffer = pd.Series(np.nan, index=d.index)
     m = d.notna().all(axis=1)
     treffer[m] = ((d.loc[m, "p"] >= 0.5) == (d.loc[m, "y"] == 1)).astype(float)
-    return bocpd(treffer.shift(prognose.horizont), modell="bernoulli", **kw)
+    if h > 1:
+        treffer[np.arange(len(treffer)) % h != 0] = np.nan
+        kw.setdefault("k", max(12, 60 // h))
+        kw.setdefault("hazard", min(0.5, h / 1000))
+        kw.setdefault("anlauf", max(30, 60 // h))
+    return bocpd(treffer.shift(h), modell="bernoulli", **kw)
 
 
 def modell_veraltet(prognose: Prognose, bruch_tage: list, min_nachher: int = 126) -> pd.Series:

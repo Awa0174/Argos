@@ -85,5 +85,17 @@ class TestFehlalarmeModell(unittest.TestCase):
         self.assertLessEqual(gesamt, 2)          # ~28 Jahre ohne Bruch
 
 
+class TestHorizont(unittest.TestCase):
+    def test_ueberlappende_ziele_keine_alarmflut(self):
+        from modelle.testdaten import kuenstliche_kurse
+        from modelle import merkmale as mm
+        d = kuenstliche_kurse(4000, seed=70)
+        c = d["TEST"]["Close"]
+        X = mm.preis_merkmale(c)
+        y = mm.ziel_richtung(c, 5)
+        pr = pg.walk_forward_prognose(X, y, pg.logistisch, horizont=5, start=756, neu_alle=126)
+        self.assertLessEqual(len(sb.alarme(sb.fehler_bruch(pr))), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

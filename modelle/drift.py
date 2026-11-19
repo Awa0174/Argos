@@ -17,8 +17,9 @@ Masse je Merkmal (Referenz = Trainingsdaten des Modells, aktuell = letzte 'fenst
 Dazu fuer das ganze Modell:
   ood_anteil()        je Tag: Anteil Merkmale ausserhalb des Trainings-Bereichs
   adversarial_auc()   kann ein Modell "Training" von "heute" unterscheiden? 0.5 = nein (gut)
+  psi_normalbereich() wie stark schwankt der PSI eines Merkmals schon ohne echte Drift?
   drift_ueberwachung() taegliche Ampel passend zum jeweils gueltigen Walk-Forward-Modell,
-                       liefert die Sperr-Serie fuer die Enthaltung (Idee 88)
+                       Merkmale gemessen an IHREM Normalbereich; Sperr-Serie fuer die Enthaltung (88)
 """
 from __future__ import annotations
 
@@ -38,28 +39,45 @@ def _grenzen(werte: np.ndarray, klassen: int) -> np.ndarray:
     return g
 
 
+class _PsiReferenz:
+    """Klassengrenzen und Anteile der Referenz einmal berechnen, dann viele Fenster schnell vergleichen."""
+
+    def __init__(self, ref, klassen: int = 10):
+        ref = np.asarray(ref, float)
+        self.n = len(ref)
+        ok = ref[~np.isnan(ref)]
+        self.gueltig = len(ok) >= 10
+        if not self.gueltig:
+            return
+        self.grenzen = _grenzen(ok, klassen)
+        self.zr = self._zaehlen(ref)
+
+    def _zaehlen(self, x):
+        x_ok = x[~np.isnan(x)]
+        z = np.bincount(np.searchsorted(self.grenzen, x_ok, side="right"),
+                        minlength=len(self.grenzen) + 1).astype(float)
+        return np.append(z, len(x) - len(x_ok))             # NaN-Klasse
+
+    def psi(self, akt, korrigiert: bool = True) -> float:
+        akt = np.asarray(akt, float)
+        if not self.gueltig or len(akt) == 0:
+            return float("nan")
+        za = self._zaehlen(akt)
+        eps = 0.5                                             # Glaettung gegen leere Klassen
+        pr = (self.zr + eps) / (self.zr.sum() + eps * len(self.zr))
+        pa = (za + eps) / (za.sum() + eps * len(za))
+        wert = float(((pa - pr) * np.log(pa / pr)).sum())
+        if korrigiert:
+            k = int(((self.zr + za) > 0).sum())
+            wert -= (k - 1) * (1 / self.n + 1 / len(akt))
+        return max(0.0, wert)
+
+
 def psi(ref, akt, klassen: int = 10, korrigiert: bool = True) -> float:
     """Population Stability Index mit Klassen aus den Quantilen der Referenz.
     Fehlende Werte bilden eine eigene Klasse (ploetzlich viele NaN = Drift).
     korrigiert: zieht den Erwartungswert bei unveraenderter Verteilung ab (~ (k-1)(1/n1+1/n2))."""
-    ref, akt = np.asarray(ref, float), np.asarray(akt, float)
-    r_ok, a_ok = ref[~np.isnan(ref)], akt[~np.isnan(akt)]
-    if len(r_ok) < 10 or len(akt) == 0:
-        return float("nan")
-    g = _grenzen(r_ok, klassen)
-    def anteile(x, x_ok):
-        z = np.bincount(np.searchsorted(g, x_ok, side="right"), minlength=len(g) + 1).astype(float)
-        z = np.append(z, len(x) - len(x_ok))                  # NaN-Klasse
-        return z
-    zr, za = anteile(ref, r_ok), anteile(akt, a_ok)
-    eps = 0.5                                                 # Glaettung gegen leere Klassen
-    pr = (zr + eps) / (zr.sum() + eps * len(zr))
-    pa = (za + eps) / (za.sum() + eps * len(za))
-    wert = float(((pa - pr) * np.log(pa / pr)).sum())
-    if korrigiert:
-        k = int(((zr + za) > 0).sum())
-        wert -= (k - 1) * (1 / len(ref) + 1 / len(akt))
-    return max(0.0, wert)
+    return _PsiReferenz(ref, klassen).psi(akt, korrigiert)
 
 
 def ks(ref, akt, verkleinerung: float = 1.0) -> tuple[float, float]:
@@ -139,25 +157,59 @@ def adversarial_auc(X_ref: pd.DataFrame, X_akt: pd.DataFrame, folds: int = 5, se
     return auc(p, y)
 
 
-def drift_ueberwachung(prognose: Prognose, X: pd.DataFrame, fenster: int = 126, schritt: int = 5,
-                       wichtigkeit: dict[str, float] | None = None, klassen: int = 10) -> pd.DataFrame:
-    """Taegliche Drift-Ampel. Referenz ist immer der Trainingszeitraum des Modells, das an
-    diesem Tag in Kraft ist (aus prognose.trainings). PSI wird alle 'schritt' Tage neu
-    berechnet (spart Zeit), der OOD-Anteil jeden Tag.
+def psi_normalbereich(ref: pd.DataFrame, fenster: int = 126, stichproben: int = 40,
+                      klassen: int = 10) -> pd.DataFrame:
+    """Wie gross wird der PSI eines Merkmals schon INNERHALB der Trainingszeit, wenn man ein
+    'fenster'-Tage-Stueck mit dem Ganzen vergleicht? Traege Merkmale (z. B. 250-Tage-z-Wert)
+    schwanken stark, ohne dass sich die Welt aendert. Rueckgabe: je Merkmal das 95-%- und
+    99-%-Quantil dieser 'normalen' PSI-Werte (Zeilen q95, q99)."""
+    n = len(ref)
+    if n < fenster + 20:
+        return pd.DataFrame(np.nan, index=["q95", "q99"], columns=ref.columns)
+    starts = np.unique(np.linspace(0, n - fenster, min(stichproben, n - fenster + 1)).astype(int))
+    aus = {}
+    for c in ref.columns:
+        x = ref[c].values
+        # Fenster jeweils gegen den REST vergleichen (nicht gegen sich selbst, das waere zu milde)
+        werte = np.array([_PsiReferenz(np.r_[x[:st], x[st + fenster:]], klassen).psi(x[st:st + fenster])
+                          for st in starts])
+        aus[c] = [np.nanquantile(werte, 0.95), np.nanquantile(werte, 0.99)] if np.isfinite(werte).any() \
+            else [np.nan, np.nan]
+    return pd.DataFrame(aus, index=["q95", "q99"])
 
-    Spalten: psi (gewichteter Mittelwert ueber Merkmale), psi_max, merkmal_max, ood_heute,
-             ood_fenster, status, sperre (True = Enthaltung, fuer enthaltung.entscheide)."""
+
+def drift_ueberwachung(prognose: Prognose, X: pd.DataFrame, fenster: int = 126, schritt: int = 5,
+                       wichtigkeit: dict[str, float] | None = None, klassen: int = 10,
+                       anteil_grenze: float = 0.5) -> pd.DataFrame:
+    """Taegliche Drift-Ampel. Referenz ist immer der Trainingszeitraum des Modells, das an
+    diesem Tag in Kraft ist (aus prognose.trainings).
+
+    Je Merkmal wird der aktuelle PSI (letzte 'fenster' Tage gegen das Training) mit seinem
+    eigenen Normalbereich verglichen (psi_normalbereich): Ueber dem 99-%-Wert = auffaellig.
+    Feste Grenzen wie 0.25 schlagen bei traegen Merkmalen sonst dauernd Alarm.
+      abschalten  gewichteter Anteil auffaelliger Merkmale >= anteil_grenze (Standard: die Haelfte)
+                  ODER im Mittel des Fensters > 15 % der Merkmale ausserhalb des Trainingsbereichs
+      beobachten  halb so grosser Anteil ueber dem 99-%-Wert, oder anteil_grenze ueber dem
+                  95-%-Wert, oder > 5 % ausserhalb
+    Gemessen auf kuenstlichen Daten ohne Drift (12 Merkmale, 4 Laeufe): 0 % 'abschalten', < 1 % 'beobachten'.
+      sperre      abschalten, oder HEUTE mehr als ein Drittel der Merkmale ausserhalb (Ausnahmetag)
+
+    Spalten: psi (gewichteter Mittelwert), anteil_95, anteil_99, merkmal_max (staerkste
+    Verschiebung relativ zum Normalbereich), ood_heute, ood_fenster, status, sperre."""
     spalten = prognose.merkmale or list(X.columns)
     X = X[spalten]
     w = pd.Series(wichtigkeit or {c: 1.0 for c in spalten}).reindex(spalten).fillna(0.0).clip(lower=0)
     w = w / w.sum() if w.sum() > 0 else pd.Series(1.0 / len(spalten), index=spalten)
-    aus = pd.DataFrame(index=X.index, columns=["psi", "psi_max", "merkmal_max", "ood_heute", "ood_fenster"],
-                       dtype=object)
+    num = ["psi", "anteil_95", "anteil_99", "ood_heute", "ood_fenster"]
+    aus = pd.DataFrame(np.nan, index=X.index, columns=num)
+    aus["merkmal_max"] = ""
     for _, t in prognose.trainings.iterrows():
         ref = X.loc[t["train_von"]:t["train_bis"]]
         abschnitt = X.loc[t["ab"]:t["bis"]]
         if abschnitt.empty or len(ref) < 50:
             continue
+        normal = psi_normalbereich(ref, fenster, klassen=klassen)
+        refs = {c: _PsiReferenz(ref[c].values, klassen) for c in spalten}
         ood = ood_anteil(ref, X.loc[:t["bis"]].iloc[-(len(abschnitt) + fenster):])
         aus.loc[abschnitt.index, "ood_heute"] = ood.reindex(abschnitt.index).values
         aus.loc[abschnitt.index, "ood_fenster"] = ood.rolling(fenster, min_periods=20).mean().reindex(
@@ -165,21 +217,30 @@ def drift_ueberwachung(prognose: Prognose, X: pd.DataFrame, fenster: int = 126, 
         for k in range(0, len(abschnitt), schritt):
             tag = abschnitt.index[k]
             akt = X.loc[:tag].iloc[-fenster:]
-            werte = pd.Series({c: psi(ref[c].values, akt[c].values, klassen) for c in spalten})
+            werte = pd.Series({c: refs[c].psi(akt[c].values) for c in spalten})
+            relativ = werte / normal.loc["q99"].replace(0, np.nan)
             aus.loc[tag, "psi"] = float((werte.fillna(0) * w).sum())
-            aus.loc[tag, "psi_max"] = float(werte.max())
-            aus.loc[tag, "merkmal_max"] = werte.idxmax() if werte.notna().any() else ""
-    for c in ("psi", "psi_max", "merkmal_max"):
-        aus[c] = aus[c].ffill(limit=schritt - 1) if schritt > 1 else aus[c]
-    for c in ("psi", "psi_max", "ood_heute", "ood_fenster"):
-        aus[c] = pd.to_numeric(aus[c], errors="coerce")
+            aus.loc[tag, "anteil_95"] = float((w * (werte > normal.loc["q95"])).sum())
+            aus.loc[tag, "anteil_99"] = float((w * (werte > normal.loc["q99"])).sum())
+            aus.loc[tag, "merkmal_max"] = relativ.idxmax() if relativ.notna().any() else ""
+    if schritt > 1:
+        for c in ("psi", "anteil_95", "anteil_99"):
+            aus[c] = aus[c].ffill(limit=schritt - 1)
+        aus["merkmal_max"] = aus["merkmal_max"].replace("", np.nan).ffill(limit=schritt - 1).fillna("")
     status = []
-    for psi_w, ood_f, ood_h in zip(aus["psi"], aus["ood_fenster"], aus["ood_heute"]):
-        if np.isnan(psi_w) and np.isnan(ood_f):
+    for a95, a99, ood_f, ood_h in zip(aus["anteil_95"], aus["anteil_99"], aus["ood_fenster"], aus["ood_heute"]):
+        if np.isnan(a99) and np.isnan(ood_f):
             status.append("")
             continue
-        s = _status(psi_w, 0.0 if np.isnan(ood_f) else ood_f)
-        if not np.isnan(ood_h) and ood_h > GRENZEN["ood_tag"] and s == "ok":
+        ood_f = 0.0 if np.isnan(ood_f) else ood_f
+        if (not np.isnan(a99) and a99 >= anteil_grenze) or ood_f > GRENZEN["ood_abschalten"]:
+            s = "abschalten"
+        elif ((not np.isnan(a99) and a99 >= anteil_grenze / 2) or (not np.isnan(a95) and a95 >= anteil_grenze)
+              or ood_f > GRENZEN["ood_beobachten"]):
+            s = "beobachten"
+        else:
+            s = "ok"
+        if s == "ok" and not np.isnan(ood_h) and ood_h > GRENZEN["ood_tag"]:
             s = "beobachten"
         status.append(s)
     aus["status"] = status
@@ -195,5 +256,6 @@ def zusammenfassung(ueberwachung: pd.DataFrame) -> str:
     letzte = u.iloc[-1]
     return (f"Drift-Ampel: ok {z.get('ok', 0):.0%}, beobachten {z.get('beobachten', 0):.0%}, "
             f"abschalten {z.get('abschalten', 0):.0%} der Tage. Heute: {letzte['status'].upper()} "
-            f"(PSI {letzte['psi']:.3f}, staerkste Verschiebung: {letzte['merkmal_max']}, "
+            f"({letzte['anteil_99']:.0%} der Merkmale ueber ihrem normalen PSI, "
+            f"staerkste Verschiebung: {letzte['merkmal_max']}, "
             f"ausserhalb heute {letzte['ood_heute']:.0%})")

@@ -82,6 +82,19 @@ class TestUeberwachung(unittest.TestCase):
         gleich = dr.drift_ueberwachung(pr, X, schritt=10)
         unwichtig = dr.drift_ueberwachung(pr, X, schritt=10, wichtigkeit={"gut:a": 1, "gut:b": 1})
         self.assertGreater(gleich["psi"].iloc[1300], unwichtig["psi"].iloc[1300] + 0.1)
+        self.assertGreater(gleich["anteil_99"].iloc[1300], unwichtig["anteil_99"].iloc[1300])
+
+    def test_traege_merkmale_kein_dauer_alarm(self):
+        # Zufallspfad-Merkmal (wie ein 250-Tage-z-Wert): ein festes PSI-Limit schluege fast immer an
+        X, y = kuenstliche_aufgabe(2500, seed=10)
+        rng = np.random.default_rng(10)
+        traege = pd.Series(rng.normal(size=len(X))).rolling(250, min_periods=1).mean().values * 15
+        X["traege:z"] = traege
+        pr = pg.walk_forward_prognose(X, y, pg.logistisch, horizont=1, start=600, neu_alle=126)
+        u = dr.drift_ueberwachung(pr, X, schritt=10)
+        self.assertLess((u["status"].iloc[700:] == "abschalten").mean(), 0.1)
+        nur = u.iloc[700:]
+        self.assertGreater((nur["psi"] > dr.GRENZEN["psi_abschalten"]).mean(), 0.0)
 
 
 if __name__ == "__main__":
