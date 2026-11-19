@@ -1,0 +1,8 @@
+# UEBUNGSDATEN, frei erfunden (Akteure sind echte Laenderkuerzel, die Aussagen nicht).
+id,zeitpunkt,akteur,ziel,text,quelle
+a1,2025-02-20 10:00,CN,US,"Das Handelsministerium ist zutiefst besorgt über die angekündigten Zölle.",erfunden
+a2,2025-02-27 09:00,CN,US,"China wird entschlossen reagieren und schließt Gegenmaßnahmen nicht aus.",erfunden
+a3,2025-03-04 08:00,CN,US,"China announces retaliatory tariffs on US farm goods.",erfunden
+a4,2025-03-20 12:00,EU,US,"The Commission condemns the new duties as unacceptable.",erfunden
+a5,2025-04-01 12:00,EU,US,"The EU will not impose countermeasures for now and seeks a deal.",erfunden
+a6,2025-04-15 12:00,US,CN,"The administration warns of severe consequences.",erfunden
