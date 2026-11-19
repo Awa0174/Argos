@@ -1,0 +1,282 @@
+"""
+Regel-Zentrale: sammelt ALLE Handelsregeln von Argos an einem Ort.
+====================================================================
+
+Vorher hatte jeder Bereich (Gold-Signale, Makro, Geopolitik, alternative Daten) sein eigenes
+Startprogramm und seine eigene Pruefung. Hier werden alle Regeln in EINE Liste gebracht, damit
+  1. regeln_pruefen.py alle mit denselben Massstaeben pruefen kann und
+  2. paper_trading_mt5.py nur mit den Regeln handelt, die diese Pruefung bestanden haben.
+
+Eine Regel ist immer gleich gebaut (wie in validierung.py):
+    strategie(daten, params) -> Gewichte   (1.0 = ganz investiert, 0.0 = Cash)
+Entschieden wird mit dem Schlusskurs, gehandelt am naechsten Morgen.
+
+Woher die Regeln kommen (Nummern wie in deiner Liste):
+  Grundregel     SMA 200 fuer Gold (GLD) und US-Aktien (SPY)       nur Yahoo
+  21-30          Gold-Signale aus signale.py                       nur Yahoo
+  31-35          Makro-Score fuer Gold aus makro_strategie.py      braucht FRED_API_KEY
+  56             Konflikt-Index fuer Gold (geopolitik)             braucht geopolitik_daten/gdelt_tage.csv
+  75-79          Alternative Daten (alternativ/)                   je nach Quelle EIA_API_KEY, FRED_API_KEY
+Fehlt ein Schluessel oder eine Datei, wird die Regel NICHT stillschweigend weggelassen,
+sondern als "wartet" gemeldet - so siehst du immer, was noch fehlt.
+
+Noch NICHT angeschlossen (bewusst, siehe ANLEITUNG_REGELN.md):
+  41-50 Nachrichten, 51-55/57-60 Geopolitik-Monitore, 61-68 Firmenanalyse: das sind Werkzeuge
+  und Lageberichte, keine Kauf/Verkauf-Regeln. 81-90 Prognosemodelle: kommen als eigener Schritt.
+
+Welches Yahoo-Symbol bei MT5 wie heisst, steht in MT5_SYMBOL. Regeln fuer Werte ohne
+MT5-Symbol (z. B. Erdgas UNG) werden geprueft, koennen aber noch nicht gehandelt werden.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+import pandas as pd
+
+import validierung as v
+
+ORDNER = Path(__file__).parent
+FREIGABE_DATEI = ORDNER / "regeln_freigabe.json"
+FREIGABE_DEMO = ORDNER / "regeln_freigabe_demo.json"   # Demo-Laeufe geben NIE echte Freigaben
+
+# Yahoo-Symbol (womit geprueft wird) -> MT5-Symbol (womit gehandelt wird)
+MT5_SYMBOL = {
+    "GLD": "XAUUSD",     # Gold-ETF  -> Gold
+    "SPY": "US500",      # S&P-500-ETF -> S&P-500-CFD
+}
+
+
+@dataclass
+class Regel:
+    name: str                    # z. B. "25 Mean Reversion"
+    bereich: str                 # z. B. "Gold-Signale"
+    ziel: str                    # Yahoo-Symbol, in das die Regel investiert
+    strategie: Callable          # strategie(daten, params) -> Gewichte
+    gitter: list[dict]           # Parameter-Varianten fuer den Walk-Forward
+    standard: dict               # Standard-Parameter
+    daten: dict = field(repr=False, default_factory=dict)   # Ziel-Kurse ZUERST, dann Zusatzdaten
+    vorlauf: int = 260           # so viele Tage braucht die Regel, bevor sie rechnen kann
+
+    @property
+    def mt5_symbol(self) -> str | None:
+        return MT5_SYMBOL.get(self.ziel)
+
+
+@dataclass
+class Hinweis:
+    """Eine Regel(gruppe), die (noch) nicht mitmachen kann - und warum."""
+    bereich: str
+    regeln: str
+    grund: str
+    was_tun: str
+
+
+# ---------------------------------------------------------------------------
+# Die einzelnen Quellen. Jede gibt (Regeln, Hinweise) zurueck.
+# ---------------------------------------------------------------------------
+def _grundregel(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
+    """SMA 200: die Regel, mit der das Paper Trading bisher gehandelt hat."""
+    if demo:
+        from backtest_mit_risiko import demo_daten
+        kurse = demo_daten(["SPY", "GLD"], "2005-01-03", tage=5000, seed=7)
+    else:
+        from alternativ.basis import lade_kurse
+        kurse = lade_kurse(["SPY", "GLD"])
+    gitter = v.parameter_gitter(sma=[150, 200, 250])
+    regeln = [Regel(f"SMA 200 ({t})", "Grundregel", t, v.sma_strategie, gitter, {"sma": 200},
+                    {t: kurse[t]}) for t in ("GLD", "SPY") if t in kurse]
+    return regeln, []
+
+
+def _gold_signale(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
+    import signale as s
+    daten = s.demo_daten() if demo else s.lade_daten()
+    # Ziel (GLD) zuerst: teile_holdout() richtet sich nach der ersten Tabelle
+    daten = {s.GOLD: daten[s.GOLD], **{k: d for k, d in daten.items() if k != s.GOLD}}
+    regeln = [Regel(name, "Gold-Signale", s.GOLD, strat, gitter, standard, daten)
+              for name, (strat, gitter, standard, _ohne) in s.katalog().items()]
+    return regeln, [Hinweis("Gold-Signale", "28, 29", "nicht gebaut",
+                            "braucht kostenpflichtige Tickdaten bzw. Spot-Gold (siehe ANLEITUNG_SIGNALE.md)")]
+
+
+def _makro(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
+    if not demo and not os.environ.get("FRED_API_KEY", "").strip():
+        return [], [Hinweis("Makro", "31-35", "FRED_API_KEY fehlt",
+                            'kostenlos auf fred.stlouisfed.org, dann  setx FRED_API_KEY "..."')]
+    import makro_signale as ms
+    import makro_starten as mst_start
+    import makro_strategie as mst
+    quellen, kurse = mst_start.lade(demo, neu_laden=False)
+    tage = kurse[mst_start.TICKER].index
+    konsens = ms.lade_konsens(ORDNER / "konsens.csv")
+    merkmale = mst.baue_merkmale(quellen, tage, konsens)
+    strategie = mst.baue_gold_strategie(merkmale, mst_start.TICKER)
+    return [Regel("31-35 Makro-Score", "Makro", mst_start.TICKER, strategie, mst_start.GITTER,
+                  {"signal": "alle", "schwelle": 0.0}, kurse, vorlauf=252)], []
+
+
+def _konflikt(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
+    from geopolitik import konflikt
+    if demo:
+        tage = konflikt.demo_tageswerte(tage=2600, krisen=(("2020-06-01", 30), ("2022-02-20", 45),
+                                                            ("2024-04-10", 30)))
+    else:
+        datei = ORDNER / "geopolitik_daten" / "gdelt_tage.csv"
+        if not datei.exists():
+            return [], [Hinweis("Geopolitik", "56", "gdelt_tage.csv fehlt",
+                                "GDELT-Dateien einlesen: python -m geopolitik.geopolitik_starten --gdelt ... "
+                                "(siehe ANLEITUNG_GEOPOLITIK.md)")]
+        tage = pd.read_csv(datei, index_col=0, parse_dates=True).asfreq("D")
+        for teil in ("material", "verbal", "gewalt"):
+            tage[f"anteil_{teil}"] = tage[teil] / tage["meldungen"]
+    index = konflikt.konflikt_index(tage)["index"]
+    if demo:
+        from backtest_mit_risiko import demo_daten
+        kurse = demo_daten(["GLD"], str(index.index[0].date()), tage=len(pd.bdate_range(
+            index.index[0], index.index[-1])), seed=11)
+    else:
+        from alternativ.basis import lade_kurse
+        kurse = lade_kurse(["GLD"], start=str(index.dropna().index[0].date()))
+    reihe = konflikt.index_auf_handelstage(index, kurse["GLD"].index)
+    strategie = konflikt.baue_gold_strategie(reihe, "GLD")
+    return [Regel("56 Konflikt-Index", "Geopolitik", "GLD", strategie,
+                  v.parameter_gitter(schwelle=[0.5, 1.0, 2.0]), {"schwelle": 1.0}, kurse, vorlauf=120)], []
+
+
+def _alternativ(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
+    from alternativ import starten as alt
+    kurse, quellen, _portwatch, meldungen = alt.lade(demo, neu_laden=False)
+    regeln, hinweise = [], []
+    for name, (strategie, gitter, standard) in alt.gesamt_katalog(quellen).items():
+        daten = alt.daten_fuer(strategie, kurse, quellen)
+        if daten is None:
+            hinweise.append(Hinweis("Alternative Daten", name, "Daten fehlen",
+                                    "Schluessel oder Datei fehlt, siehe ANLEITUNG_ALTERNATIV.md"))
+            continue
+        regeln.append(Regel(name, "Alternative Daten", strategie.ziel, strategie, gitter, standard,
+                            daten, vorlauf=120))
+    for text in meldungen:
+        hinweise.append(Hinweis("Alternative Daten", "-", text, ""))
+    return regeln, hinweise
+
+
+QUELLEN = {
+    "Grundregel": _grundregel,
+    "Gold-Signale": _gold_signale,
+    "Makro": _makro,
+    "Geopolitik": _konflikt,
+    "Alternative Daten": _alternativ,
+}
+
+NICHT_ANGESCHLOSSEN = [
+    Hinweis("Nachrichten", "41-50", "Werkzeug, keine Kauf/Verkauf-Regel",
+            "liefert Meldungen und Stimmung; kann spaeter Filter fuer andere Regeln werden"),
+    Hinweis("Geopolitik", "51-55, 57-60", "Lagebericht, keine Kauf/Verkauf-Regel",
+            "braucht eigene CSV-Daten; Ausgabe ist ein Bericht, kein Signal"),
+    Hinweis("Firmenanalyse", "61-68", "Einzelaktien, bei MT5-Demo nicht handelbar",
+            "laeuft weiter als Bericht (python -m unternehmen.starten)"),
+    Hinweis("Prognosemodelle", "81-90", "noch nicht angeschlossen",
+            "bringen eigene Walk-Forward-Pruefung mit; Anschluss ist der naechste Schritt"),
+]
+
+
+def sammeln(demo: bool = False, nur: list[str] | None = None) -> tuple[list[Regel], list[Hinweis]]:
+    """Alle Regeln laden. Faellt eine Quelle aus (kein Netz, Fehler), laufen die anderen weiter."""
+    regeln, hinweise = [], []
+    for bereich, quelle in QUELLEN.items():
+        if nur and bereich not in nur:
+            continue
+        try:
+            r, h = quelle(demo)
+        except SystemExit as e:                      # z. B. "Keine Daten erhalten"
+            r, h = [], [Hinweis(bereich, "alle", f"konnte nicht laden: {e}", "Internet pruefen")]
+        except Exception as e:                       # noqa: BLE001 - ein Bereich darf die anderen nicht stoppen
+            r, h = [], [Hinweis(bereich, "alle", f"Fehler: {type(e).__name__}: {e}", "")]
+        regeln += r
+        hinweise += h
+    return regeln, hinweise + NICHT_ANGESCHLOSSEN
+
+
+# ---------------------------------------------------------------------------
+# Freigabe-Liste lesen und die heutige Entscheidung bilden
+# ---------------------------------------------------------------------------
+def freigabe_laden(datei: Path = FREIGABE_DATEI) -> dict:
+    import json
+    if not datei.exists():
+        return {}
+    return json.loads(datei.read_text(encoding="utf-8"))
+
+
+@dataclass
+class Entscheidung:
+    """Was die freigegebenen Regeln heute fuer EIN MT5-Symbol sagen."""
+    symbol: str
+    investiert: bool | None      # True = kaufen/halten, False = raus/kein Einstieg, None = unklar (Fehler)
+    text: str                    # Begruendung fuer die Statuszeile
+    regeln: list[str] = field(default_factory=list)   # die freigegebenen Regeln, die mitgestimmt haben
+
+
+MAX_DATEN_ALTER_TAGE = 5         # sind die Yahoo-Daten aelter, wird heute nicht neu entschieden
+
+
+def stimmen_heute(regeln: list[Regel], freigabe: dict, heute: pd.Timestamp | None = None) -> list[dict]:
+    """Jede Regel rechnet ihr Gewicht fuer den letzten Tag. Freigegebene Regeln nutzen die Parameter
+    aus der Pruefung, alle anderen ihre Standard-Parameter (nur zum Mitschreiben)."""
+    heute = pd.Timestamp(heute or pd.Timestamp.today().normalize())
+    eintraege = freigabe.get("regeln", {})
+    stimmen = []
+    for r in regeln:
+        e = eintraege.get(r.name, {})
+        frei = bool(e.get("freigegeben"))
+        params = e.get("params") if frei and e.get("params") else r.standard
+        zeile = {"regel": r.name, "bereich": r.bereich, "ziel": r.ziel, "mt5": r.mt5_symbol,
+                 "freigegeben": frei, "params": params, "gewicht": None, "datum": None, "fehler": ""}
+        try:
+            g = r.strategie(r.daten, params)[r.ziel].dropna()
+            zeile["gewicht"], zeile["datum"] = float(g.iloc[-1]), g.index[-1]
+            if (heute - g.index[-1]).days > MAX_DATEN_ALTER_TAGE:
+                zeile["fehler"] = f"Daten veraltet (letzter Tag {g.index[-1].date()})"
+        except Exception as ex:                      # noqa: BLE001
+            zeile["fehler"] = f"{type(ex).__name__}: {ex}"
+        stimmen.append(zeile)
+    return stimmen
+
+
+def entscheiden(stimmen: list[dict], symbole: list[str]) -> dict[str, Entscheidung]:
+    """Abstimmung je MT5-Symbol: Nur FREIGEGEBENE Regeln zaehlen. Ihr mittleres Gewicht >= 0,5
+    heisst investiert. Ohne freigegebene Regel: nicht investiert (so hast du es gewaehlt)."""
+    ergebnis = {}
+    for sym in symbole:
+        frei = [z for z in stimmen if z["mt5"] == sym and z["freigegeben"]]
+        if not frei:
+            ergebnis[sym] = Entscheidung(sym, False, "keine freigegebene Regel")
+            continue
+        kaputt = [z for z in frei if z["fehler"]]
+        if kaputt:
+            ergebnis[sym] = Entscheidung(sym, None, "Regel ohne aktuelle Daten: " + "; ".join(
+                f"{z['regel']} ({z['fehler']})" for z in kaputt), [z["regel"] for z in frei])
+            continue
+        mittel = sum(z["gewicht"] for z in frei) / len(frei)
+        ja = sum(z["gewicht"] >= 0.5 for z in frei)
+        ergebnis[sym] = Entscheidung(sym, mittel >= 0.5, f"{ja} von {len(frei)} freigegebenen Regeln "
+                                     f"sagen investiert (Mittel {mittel:.2f})", [z["regel"] for z in frei])
+    return ergebnis
+
+
+def stimmen_protokollieren(stimmen: list[dict], datei: Path) -> None:
+    """Alle Stimmen (auch die nicht freigegebenen) mitschreiben: so siehst du spaeter, ob eine
+    Regel im Schatten gut gelegen haette."""
+    import csv
+    neu = not datei.exists()
+    with datei.open("a", newline="", encoding="utf-8") as f:
+        w = csv.writer(f, delimiter=";")
+        if neu:
+            w.writerow(["lauf", "regel", "bereich", "ziel", "mt5", "freigegeben", "gewicht", "datum", "fehler"])
+        lauf = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M")
+        for z in stimmen:
+            w.writerow([lauf, z["regel"], z["bereich"], z["ziel"], z["mt5"] or "", int(z["freigegeben"]),
+                        "" if z["gewicht"] is None else z["gewicht"],
+                        "" if z["datum"] is None else z["datum"].date(), z["fehler"]])

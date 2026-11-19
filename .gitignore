@@ -52,3 +52,8 @@ quellen_archiv/
 # Unternehmensanalyse: SEC-Cache und Berichte
 unternehmen/sec_cache/
 unternehmen/konsens.csv
+
+# Regel-Zentrale: Freigabe-Liste und Stimmen entstehen lokal aus deinen Laeufen
+regeln_freigabe*.json
+regeln_stimmen.csv
+regeln_bericht*.txt
