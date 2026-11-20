@@ -78,9 +78,20 @@ def sharpe(renditen: pd.Series) -> float:
 
 def sharpe_unsicherheit(sharpe_jahr: float, tage: int) -> float:
     """Halbe Breite des 95-%-Bereichs um einen gemessenen Jahres-Sharpe (Faustformel nach Lo, 2002).
-    Beispiel: 4 Jahre Daten, Sharpe 1,0 -> etwa +/- 1,2. Kurze Zeitraeume sagen also sehr wenig."""
+    Beispiel: 4 Jahre Daten, Sharpe 1,0 -> etwa +/- 1,0. Ein Vierteljahr: etwa +/- 4. Kurze Zeitraeume
+    sagen also sehr wenig.
+
+    Die Formel von Lo gilt fuer den Sharpe JE TAG: Streuung = Wurzel((1 + Sharpe_Tag^2 / 2) / Tage).
+    Auf das Jahr umgerechnet (Sharpe_Jahr = Sharpe_Tag * Wurzel(252)) steht deshalb 2 * 252 unter dem
+    Sharpe und nicht 2. Bis zum 20.11.2026 fehlte die 252: Bei grossem gemessenem Sharpe war der Bereich
+    bis zu dreimal zu breit (Fund der zweiten Gegenpruefung).
+
+    Grenze: Die Formel nimmt an, dass die Tage voneinander unabhaengig sind. Echte Kurse sind das nicht
+    ganz (ruhige und wilde Phasen haengen zusammen), der wahre Bereich kann dort etwas BREITER sein."""
     jahre = tage / TAGE_PRO_JAHR
-    return 1.96 * math.sqrt((1 + sharpe_jahr ** 2 / 2) / jahre) if jahre > 0 else float("nan")
+    if jahre <= 0:
+        return float("nan")
+    return 1.96 * math.sqrt((1 + sharpe_jahr ** 2 / (2 * TAGE_PRO_JAHR)) / jahre)
 
 
 def zeige(tabelle: pd.DataFrame) -> str:

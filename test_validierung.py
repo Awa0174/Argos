@@ -374,6 +374,38 @@ class TestBenchmark(unittest.TestCase):       # 15
         self.assertFalse(v.vorteil_gegen(pd.Series(markt, index=index), stark).signifikant)
 
 
+class TestSharpeUnsicherheit(unittest.TestCase):
+    """Fund der zweiten Gegenpruefung (mittel): Die Faustformel nach Lo war fuer den Sharpe je Tag
+    gebaut, wurde aber mit dem Jahres-Sharpe gefuettert. Bei grossem Sharpe war der Bereich bis zu
+    dreimal zu breit. Hier wird die Formel gegen eine Simulation gehalten."""
+
+    @staticmethod
+    def gemessene_breite(sharpe_wahr: float, tage: int, laeufe: int = 4000) -> float:
+        """1,96 mal die Streuung des gemessenen Jahres-Sharpe ueber viele kuenstliche Reihen."""
+        rng = np.random.default_rng(7)
+        r = rng.normal(sharpe_wahr / np.sqrt(v.TAGE_PRO_JAHR) * 0.01, 0.01, size=(laeufe, tage))
+        gemessen = r.mean(axis=1) / r.std(axis=1, ddof=1) * np.sqrt(v.TAGE_PRO_JAHR)
+        return float(1.96 * gemessen.std(ddof=1))
+
+    def test_formel_passt_zur_simulation_auch_bei_grossem_sharpe(self):
+        for sharpe_wahr, tage in ((0.0, 252), (1.0, 252), (2.0, 252), (3.0, 63), (4.0, 1008)):
+            with self.subTest(sharpe=sharpe_wahr, tage=tage):
+                simuliert = self.gemessene_breite(sharpe_wahr, tage)
+                formel = v.sharpe_unsicherheit(sharpe_wahr, tage)
+                self.assertAlmostEqual(formel / simuliert, 1.0, delta=0.08)   # alte Formel: bis 2,9
+
+    def test_bekannte_werte(self):
+        self.assertAlmostEqual(v.sharpe_unsicherheit(0.0, 252), 1.96, places=6)       # ein Jahr, Sharpe 0
+        self.assertAlmostEqual(v.sharpe_unsicherheit(1.0, 4 * 252), 0.98, delta=0.005)  # Beispiel im Docstring
+        self.assertAlmostEqual(v.sharpe_unsicherheit(2.0, 2 * 252), 1.39, delta=0.01)   # frueher 2,4
+        self.assertAlmostEqual(v.sharpe_unsicherheit(0.5, 63), 3.92, delta=0.01)      # ein Vierteljahr
+        self.assertTrue(np.isnan(v.sharpe_unsicherheit(1.0, 0)))
+
+    def test_grosser_sharpe_macht_den_bereich_kaum_breiter(self):
+        """Vorher wuchs der Bereich mit dem gemessenen Sharpe stark an (Sharpe 4: fast dreimal so breit)."""
+        self.assertLess(v.sharpe_unsicherheit(4.0, 252) / v.sharpe_unsicherheit(0.0, 252), 1.02)
+
+
 class TestSignifikanz(unittest.TestCase):     # 19
     def test_klarer_vorteil_ist_signifikant(self):
         r = pd.Series(np.random.default_rng(1).normal(0.001, 0.01, 2520))   # Sharpe ca. 1,6
