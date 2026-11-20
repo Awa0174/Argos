@@ -103,7 +103,9 @@ def backtest(daten: dict[str, pd.DataFrame], risiko: RisikoManager,
     Backtest mit weniger Kosten als die einfache Regel.
 
     Die drei Schalter am Ende gibt es nur fuer risiko_diagnose.py: Jeder schaltet EINEN Baustein ab,
-    um zu messen, was er kostet. Standard = alles an = das Verhalten wie bisher.
+    um zu messen, was er kostet. Standard = alles an = das Verhalten wie bisher. Eine Ausnahme seit dem
+    20.11.2026: Mit ganze_stuecke=False wird die Grenze "nicht mehr als das Bargeld" nicht mehr auf ganze
+    Stuecke abgerundet (vorher immer). Mit den Standard-Einstellungen ist das Ergebnis exakt das alte.
       wiedereinstieg_sperre  nach einem Stop erst wieder kaufen, wenn der Kurs einmal unter dem SMA war
       stops_aktiv            Stop-Loss im Tagesverlauf ausloesen
       stop_nachziehen        den Stop jeden Abend nachziehen (Trailing Stop)

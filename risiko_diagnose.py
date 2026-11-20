@@ -42,6 +42,8 @@ KOSTEN = v.KostenModell()        # dieselben Kosten wie in validierung_starten.p
 HOLDOUT_ANTEIL = 0.2             # die letzten 20 % der Zeit bleiben zu, wie ueberall im Projekt
 AUS = 1e9                        # "praktisch unendlich": schaltet eine Grenze ab, ohne risiko.py anzufassen
 
+GEGENPROBE_GRENZE = 0.005        # so weit (0,5 Prozentpunkte CAGR) darf die Gegenprobe von der einfachen Regel weg sein
+
 EINFACH = "Einfache Regel SMA 200"
 WIE_SIE_IST = "Risiko-Schicht wie sie ist"
 GEGENPROBE = "alle Bausteine aus (Gegenprobe)"
@@ -53,6 +55,26 @@ class Variante:
     einstellungen: dict = field(default_factory=dict)   # geaenderte Werte in RisikoEinstellungen
     schalter: dict = field(default_factory=dict)        # geaenderte Schalter in backtest()
     ohne_termine: bool = False
+    feste_groesse: float | None = None                  # Anteil am Konto je Kauf statt der Risiko-Formel
+
+
+class FesteGroesse(RisikoManager):
+    """Wie der RisikoManager, nur die Groessen-Formel ist ersetzt: Jeder Kauf ist ein fester Anteil am
+    Konto statt "so gross, dass der Stop 1 % kostet". Die halbe Groesse in der Verlustphase bleibt.
+
+    Fund der zweiten Gegenpruefung (20.11.2026): Vorher wurde die feste Groesse ueber die Einstellungen
+    nachgebaut (Risiko 100 %, Obergrenze 1/Anzahl). Die Verlustphase halbiert aber nur das Risiko-Geld,
+    nicht die Obergrenze. Die Zeile hat deshalb zwei Bausteine auf einmal abgeschaltet."""
+
+    def __init__(self, anteil: float, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.anteil = anteil
+
+    def positionsgroesse(self, kontostand: float, einstieg: float, stop: float) -> float:
+        if abs(einstieg - stop) <= 0:
+            return 0.0
+        anteil = self.anteil / 2 if self.drawdown >= self.e.dd_warnung else self.anteil
+        return self._runden(kontostand * anteil / einstieg)
 
 
 @dataclass
@@ -72,7 +94,7 @@ def bausteine(anzahl_werte: int) -> list[Variante]:
         Variante("Stop wird nicht nachgezogen", schalter={"stop_nachziehen": False}),
         Variante("ganz ohne Stops", schalter={"stops_aktiv": False}),
         Variante(f"Groesse fest 1/{anzahl_werte} statt {e.risiko_pro_trade:.0%} Risiko",
-                 {"risiko_pro_trade": 1.0, "max_positionswert": 1.0 / anzahl_werte}),
+                 feste_groesse=1.0 / anzahl_werte),
         Variante("ohne Budgets (Markt, Risiko, Klumpen)",
                  {"max_exposure_markt": AUS, "max_exposure_strategie": AUS, "max_offenes_risiko": AUS,
                   "max_klumpenrisiko": AUS}),
@@ -91,7 +113,7 @@ def alles_aus(anzahl_werte: int) -> Variante:
     for baustein in bausteine(anzahl_werte):
         einstellungen.update(baustein.einstellungen)
         schalter.update(baustein.schalter)
-    return Variante(GEGENPROBE, einstellungen, schalter, ohne_termine=True)
+    return Variante(GEGENPROBE, einstellungen, schalter, ohne_termine=True, feste_groesse=1.0 / anzahl_werte)
 
 
 def laufe(daten: dict[str, pd.DataFrame], variante: Variante | None = None, termine=(),
@@ -99,8 +121,12 @@ def laufe(daten: dict[str, pd.DataFrame], variante: Variante | None = None, term
     """Ein Backtest durch die Risiko-Schicht. Ohne Variante: genau so, wie sie eingestellt ist
     (dasselbe wie mit_risiko() in validierung_starten.py)."""
     variante = variante or Variante(WIE_SIE_IST)
-    risiko = RisikoManager(replace(RisikoEinstellungen(), **variante.einstellungen),
-                           termine=[] if variante.ohne_termine else list(termine))
+    einstellungen = replace(RisikoEinstellungen(), **variante.einstellungen)
+    termine = [] if variante.ohne_termine else list(termine)
+    if variante.feste_groesse is None:
+        risiko = RisikoManager(einstellungen, termine=termine)
+    else:
+        risiko = FesteGroesse(variante.feste_groesse, einstellungen, termine=termine)
     df = b.backtest(daten, risiko, sma_tage=sma_tage, kosten=KOSTEN.satz(), gebuehr_fix=KOSTEN.gebuehr_fix,
                     **variante.schalter)
     start = df.index[sma_tage]                           # vorher gibt es noch keinen SMA, also kein Signal
@@ -243,7 +269,8 @@ def bericht(e: dict, quelle: str, holdout_start=None) -> list[str]:
             "mit Kaufsignal.", ""]
     for name, anzahl in g.items():
         aus.append(f"   {name:<46}{int(anzahl):>7}   {_p(anzahl / max(e['signal_tage'], 1), 0):>5}")
-    aus += ["", f"   Kaeufe: {e['kaeufe']}, davon endeten {e['stops']} am Stop (der Rest am Verkaufssignal der Regel).",
+    aus += ["", f"   Kaeufe: {e['kaeufe']}, davon endeten {e['stops']} am Stop (der Rest am Verkaufssignal der Regel",
+            "   oder ist am Ende noch offen).",
             f"   Eine Position wurde im Mittel {e['haltedauer_mittel']:.0f} Handelstage gehalten "
             f"(die Haelfte hoechstens {e['haltedauer_median']:.0f} Tage).",
             f"   Ein Kauf war im Mittel {_p(e['einstieg_mittel'], 0)} des Kontos gross.",
@@ -251,6 +278,8 @@ def bericht(e: dict, quelle: str, holdout_start=None) -> list[str]:
     if e["eingriffe"]:
         aus += ["", "   Wie oft welcher Baustein eingegriffen hat:"]
         aus += [f"   {name:<46}{anzahl:>7}" for name, anzahl in e["eingriffe"].items()]
+        aus += ["   (Gezaehlt sind Zeilen im Protokoll: bei der halben Groesse jede Order, bei der Drawdown-Sperre nur",
+                "   der Tag, an dem sie ausloest. Die Zahlen lassen sich deshalb nicht miteinander vergleichen.)"]
 
     aus += ["", "3  Einen Baustein abschalten, alle anderen bleiben an",
             "   Jede Zeile zeigt die Regel OHNE diesen einen Baustein. Unterschied = CAGR dieser Zeile minus CAGR",
@@ -263,13 +292,20 @@ def bericht(e: dict, quelle: str, holdout_start=None) -> list[str]:
         aus.append("   (Termin-Sperre: Im Zeitraum liegt kein Termin aus termine.csv. "
                    "Der Baustein hat hier nichts getan.)")
 
+    abstand = abs(gegen["CAGR"] - einfach["CAGR"])
     aus += ["", "4  Gegenprobe: alle Bausteine aus",
-            "   Sind alle Bausteine aus, muss ungefaehr die einfache Regel herauskommen. Stimmt das, dann erklaeren",
-            "   die Bausteine den ganzen Unterschied, und es steckt kein Rechenfehler dahinter.", ""]
+            "   Sind alle Bausteine aus, muss ungefaehr die einfache Regel herauskommen. Dann stimmt das Geruest",
+            "   (Signal, Ausfuehrung, Kosten). Ob jeder einzelne Baustein richtig rechnet, pruefen die Tests in",
+            "   test_risiko.py, nicht diese Gegenprobe.", ""]
     aus += _tabelle_text(t.loc[[EINFACH, GEGENPROBE]], False)
-    aus.append(f"   Abstand: {abs(gegen['CAGR'] - einfach['CAGR']) * 100:.2f} Prozentpunkte CAGR. Ein kleiner Rest ist "
-               "normal: Die einfache Regel")
-    aus.append("   haelt jeden Wert immer auf genau einem festen Anteil, der Backtest kauft einmal und laesst laufen.")
+    aus.append(f"   Abstand: {abstand * 100:.2f} Prozentpunkte CAGR, erlaubt sind {GEGENPROBE_GRENZE * 100:.2f}. "
+               + ("Gegenprobe bestanden." if abstand <= GEGENPROBE_GRENZE else "Gegenprobe NICHT bestanden."))
+    aus.append("   Ein Rest ist normal: Die einfache Regel haelt jeden Wert immer auf genau einem festen Anteil, der")
+    aus.append("   Backtest kauft einmal und laesst laufen. Steigen die Kurse stark, waechst dieser Rest.")
+    if abstand > GEGENPROBE_GRENZE:
+        aus += ["   Lies Abschnitt 3 deshalb mit Vorsicht: Ein Unterschied, der kleiner ist als dieser Abstand,",
+                "   sagt nichts. Der grosse Abstand kann vom Laufenlassen kommen oder von einem Fehler im Geruest.",
+                "   Das laesst sich aus dieser Zahl allein nicht trennen."]
 
     aus += ["", "5  Jahr fuer Jahr (Ertrag im Jahr; investiert und Stops gehoeren zur Risiko-Schicht)", ""]
     j = e["jahre"]
@@ -290,6 +326,12 @@ def bericht(e: dict, quelle: str, holdout_start=None) -> list[str]:
                    f"{_p(z['nach Obergrenze'], 0):>18}")
     aus.append("   Der Stop wird jeden Abend nachgezogen. Faellt der Kurs irgendwann um den Stop-Abstand unter den")
     aus.append("   letzten Schlusskurs, ist die Position weg, auch mitten im Aufwaertstrend.")
+    halbiert = e["eingriffe"].get("halbe Groesse (Verlustphase)", 0)
+    if halbiert:
+        aus.append(f"   Steht das Konto {ein.dd_warnung:.0%} oder mehr unter seinem Hoch, wird die Groesse halbiert. "
+                   f"Das traf {halbiert} Orders")
+        aus.append(f"   (bei {e['kaeufe']} Kaeufen). Deshalb kann der mittlere Kauf in Abschnitt 2 kleiner sein "
+                   "als hier.")
 
     b_t = t.loc[e["bausteine"]]
     groesster = b_t["Unterschied"].abs().idxmax()
@@ -303,6 +345,10 @@ def bericht(e: dict, quelle: str, holdout_start=None) -> list[str]:
                    "mit Kaufsignal).")
     aus.append("   Der Baustein mit der groessten Wirkung auf den Ertrag:")
     aus.append(f'     "{groesster}" ({b_t.loc[groesster, "Unterschied"] * 100:+.2f} Prozentpunkte CAGR).')
+    if b_t.loc[groesster, "gesperrt"] > 0:
+        aus.append(f"     Achtung: In dieser Zeile war das Konto an {int(b_t.loc[groesster, 'gesperrt'])} Tagen "
+                   "gesperrt. Dann hat dort")
+        aus.append("     vor allem die Sperre gewirkt (siehe Hinweis in Abschnitt 3).")
     aus += ["",
             "   Was man daraus NICHT lesen darf:",
             "   - Das ist eine Erklaerung, keine Empfehlung. Ein Schutz, der im Rueckblick Ertrag gekostet hat, kann",

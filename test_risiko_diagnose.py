@@ -18,9 +18,23 @@ import backtest_mit_risiko as b
 import risiko_diagnose as rd
 import validierung as v
 import validierung_starten as vs
-from risiko import RisikoManager
+from risiko import Order, RisikoEinstellungen, RisikoManager
 
 SPERRE = "Wiedereinstiegs-Sperre nach Stop"
+
+
+def wellen(tage: int = 900) -> dict:
+    """Zwei Werte, die in Wellen steigen. Nur aus Formeln gerechnet, ohne Zufallszahlen: Die Kurse sind auf
+    jedem Rechner dieselben. Es gibt mehrere Kaeufe, Stops und Sperren nach einem Stop."""
+    index = pd.bdate_range("2012-01-02", periods=tage)
+    x = np.arange(tage)
+    daten = {}
+    for t, (periode, drift) in {"SPY": (170, 0.0004), "GLD": (230, 0.0002)}.items():
+        close = 100 * np.exp(drift * x + 0.12 * np.sin(2 * np.pi * x / periode))
+        open_ = np.r_[close[0], close[:-1]]
+        daten[t] = pd.DataFrame({"Open": open_, "High": np.maximum(open_, close) * 1.003,
+                                 "Low": np.minimum(open_, close) * 0.997, "Close": close}, index=index)
+    return daten
 
 
 def trend_mit_einbruch(tage: int = 600, einbruch_tag: int = 400, tiefe: float = 0.06) -> dict:
@@ -71,6 +85,15 @@ class TestSchalterImBacktest(unittest.TestCase):
         neu = b.backtest(self.daten, RisikoManager(), gebuehr_fix=0.0, wiedereinstieg_sperre=True,
                          stops_aktiv=True, stop_nachziehen=True)
         pd.testing.assert_frame_equal(alt, neu)
+
+    def test_standard_rechnet_wie_die_fassung_vor_den_schaltern(self):
+        """Fund der zweiten Gegenpruefung: Der Test oben vergleicht die neue Funktion nur mit sich selbst.
+        Die Zahlen hier stammen aus der Fassung VOR den Schaltern (Stand 19.11.2026), gerechnet auf
+        denselben Wellen-Kursen. Aendert sich das Standard-Verhalten, faellt dieser Test."""
+        df = b.backtest(wellen(), RisikoManager())
+        self.assertAlmostEqual(float(df["konto"].iloc[-1]), 13953.389931969734, places=4)
+        self.assertEqual(int(df["positionen"].sum()), 559)
+        self.assertEqual((df.attrs["trades"], df.attrs["stops"]), (15, 7))
 
     def test_feste_gebuehr_kostet_je_ausgefuehrter_order(self):
         ohne = b.backtest(self.daten, RisikoManager())
@@ -131,6 +154,38 @@ class TestDiagnose(unittest.TestCase):
         self.assertLess(abs(gegen["investiert"] - einfach["investiert"]), 0.05)
         self.assertEqual(gegen["Stops"], 0)
         self.assertEqual(gegen["Trades"], einfach["Trades"])
+
+    def test_feste_groesse_halbiert_in_der_verlustphase(self):
+        """Fund der zweiten Gegenpruefung: Die Zeile 'Groesse fest' hat frueher auch die halbe Groesse in
+        der Verlustphase abgeschaltet. Sie hat also zwei Bausteine auf einmal gemessen."""
+        variante = next(x for x in rd.bausteine(4) if x.feste_groesse)
+        self.assertEqual((variante.einstellungen, variante.schalter), ({}, {}))    # nur die Groesse ist ersetzt
+        rm = rd.FesteGroesse(variante.feste_groesse, RisikoEinstellungen())
+        order = Order("SPY", +1, 100.0, stop=95.0)
+        rm.update(dt.date(2024, 3, 4), 10_000.0)
+        self.assertEqual(rm.pruefe_order(order, dt.date(2024, 3, 5), {}, 10_000.0).menge, 25)   # ein Viertel
+        rm.hoechststand, rm.letzter_kontostand = 10_000.0, 8_500.0                 # 15 % unter dem Hoch
+        halb = rm.pruefe_order(order, dt.date(2024, 3, 5), {}, 8_500.0)
+        self.assertEqual(halb.menge, 10)                                           # 8500 x 12,5 % / 100 = 10,6
+        self.assertTrue(any("halbe Groesse" in g for g in halb.gruende))
+        # In der Gegenprobe ist die halbe Groesse dagegen mit Absicht aus
+        gegen = rd.alles_aus(4)
+        self.assertEqual(gegen.feste_groesse, 0.25)
+        self.assertEqual(gegen.einstellungen["dd_warnung"], rd.AUS)
+
+    def test_gegenprobe_sagt_deutlich_wenn_der_abstand_zu_gross_ist(self):
+        """Fund der zweiten Gegenpruefung: Der Bericht nannte jeden Abstand 'kleiner Rest' und versprach
+        'kein Rechenfehler', obwohl die Gegenprobe die einzelnen Bausteine gar nicht prueft."""
+        gut = "\n".join(rd.bericht(self.e, "SPY (KUENSTLICH)"))
+        self.assertIn("Gegenprobe bestanden.", gut)
+        self.assertNotIn("kein Rechenfehler", gut)
+        self.assertIn("pruefen die Tests in", gut)
+        e = dict(self.e, tabelle=self.e["tabelle"].copy())
+        e["tabelle"].loc[rd.GEGENPROBE, "CAGR"] = e["tabelle"].loc[rd.EINFACH, "CAGR"] + 0.0178
+        schlecht = "\n".join(rd.bericht(e, "SPY (KUENSTLICH)"))
+        self.assertIn("Abstand: 1.78 Prozentpunkte CAGR, erlaubt sind 0.50. Gegenprobe NICHT bestanden.", schlecht)
+        self.assertIn("mit Vorsicht", schlecht)
+        self.assertNotIn("Gegenprobe bestanden.", schlecht)
 
     def test_gruende_ergeben_zusammen_alle_signal_tage(self):
         g = self.e["gruende"]

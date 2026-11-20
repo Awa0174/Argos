@@ -81,4 +81,4 @@ Die Demo-Kurse sind Zufall. Dort **soll** die SMA-Strategie durchfallen, und das
 ## Rückgängig machen
 
 Diese Dateien löschen: `validierung.py`, `vorhersagen.py`, `validierung_starten.py`, `test_validierung.py`, `ANLEITUNG_VALIDIERUNG.md` sowie gegebenenfalls `validierung_bericht.txt`, `holdout_tresor.json`, `vorhersagen*.csv`.
-Für `backtest_mit_risiko.py` liegt die alte Version als `backtest_mit_risiko_vorher.py` daneben. Lösche die neue Datei und benenne die alte zurück. Weil die Änderung nur Zusätze enthält, funktioniert aber auch die neue Datei mit dem alten Code.
+Für `backtest_mit_risiko.py` liegt die alte Version als `backtest_mit_risiko_vorher.py` daneben. Lösche die neue Datei und benenne die alte zurück. Mit den Standard-Einstellungen rechnet die neue Datei exakt wie die alte, sie funktioniert also auch mit dem alten Code. Eine Ausnahme: Mit `ganze_stuecke=False` wird die Grenze „nicht mehr als das Bargeld“ nicht mehr auf ganze Stücke abgerundet.

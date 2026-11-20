@@ -50,7 +50,7 @@ class RisikoEinstellungen:
 
     # 2 Daily Loss Circuit Breaker
     max_tagesverlust: float = 0.03       # mehr als 3 % Verlust an einem Tag ...
-    tagesverlust_pause_tage: int = 1     # ... dann so viele Kalendertage keine neuen Trades
+    tagesverlust_pause_tage: int = 1     # ... dann so viele Handelstage (Mo bis Fr) keine neuen Trades
 
     # 4 Maximum Drawdown Guardian
     dd_warnung: float = 0.10             # ab 10 % unter dem Hoechststand: halbe Positionsgroesse
@@ -157,6 +157,17 @@ def lade_termine(pfad: str | Path) -> list[tuple[dt.date, str]]:
                 datum = dt.date.fromisoformat(zeile["datum"].strip())
                 termine.append((datum, zeile["ereignis"].strip()))
     return sorted(termine)
+
+
+def handelstag_danach(datum: dt.date, tage: int) -> dt.date:
+    """Das Datum, das so viele Handelstage (Montag bis Freitag) nach 'datum' liegt. Aus Freitag plus 1 wird
+    Montag. Feiertage kennt die Rechnung nicht: Nach einem Verlust am Tag vor einem Feiertag endet die
+    Pause am Feiertag selbst."""
+    while tage > 0:
+        datum += dt.timedelta(days=1)
+        if datum.weekday() < 5:
+            tage -= 1
+    return datum
 
 
 def _als_datum(d) -> dt.date:
@@ -267,7 +278,9 @@ class RisikoManager:
         # 2 Daily Loss Circuit Breaker
         tagesverlust = 1 - kontostand / self.tagesstart
         if tagesverlust > self.e.max_tagesverlust:
-            bis = datum + dt.timedelta(days=self.e.tagesverlust_pause_tage)
+            # Handelstage, nicht Kalendertage: Sonst waere die Pause nach einem Verlust am Freitag schon am
+            # Samstag vorbei und haette am Montag nie gegolten (Fund der zweiten Gegenpruefung, 20.11.2026).
+            bis = handelstag_danach(datum, self.e.tagesverlust_pause_tage)
             if self.tagesverlust_sperre_bis != bis:
                 self._log(f"{datum}: Tagesverlust {tagesverlust:.1%} -> keine neuen Trades bis {bis}")
             self.tagesverlust_sperre_bis = bis
