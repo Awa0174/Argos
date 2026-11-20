@@ -60,9 +60,11 @@ VORHERSAGE_TAGE = 20             # 18: jeder Einstieg wird als Vorhersage "in 20
 #                Regeln einmal "raus" gesagt haben.
 #   "notbremse"  Der Stop bleibt, wo er beim Kauf lag, und nach einem Stop wird 14 Handelstage pausiert
 #                (HYPOTHESEN.md, Eintrag "Risiko-Schicht: Notbremse"; ANLEITUNG_RISIKO.md).
-# Erst umstellen, wenn die Messung in  python risiko_diagnose.py  (Abschnitt 8) die Notbremse nicht widerlegt
-# hat UND Awa es ausdruecklich will. Mit der Datei NOTAUS.txt hat die Notbremse nichts zu tun.
-RISIKO_FASSUNG = "standard"
+# Eingestellt ist seit dem 20.11.2026 die Notbremse: Die Messung in  python risiko_diagnose.py  (Abschnitt 8)
+# hat sie nicht widerlegt, und Awa hat sich danach fuer das Demokonto so entschieden.
+# Zurueck: "standard" schreiben, mehr nicht. Eine Aenderung an dieser Zeile braucht Awas ausdrueckliches Ja.
+# Mit der Datei NOTAUS.txt hat die Notbremse nichts zu tun.
+RISIKO_FASSUNG = "notbremse"
 ORDNER = Path(__file__).parent
 
 mt5 = None                       # wird in verbinden() geladen (Tests setzen hier ein Fake ein)

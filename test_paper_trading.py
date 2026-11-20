@@ -89,6 +89,12 @@ class TestPaperTrading(unittest.TestCase):
         pt.ZUSTAND = pt.ORDNER / "paper_zustand.json"
         pt.SYMBOLE = {"US500": "Aktien USA"}
         self.alt_frage = pt.regel_entscheidungen
+        # Die Tests pruefen beide Fassungen der Risiko-Schicht. Ohne Angabe gilt hier "standard", egal was oben
+        # in paper_trading_mt5.py gerade eingestellt ist. Die Tests zur Notbremse stellen selbst um.
+        self.eingestellt = pt.RISIKO_FASSUNG
+        fassung = mock.patch.object(pt, "RISIKO_FASSUNG", "standard")
+        fassung.start()
+        self.addCleanup(fassung.stop)
 
     def tearDown(self):
         pt.ORDNER, pt.ZUSTAND, pt.mt5 = self.alt_ordner, self.alt_zustand, None
@@ -365,9 +371,15 @@ class TestPaperTrading(unittest.TestCase):
         pt.mt5 = f = FakeMT5(trend=+1)
         self.assertEqual([a["aktion"] for a in pt.tageslauf(handeln=True, heute=dt.date(2026, 11, 22))], ["KAUF"])
 
-    # ---- Notbremse (HYPOTHESEN.md): fester Stop, nach einem Stop 14 Handelstage Pause. Standard ist sie nicht.
+    # ---- Notbremse (HYPOTHESEN.md): fester Stop, nach einem Stop 14 Handelstage Pause.
+    def test_eingestellt_ist_seit_dem_20_11_2026_die_notbremse(self):
+        """Awa hat am 20.11.2026 nach der Messung entschieden: Im Paper Trading (Demokonto) gilt die Notbremse.
+        Wer die Zeile in paper_trading_mt5.py aendert, merkt es hier: Das braucht wieder Awas ausdrueckliches Ja."""
+        self.assertEqual(self.eingestellt, "notbremse")
+        self.assertIn(self.eingestellt, FASSUNGEN)
+
     def test_standard_fassung_der_risiko_schicht_ist_unveraendert(self):
-        self.assertEqual(pt.RISIKO_FASSUNG, "standard")
+        self.assertEqual(pt.RISIKO_FASSUNG, "standard")          # in setUp gewaehlt
         self.assertEqual(FASSUNGEN, {"standard": {}, "notbremse": NOTBREMSE})
         self.regeln(True)
         pt.mt5 = f = FakeMT5(trend=+1, positionen=[self._position(sl=100)])   # Stop weit unter dem Kurs

@@ -127,7 +127,7 @@ Zwei Eigenheiten, die der Bericht sichtbar macht:
 bisher). Der Validierungsbericht gibt dort dieselbe Gebühr mit wie bei der einfachen Regel. Vorher rechnete die Zeile
 „SMA 200 + Risiko-Schicht“ ohne diese Gebühr und stand deshalb etwas zu gut da.
 
-## Die Notbremse: eine geänderte Fassung, die noch nicht Standard ist
+## Die Notbremse: seit dem 20.11.2026 im Paper Trading eingeschaltet
 
 Die Diagnose vom 20.11.2026 hat gezeigt: Der nachgezogene Stop und die lange Sperre danach halten die Regel fast immer
 aus dem Markt. Im Mittel waren nur 11 % des Kontos investiert, bei der einfachen Regel 72 %. Die „Notbremse“ ist eine
@@ -173,13 +173,31 @@ python risiko_diagnose.py
 Abschnitt 8 des Berichts zeigt die Notbremse, die drei Grenzen und das Ergebnis. Die Zeile „ohne Nachtrag“ steht nur
 zum Vergleich da. Sie zeigt, was der dritte Punkt ausmacht, und entscheidet nichts.
 
-**Einschalten.** Erst nach der Messung, und nur, wenn du es ausdrücklich willst. In `paper_trading_mt5.py` steht oben
-die Zeile `RISIKO_FASSUNG = "standard"`. Für die Notbremse wird daraus `RISIKO_FASSUNG = "notbremse"`. Der Abendlauf
-meldet dann oben in seiner Ausgabe, dass die Fassung eingeschaltet ist. Offene Positionen behalten ihren Stop. Er wird
-ab dann nicht mehr nachgezogen. Hat eine Position gar keinen Stop, setzt der Abendlauf einen.
+**Das Ergebnis der Messung vom 20.11.2026** (echte Kurse von SPY, QQQ, GLD und TLT, 18.10.2005 bis 30.06.2022, der
+Holdout blieb zu):
 
-**Zurückstellen:** die Zeile wieder auf `"standard"` setzen. Mehr ist nicht nötig. Ein Symbol, das gerade pausiert,
-ist danach wieder nach der alten Regel gesperrt (bis die Regeln einmal „raus“ sagen).
+| | Ertrag pro Jahr | Sharpe | größter Rückgang | im Mittel investiert | Stops |
+|---|---|---|---|---|---|
+| Einfache Regel SMA 200 | +5,90 % | 0,77 | -13,85 % | 72 % | keine |
+| Risiko-Schicht Standard | -0,72 % | -0,32 | -17,83 % | 11 % | 85 |
+| Notbremse | +4,96 % | 0,74 | -12,68 % | 65 % | 7 |
+| Notbremse ohne den dritten Punkt (nur zum Vergleich) | +3,00 % | 0,55 | -10,28 % | 43 % | 13 |
+
+Alle drei Grenzen sind eingehalten: Die Notbremse war 91 % so stark investiert wie die einfache Regel (Grenze 80 %),
+ihr größter Rückgang war 1,17 Punkte besser (erlaubt: bis 3 schlechter), und ihr Ertrag lag 0,94 Punkte darunter
+(erlaubt: bis 2). Sie ist auf diesen Daten **nicht widerlegt**. Ehrlich dazu: Ohne den dritten Punkt wären Grenze 1
+und Grenze 3 verletzt gewesen. Der Nachtrag hat das Ergebnis also entschieden. Er stand vor der ersten Messung im
+Hypothesen-Buch, aber er wurde geschrieben, nachdem die Schwäche mit künstlichen Kursen aufgefallen war.
+
+**Eingeschaltet.** Du hast dich am 20.11.2026 nach dieser Messung dafür entschieden, für das Demokonto. In
+`paper_trading_mt5.py` steht deshalb oben `RISIKO_FASSUNG = "notbremse"`. Der Abendlauf meldet oben in seiner
+Ausgabe, dass die Fassung eingeschaltet ist. Offene Positionen behalten ihren Stop. Er wird ab jetzt nicht mehr
+nachgezogen. Hat eine Position gar keinen Stop, setzt der Abendlauf einen. War ein Symbol beim Umstellen noch nach
+der alten Regel gesperrt, pausiert es 14 Handelstage ab dem Abend, an dem der Stop bemerkt wurde. Kennt das Programm
+diesen Abend nicht mehr, zählt es ab dem ersten Abendlauf mit der Notbremse.
+
+**Zurückstellen:** die Zeile wieder auf `RISIKO_FASSUNG = "standard"` setzen. Mehr ist nicht nötig. Ein Symbol, das
+gerade pausiert, ist danach wieder nach der alten Regel gesperrt (bis die Regeln einmal „raus“ sagen).
 
 **Was du dazu wissen musst:**
 

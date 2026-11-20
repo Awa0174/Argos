@@ -99,7 +99,7 @@ Die Tabelle dazu steht in `ANLEITUNG_REGELN.md` im Abschnitt „Zusatzdaten müs
 - **Der Spread-Schutz (Baustein 6) arbeitet jetzt wirklich.** Der aktuelle Spread wird mit dem üblichen Spread der letzten 60 Tage verglichen.
 - **Bei CFDs fallen Übernachtkosten an** (Swap). Die tauchen im Backtest nicht auf. Ein fairer Vergleich wäre `KostenModell(finanzierung_pa=0.05)` in der Validierung, wobei der Wert vom Broker abhängt.
 - Das Programm behandelt **nur seine eigenen Positionen**, erkennbar an der Kennzahl `MAGIC`. Was du von Hand in MT5 handelst, fasst es nicht an.
-- **Fassung der Risiko-Schicht:** Oben in `paper_trading_mt5.py` steht `RISIKO_FASSUNG = "standard"`. Mit `"notbremse"` bleibt der Stop, wo er beim Kauf lag, und nach einem Stop wird 14 Handelstage pausiert. Bitte erst umstellen, wenn die Messung in `python risiko_diagnose.py` (Abschnitt 8) die Notbremse nicht widerlegt hat. Alles dazu steht in `ANLEITUNG_RISIKO.md` im Abschnitt „Die Notbremse“. Ein Tippfehler im Namen startet den Lauf gar nicht.
+- **Fassung der Risiko-Schicht:** Oben in `paper_trading_mt5.py` steht seit dem 20.11.2026 `RISIKO_FASSUNG = "notbremse"`. Der Stop bleibt damit, wo er beim Kauf lag, und nach einem Stop wird 14 Handelstage pausiert. Das war deine Entscheidung, nachdem die Messung in `python risiko_diagnose.py` (Abschnitt 8) die Notbremse nicht widerlegt hat. Zurück geht es mit `RISIKO_FASSUNG = "standard"`. Alles dazu steht in `ANLEITUNG_RISIKO.md` im Abschnitt „Die Notbremse“. Ein Tippfehler im Namen startet den Lauf gar nicht.
 
 ## Testen ohne MetaTrader
 

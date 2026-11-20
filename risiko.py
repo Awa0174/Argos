@@ -100,7 +100,9 @@ class RisikoEinstellungen:
 #   3. Die Budgets fuer das Stop-Risiko zaehlen nur den Einsatz (Nachtrag im Hypothesen-Buch, vor der
 #      ersten Messung): Bei festem Stop waere sonst jeder Kursgewinn "Risiko".
 # Das ist NICHT der Standard und hat nichts mit der Datei NOTAUS.txt zu tun (die sperrt alle neuen Kaeufe).
-# Einschalten: RisikoEinstellungen(**NOTBREMSE). Standard wird sie erst nach Awas ausdruecklichem Ja.
+# Einschalten: RisikoEinstellungen(**NOTBREMSE). Im Paper Trading gilt sie seit dem 20.11.2026 (Awas Ja nach der
+# Messung, paper_trading_mt5.RISIKO_FASSUNG). Die Standardwerte oben bleiben, wie sie sind: Backtest und
+# Validierung rechnen weiter damit.
 NOTBREMSE = {"stop_nachziehen": False, "sperre_nach_stop_tage": RisikoEinstellungen.atr_tage,
              "stop_risiko_ab_kauf": True}
 # Die Fassungen mit Namen. paper_trading_mt5.py waehlt eine davon (RISIKO_FASSUNG).
