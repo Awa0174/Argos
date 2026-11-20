@@ -421,13 +421,47 @@ def _anteil(z: dict) -> float:
     return z["anteil"] if z.get("anteil") is not None else z["gewicht"]
 
 
-def entscheiden(stimmen: list[dict], symbole: list[str]) -> dict[str, Entscheidung]:
+def erwartete_regeln(freigabe: dict) -> dict[str | None, list[str]]:
+    """MT5-Symbol -> Namen der Regeln, die heute fuer dieses Symbol abstimmen MUESSEN: die
+    freigegebenen, handelbaren Regeln aus der Freigabe-Liste und die Uebungsregeln.
+
+    Wozu: Faellt abends eine Datenquelle aus, fehlen ihre Regeln einfach in der Liste der Stimmen.
+    Ohne diesen Abgleich saehe das aus wie "keine freigegebene Regel", und eine offene Position wuerde
+    verkauft. entscheiden() macht daraus "unklar": kein Kauf, kein Verkauf, der Stop bleibt.
+    Unter dem Schluessel None stehen Uebungsregeln, deren Symbol unbekannt ist (kein Eintrag in der
+    Liste): Fehlt so eine, ist vorsichtshalber jedes Symbol unklar."""
+    eintraege = freigabe.get("regeln", {})
+    erwartet: dict[str | None, list[str]] = {}
+    for name, e in eintraege.items():
+        if not (e.get("freigegeben") or name in UEBUNGSREGELN):
+            continue
+        if not e.get("handelbar", bool(e.get("mt5"))):       # z. B. Korb ohne genug MT5-Symbole
+            continue
+        for markt in e.get("maerkte") or [e.get("ziel")]:
+            if markt in MT5_SYMBOL:
+                erwartet.setdefault(MT5_SYMBOL[markt], []).append(name)
+    for name in sorted(UEBUNGSREGELN - set(eintraege)):
+        erwartet.setdefault(None, []).append(name)
+    return erwartet
+
+
+def entscheiden(stimmen: list[dict], symbole: list[str],
+                erwartet: dict[str | None, list[str]] | None = None) -> dict[str, Entscheidung]:
     """Abstimmung je MT5-Symbol: Nur FREIGEGEBENE Regeln zaehlen. Ihr mittleres Gewicht >= 0,5
     heisst investiert. Ohne freigegebene Regel: nicht investiert (so hast du es gewaehlt).
-    Korb-Regeln stimmen nur mit, wenn sie als Ganzes handelbar sind (siehe Regel.handelbar)."""
+    Korb-Regeln stimmen nur mit, wenn sie als Ganzes handelbar sind (siehe Regel.handelbar).
+    erwartet (aus erwartete_regeln): Fehlt eine Regel, die abstimmen muesste, ist das Symbol unklar."""
     ergebnis = {}
+    geladen = {z["regel"] for z in stimmen}
+    erwartet = erwartet or {}
     for sym in symbole:
         frei = [z for z in stimmen if z["mt5"] == sym and z["freigegeben"] and z.get("handelbar", True)]
+        fehlt = [n for n in erwartet.get(sym, []) + erwartet.get(None, []) if n not in geladen]
+        if fehlt:
+            ergebnis[sym] = Entscheidung(sym, None, "Regel konnte nicht geladen werden: " + ", ".join(fehlt)
+                                         + " (Internet oder Schluessel pruefen; gibt es die Regel nicht mehr: "
+                                         "python regeln_pruefen.py)", [z["regel"] for z in frei])
+            continue
         if not frei:
             ergebnis[sym] = Entscheidung(sym, False, "keine freigegebene Regel")
             continue

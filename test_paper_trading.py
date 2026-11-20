@@ -177,6 +177,29 @@ class TestPaperTrading(unittest.TestCase):
         pt.tageslauf(handeln=True, heute=dt.date.today())
         self.assertEqual(f.gesendet, [])
 
+    def test_ausgefallene_datenquelle_schliesst_keine_position(self):
+        """Die echte Frage an die Regel-Zentrale, aber die Datenquelle der freigegebenen Regel faellt aus."""
+        def kein_netz(demo):
+            raise ConnectionError("Yahoo nicht erreichbar")
+        eintrag = {"freigegeben": True, "ziel": "SPY", "mt5": "US500", "handelbar": True, "params": {"sma": 200}}
+        alt = rg.freigabe_laden, dict(rg.QUELLEN)
+        rg.freigabe_laden = lambda *a, **k: {"geprueft_am": "2026-11-19T10:00", "regeln": {"SMA 200 (SPY)": eintrag}}
+        rg.QUELLEN.clear()
+        rg.QUELLEN["Grundregel"] = kein_netz
+        try:
+            entscheidungen, stimmen = pt.regel_entscheidungen(["US500"])
+            self.assertEqual(stimmen, [])
+            self.assertIsNone(entscheidungen["US500"].investiert)
+            pos = NS(symbol="US500", magic=pt.MAGIC, volume=0.5, price_open=4000, sl=3800, tp=0,
+                     price_current=4100, ticket=7)
+            pt.mt5 = f = FakeMT5(trend=+1, positionen=[pos])
+            pt.tageslauf(handeln=True, heute=dt.date.today())
+            self.assertFalse(any(o.get("type") == f.ORDER_TYPE_SELL for o in f.gesendet))
+        finally:
+            rg.freigabe_laden = alt[0]
+            rg.QUELLEN.clear()
+            rg.QUELLEN.update(alt[1])
+
     def test_stimmen_werden_beim_handeln_mitgeschrieben(self):
         self.regeln(True)
         pt.mt5 = FakeMT5(trend=+1)

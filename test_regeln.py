@@ -48,6 +48,65 @@ class TestEntscheiden(unittest.TestCase):
         self.assertIs(rg.entscheiden(st, ["US500"])["US500"].investiert, True)
 
 
+class TestAusfall(unittest.TestCase):
+    """Faellt abends eine Datenquelle aus, fehlen ihre Regeln in den Stimmen. Das muss "unklar"
+    heissen (nichts tun), nicht "keine freigegebene Regel" (verkaufen)."""
+
+    def setUp(self):
+        self.uebung = set(rg.UEBUNGSREGELN)
+        rg.UEBUNGSREGELN.clear()
+        eintrag = {"freigegeben": True, "ziel": "SPY", "mt5": "US500", "handelbar": True}
+        self.freigabe = {"regeln": {"gut": eintrag,
+                                    "schatten": {**eintrag, "freigegeben": False, "ziel": "GLD", "mt5": "XAUUSD"}}}
+
+    def tearDown(self):
+        rg.UEBUNGSREGELN.clear()
+        rg.UEBUNGSREGELN.update(self.uebung)
+
+    def test_fehlende_freigegebene_regel_heisst_unklar(self):
+        erwartet = rg.erwartete_regeln(self.freigabe)
+        self.assertEqual(erwartet, {"US500": ["gut"]})
+        # Quelle laedt: ganz normal abstimmen
+        da = rg.entscheiden([stimme("gut", "US500", True, 1.0)], ["US500"], erwartet)["US500"]
+        self.assertIs(da.investiert, True)
+        # Quelle faellt aus: keine Stimme von "gut" -> unklar, und der Text nennt die Regel
+        weg = rg.entscheiden([], ["US500", "XAUUSD"], erwartet)
+        self.assertIsNone(weg["US500"].investiert)
+        self.assertIn("gut", weg["US500"].text)
+        self.assertIn("nicht geladen", weg["US500"].text)
+        # Fuer Gold war nie eine Regel freigegeben: Dort bleibt es bei "nicht investiert"
+        self.assertIs(weg["XAUUSD"].investiert, False)
+
+    def test_eine_von_zwei_regeln_fehlt_heisst_auch_unklar(self):
+        self.freigabe["regeln"]["zweite"] = dict(self.freigabe["regeln"]["gut"])
+        e = rg.entscheiden([stimme("gut", "US500", True, 0.0)], ["US500"], rg.erwartete_regeln(self.freigabe))["US500"]
+        self.assertIsNone(e.investiert)              # "gut" sagt raus, aber "zweite" fehlt: lieber nichts tun
+        self.assertIn("zweite", e.text)
+
+    def test_fehlende_uebungsregel_heisst_unklar(self):
+        rg.UEBUNGSREGELN.add("SMA 200 (SPY)")
+        self.freigabe["regeln"]["SMA 200 (SPY)"] = {**self.freigabe["regeln"]["gut"], "freigegeben": False}
+        erwartet = rg.erwartete_regeln(self.freigabe)
+        self.assertEqual(erwartet["US500"], ["gut", "SMA 200 (SPY)"])
+        self.assertIsNone(rg.entscheiden([stimme("gut", "US500", True, 1.0)], ["US500"], erwartet)["US500"].investiert)
+        # Gibt es noch gar keine Freigabe-Liste, ist das Symbol der Uebungsregel unbekannt:
+        # Fehlt sie dann, ist vorsichtshalber jedes Symbol unklar
+        erwartet = rg.erwartete_regeln({})
+        self.assertEqual(erwartet, {None: ["SMA 200 (SPY)"]})
+        alle = rg.entscheiden([], ["US500", "XAUUSD"], erwartet)
+        self.assertEqual([e.investiert for e in alle.values()], [None, None])
+        da = rg.entscheiden([{**stimme("SMA 200 (SPY)", "US500", True, 1.0), "uebung": True}], ["US500"], erwartet)
+        self.assertIs(da["US500"].investiert, True)
+
+    def test_korb_wird_je_markt_erwartet_aber_nur_wenn_handelbar(self):
+        korb = {"freigegeben": True, "ziel": "SPY", "mt5": "US500", "handelbar": True, "maerkte": ["SPY", "GLD", "XYZ"]}
+        self.assertEqual(rg.erwartete_regeln({"regeln": {"Korb": korb}}), {"US500": ["Korb"], "XAUUSD": ["Korb"]})
+        self.assertEqual(rg.erwartete_regeln({"regeln": {"Korb": {**korb, "handelbar": False}}}), {})
+
+    def test_ohne_abgleich_bleibt_alles_wie_bisher(self):
+        self.assertIs(rg.entscheiden([], ["US500"])["US500"].investiert, False)
+
+
 class TestStimmen(unittest.TestCase):
     def setUp(self):
         kurse = demo_daten(["GLD"], "2015-01-01", tage=800, seed=2)

@@ -207,9 +207,13 @@ def regel_entscheidungen(symbole: list[str]) -> tuple[dict, list[dict]]:
         freigabe = {}
     else:
         print(f"  Freigabe-Liste vom {freigabe.get('geprueft_am', '?')}")
-    regeln, _ = rg.sammeln()
+    regeln, hinweise = rg.sammeln()
+    for h in hinweise:
+        if h.regeln == "alle":                       # ein ganzer Bereich konnte nicht geladen werden
+            print(f"  HINWEIS: Bereich {h.bereich} konnte nicht geladen werden ({h.grund})")
     stimmen = rg.stimmen_heute(regeln, freigabe)
-    return rg.entscheiden(stimmen, symbole), stimmen
+    # Fehlt eine Regel, die abstimmen muesste (Quelle ausgefallen), wird ihr Symbol "unklar" statt "raus"
+    return rg.entscheiden(stimmen, symbole, rg.erwartete_regeln(freigabe)), stimmen
 
 
 # ---- Ein Tageslauf ------------------------------------------------------------
