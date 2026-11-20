@@ -109,6 +109,13 @@ def backtest(daten: dict[str, pd.DataFrame], risiko: RisikoManager,
       wiedereinstieg_sperre  nach einem Stop erst wieder kaufen, wenn der Kurs einmal unter dem SMA war
       stops_aktiv            Stop-Loss im Tagesverlauf ausloesen
       stop_nachziehen        den Stop jeden Abend nachziehen (Trailing Stop)
+    Zwei Einstellungen der Risiko-Schicht wirken hier genauso wie im Paper Trading (siehe risiko.NOTBREMSE):
+      e.stop_nachziehen=False        der Stop bleibt, wo er beim Kauf lag
+      e.sperre_nach_stop_tage=N      nach einem Stop wird an N Abenden nicht neu bestellt (der Abend des
+                                     Stop-Tages zaehlt mit). Am Abend des N-ten Handelstags danach darf die
+                                     Regel wieder bestellen, gekauft wird also fruehestens am Tag N+1 nach
+                                     dem Stop. Diese Pause endet NUR durch Zeit: Sagt die Regel zwischendurch
+                                     "raus" und wieder "rein", bleibt sie trotzdem bis zum Ende bestehen.
 
     Rueckgabe: Tabelle je Tag (konto, positionen, investiert = Anteil des Kontos in Positionen).
     In .attrs steht die Statistik: trades, stops, signal_tage, ohne_position (warum trotz Signal keine
@@ -128,6 +135,7 @@ def backtest(daten: dict[str, pd.DataFrame], risiko: RisikoManager,
     kontoverlauf = []
     trades = 0
     ausgestoppt = set()   # nach einem Stop erst wieder einsteigen, wenn der Kurs einmal unter dem SMA war
+    frei_ab: dict[str, int] = {}     # nur mit e.sperre_nach_stop_tage: Tag (Nummer), an dessen Abend die Pause endet
     # Nur Statistik (aendert nichts am Ablauf): siehe Docstring
     stops, signal_tage, dd_sperre_tage = 0, 0, 0
     ohne_position: dict[str, int] = {}
@@ -196,6 +204,8 @@ def backtest(daten: dict[str, pd.DataFrame], risiko: RisikoManager,
                 del positionen[t]
                 if wiedereinstieg_sperre:
                     ausgestoppt.add(t)
+                    if e.sperre_nach_stop_tage is not None:
+                        frei_ab[t] = i + e.sperre_nach_stop_tage
                 heute_gestoppt.add(t)
                 trades += 1
                 stops += 1
@@ -215,7 +225,11 @@ def backtest(daten: dict[str, pd.DataFrame], risiko: RisikoManager,
                 continue
             kurs, a = float(close[t].iloc[i]), float(atr_df[t].iloc[i])
             ueber_sma = kurs > sma[t].iloc[i]
-            if not ueber_sma:
+            if t in frei_ab:                             # Pause mit fester Dauer: Sie endet nur durch Zeit
+                if i >= frei_ab[t]:
+                    ausgestoppt.discard(t)
+                    del frei_ab[t]
+            elif not ueber_sma:                          # Standard: Die Regel hat einmal "raus" gesagt
                 ausgestoppt.discard(t)
             if ueber_sma:                                # Statistik: Signal an - und wenn keine Position: warum?
                 signal_tage += 1
@@ -227,7 +241,7 @@ def backtest(daten: dict[str, pd.DataFrame], risiko: RisikoManager,
             if t in positionen:
                 if not ueber_sma:
                     orders.append(Order(t, -1, kurs, oeffnet=False))
-                elif stop_nachziehen:
+                elif stop_nachziehen and e.stop_nachziehen:
                     risiko.nachziehen(positionen[t], kurs, a)          # 3 Trailing Stop
             elif ueber_sma and t not in ausgestoppt:
                 orders.append(Order(t, +1, kurs, stop=risiko.stop_kurs(kurs, a),
