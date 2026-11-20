@@ -39,6 +39,20 @@ class TestEntscheiden(unittest.TestCase):
         st[1]["gewicht"] = 0.0
         self.assertIs(rg.entscheiden(st, ["US500"])["US500"].investiert, False)
 
+    def test_mehrheit_zaehlt_nicht_das_mittel_der_gewichte(self):
+        def urteil(*gewichte):
+            st = [stimme(f"r{i}", "XAUUSD", True, g) for i, g in enumerate(gewichte)]
+            return rg.entscheiden(st, ["XAUUSD"])["XAUUSD"]
+        # Eine Regel ganz drin, eine fast ganz draussen (Paket mit einem von sieben Signalen):
+        # Mittel 0,57, aber nur 1 von 2 sagt investiert -> keine Mehrheit
+        e = urteil(1 / 7, 1.0)
+        self.assertIs(e.investiert, False)
+        self.assertIn("1 von 2", e.text)
+        self.assertIs(urteil(0.4, 0.4, 1.0).investiert, False)      # Mittel 0,60, aber nur 1 von 3
+        self.assertIs(urteil(0.0, 1.0).investiert, False)           # Gleichstand heisst nicht investiert
+        self.assertIs(urteil(0.6, 0.6, 0.0).investiert, True)       # Mittel 0,40, aber 2 von 3
+        self.assertIs(urteil(4 / 7).investiert, True)               # eine Regel allein: ab halb belegt
+
     def test_veraltete_daten_heisst_unklar(self):
         st = [stimme("a", "US500", True, 1.0, fehler="Daten veraltet")]
         self.assertIsNone(rg.entscheiden(st, ["US500"])["US500"].investiert)

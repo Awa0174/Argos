@@ -483,8 +483,9 @@ def erwartete_regeln(freigabe: dict) -> dict[str | None, list[str]]:
 
 def entscheiden(stimmen: list[dict], symbole: list[str],
                 erwartet: dict[str | None, list[str]] | None = None) -> dict[str, Entscheidung]:
-    """Abstimmung je MT5-Symbol: Nur FREIGEGEBENE Regeln zaehlen. Ihr mittleres Gewicht >= 0,5
-    heisst investiert. Ohne freigegebene Regel: nicht investiert (so hast du es gewaehlt).
+    """Abstimmung je MT5-Symbol: Nur FREIGEGEBENE Regeln zaehlen. Investiert wird, wenn die MEHRHEIT
+    von ihnen "investiert" sagt (eine Regel sagt das, wenn ihr Platz mindestens halb belegt ist).
+    Gleichstand heisst nicht investiert. Ohne freigegebene Regel: nicht investiert (so hast du es gewaehlt).
     Korb-Regeln stimmen nur mit, wenn sie als Ganzes handelbar sind (siehe Regel.handelbar).
     erwartet (aus erwartete_regeln): Fehlt eine Regel, die abstimmen muesste, ist das Symbol unklar."""
     ergebnis = {}
@@ -510,7 +511,9 @@ def entscheiden(stimmen: list[dict], symbole: list[str],
         ja = sum(_anteil(z) >= 0.5 for z in frei)
         uebung = " [UEBUNG: " + ", ".join(z["regel"] for z in frei if z.get("uebung")) + "]" \
             if any(z.get("uebung") for z in frei) else ""
-        ergebnis[sym] = Entscheidung(sym, mittel >= 0.5, f"{ja} von {len(frei)} freigegebenen Regeln "
+        # Mehrheit der Regeln, nicht Mittel der Gewichte: Sonst koennte EINE Regel mit vollem Gewicht
+        # zwei Regeln ueberstimmen, die fast ganz draussen sind. Das Mittel steht nur zur Auskunft dabei.
+        ergebnis[sym] = Entscheidung(sym, ja > len(frei) / 2, f"{ja} von {len(frei)} freigegebenen Regeln "
                                      f"sagen investiert (Mittel {mittel:.2f}){uebung}", [z["regel"] for z in frei])
     return ergebnis
 

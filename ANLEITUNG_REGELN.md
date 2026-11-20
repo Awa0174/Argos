@@ -26,7 +26,7 @@ Jetzt gibt es eine **Regel-Zentrale** (`regeln.py`). Sie sammelt alle Regeln, di
    Jede Regel muss fünf Prüfungen bestehen: Walk-Forward, doppelte Kosten, besser als Halten, Timing besser als Zufall, Deflated Sharpe (genau erklärt weiter unten). Das Ergebnis steht in `regeln_freigabe.json` und `regeln_bericht.txt`.
 2. **Handeln** (jeden Abend):
    `python paper_trading_mt5.py` (Trockenlauf) oder `python paper_trading_mt5.py --handeln`.
-   - Nur **freigegebene** Regeln stimmen ab. Sagt die Mehrheit „investiert“, wird gekauft oder gehalten.
+   - Nur **freigegebene** Regeln stimmen ab. Sagt die Mehrheit „investiert“, wird gekauft oder gehalten. Bei Gleichstand wird nicht investiert. Eine Regel sagt „investiert“, wenn ihr Platz mindestens zur Hälfte belegt ist (beim Gold-Paket also ab vier von sieben Signalen). Bis zum 20.11.2026 zählte stattdessen das Mittel der Gewichte. Das passte nicht zu diesem Satz und wurde angeglichen.
    - Gibt es für ein Symbol keine freigegebene Regel, wird dort nichts gekauft und eine eigene offene Position geschlossen.
    - Fehlen aktuelle Daten, passiert lieber nichts: kein Kauf, kein Verkauf, der Stop bleibt. Das gilt seit dem 20.11.2026 auch, wenn eine ganze Datenquelle ausfällt (zum Beispiel kein Internet). Vorher sah das aus wie „keine freigegebene Regel“, und eine offene Position wäre verkauft worden. In der Statuszeile steht dann „Regel konnte nicht geladen werden“ mit dem Namen der Regel.
    - Alle anderen Regeln rechnen trotzdem mit und landen in `regeln_stimmen.csv` (Schattenbetrieb). So siehst du später, ob eine Regel gut gelegen hätte.
