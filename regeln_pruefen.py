@@ -352,7 +352,10 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
     if sharpe_test is None:
         return _bleibt_zu(f"In {datei.name} fehlt der Sharpe der Testjahre. Bitte den Gesamt-Lauf neu starten.")
 
-    regeln, _ = rg.sammeln(demo=demo, nur=[e["bereich"]])
+    try:
+        regeln, _ = rg.sammeln(demo=demo, nur=[e["bereich"]])
+    except ValueError as ex:                         # z. B. zwei Regeln mit demselben Namen
+        return _bleibt_zu(str(ex))
     regel = next((r for r in regeln if r.name == name), None)
     if regel is None:
         return _bleibt_zu("Die Regel konnte nicht geladen werden (Internet, Schluessel oder Datei fehlt).")
@@ -447,7 +450,10 @@ def main(argv=None):
     sag(f"Regel-Pruefung {dt.datetime.now():%Y-%m-%d %H:%M}, Daten: "
         f"{'KUENSTLICH (nur Funktionstest)' if args.demo else 'echt (Yahoo und deine Quellen)'}")
     teil_lauf = bool(args.nur) and not args.demo
-    regeln, hinweise = rg.sammeln(demo=args.demo, nur=args.nur)
+    try:
+        regeln, hinweise = rg.sammeln(demo=args.demo, nur=args.nur)
+    except ValueError as ex:                         # z. B. zwei Regeln mit demselben Namen
+        raise SystemExit(f"Abbruch, es wurde nichts geprueft und nichts gespeichert: {ex}") from ex
     sag(f"{len(regeln)} Regeln geladen.")
 
     # Demo-Laeufe rechnen mit einem Buch im Speicher: kuenstliche Versuche gehoeren nicht ins echte Buch

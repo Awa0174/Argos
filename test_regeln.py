@@ -232,6 +232,32 @@ class TestSammeln(unittest.TestCase):
         self.assertTrue(any(h.bereich == "Kaputt" for h in hinweise))
 
 
+    def test_zwei_regeln_mit_gleichem_namen_brechen_ab(self):
+        def doppelt(demo):                           # dieselben Namen wie die Grundregel, aber andere Regeln
+            return rg._grundregel(demo)
+        alt = dict(rg.QUELLEN)
+        rg.QUELLEN.clear()
+        rg.QUELLEN.update({"Grundregel": alt["Grundregel"], "Kopie": doppelt})
+        try:
+            with self.assertRaises(ValueError) as e:
+                rg.sammeln(demo=True)
+            self.assertIn("SMA 200 (GLD)", str(e.exception))
+            # Die Pruefung bricht sauber ab, bevor sie etwas rechnet oder speichert
+            with tempfile.TemporaryDirectory() as d:
+                ordner = rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO
+                rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO = Path(d), Path(d) / "f.json", Path(d) / "f_demo.json"
+                try:
+                    with self.assertRaises(SystemExit) as ende:
+                        rp.main(["--demo"])
+                finally:
+                    rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO = ordner
+                self.assertIn("denselben Namen", str(ende.exception))
+                self.assertEqual(list(Path(d).iterdir()), [])
+        finally:
+            rg.QUELLEN.clear()
+            rg.QUELLEN.update(alt)
+
+
 class TestHypothesen(unittest.TestCase):
     def test_jede_regel_hat_einen_vollstaendigen_eintrag(self):
         hyp = rg.hypothesen_laden()
@@ -284,7 +310,8 @@ class TestHypothesen(unittest.TestCase):
             + "## Idee leer\n- **Idee:**\n" + widerlegt + self.VORAB + "nein\n"
             + "## Idee fehlt\n" + widerlegt + self.VORAB + "nein\n"          # 'Idee' steckt nur in 'Was die Idee ...'
             + "## Muster kopiert\n- **Idee:** was die Regel tut und warum das Geld bringen soll\n"
-            "- **Was die Idee widerlegt:** ein Ergebnis, bei dem wir die Idee aufgeben\n" + self.VORAB + "ja oder nein\n"
+            "- **Was die Idee widerlegt:** ein Ergebnis, bei dem wir die Idee aufgeben\n"
+            + self.VORAB + "ja oder nein\n"
             + "## Unklar\n- **Idee:** Trend\n" + widerlegt + self.VORAB + "ja oder nein, mal sehen\n"
             + "## Nachtraeglich\n- **Idee:** Trend\n" + widerlegt + self.VORAB + "nein (nachtraeglich)\n")
         self.assertEqual({n: (e["vollstaendig"], e["vorab"]) for n, e in hyp.items()},

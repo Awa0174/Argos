@@ -292,7 +292,8 @@ NICHT_ANGESCHLOSSEN = [
 
 
 def sammeln(demo: bool = False, nur: list[str] | None = None) -> tuple[list[Regel], list[Hinweis]]:
-    """Alle Regeln laden. Faellt eine Quelle aus (kein Netz, Fehler), laufen die anderen weiter."""
+    """Alle Regeln laden. Faellt eine Quelle aus (kein Netz, Fehler), laufen die anderen weiter.
+    Haben zwei Regeln denselben Namen, bricht das Laden mit einem ValueError ab."""
     regeln, hinweise = [], []
     for bereich, quelle in QUELLEN.items():
         if nur and bereich not in nur:
@@ -305,6 +306,13 @@ def sammeln(demo: bool = False, nur: list[str] | None = None) -> tuple[list[Rege
             r, h = [], [Hinweis(bereich, "alle", f"Fehler: {type(e).__name__}: {e}", "", ausfall="bereich")]
         regeln += r
         hinweise += h
+    # Ergebnis, Versuchsbuch und Freigabe haengen am Namen: Zwei Regeln mit demselben Namen wuerden sich
+    # eine Freigabe teilen. Das darf nie still passieren, auch nicht abends beim Handeln.
+    namen = [r.name for r in regeln]
+    doppelt = sorted({n for n in namen if namen.count(n) > 1})
+    if doppelt:
+        raise ValueError("Zwei Regeln haben denselben Namen: " + ", ".join(doppelt) + ". Jede Regel braucht "
+                         "einen eigenen Namen (z. B. zwei Suchbegriffe mit gleichem Namen in den Suchdaten).")
     return regeln, hinweise + NICHT_ANGESCHLOSSEN
 
 
@@ -313,7 +321,8 @@ def sammeln(demo: bool = False, nur: list[str] | None = None) -> tuple[list[Rege
 # ---------------------------------------------------------------------------
 # So MUSS eine Zeile des Eintrags anfangen, damit sie als Pflichtfeld zaehlt (nach '- **')
 PFLICHT_IM_EINTRAG = ("idee", "was die idee widerlegt", "vor dem ersten test")
-_JA_ODER_NEIN = re.compile(r"(ja|nein)(\s*[(,.;:-].*)?", re.S)   # "ja", "nein (nachtraeglich ...)", nicht "ja oder nein"
+# Passt auf "ja" und "nein (nachtraeglich ...)", aber nicht auf "ja oder nein"
+_JA_ODER_NEIN = re.compile(r"(ja|nein)(\s*[(,.;:-].*)?", re.S)
 
 
 def _feld(zeile: str) -> tuple[str, str]:
