@@ -224,3 +224,21 @@ Die Einträge der ersten 15 Regeln sind nachträglich entstanden. Diese Regeln w
 - **Varianten (fest):** Schwelle 0 oder 1 je Begriff (2 Varianten)
 - **Aufgeschrieben am:** 2026-11-20
 - **Vor dem ersten Test mit echten Kursen festgelegt:** ja (bis 20.11.2026 nie mit echten Kursen getestet, es gibt noch keine eigenen Suchdaten)
+
+# Risiko-Schicht
+
+Die Risiko-Schicht ist keine Handelsregel. Für sie gilt trotzdem dasselbe: erst aufschreiben, dann messen. Jede Fassung der Risiko-Schicht, die mit echten Kursen gemessen wird, steht hier, bevor sie gemessen wird.
+
+## Risiko-Schicht: Notbremse
+- **Bereich:** Risiko-Schicht (`risiko.py`, `backtest_mit_risiko.py`, `paper_trading_mt5.py`), keine Handelsregel
+- **Idee:** Der Stop soll nur noch eine Notbremse sein. Er bleibt dort, wo er beim Kauf lag (3 ATR unter dem Kaufkurs), und wird nicht mehr jeden Abend nachgezogen. Löst er aus, wird 14 Handelstage lang nicht neu gekauft. Danach darf wieder gekauft werden, wenn die Regel noch „investiert“ sagt. Bisher galt die Sperre so lange, bis die Regel einmal „raus“ gesagt hatte.
+- **Warum 14 Handelstage:** So lang ist das Fenster, über das die ATR gemessen wird (die übliche Tagesschwankung, aus ihr ergeben sich Stop-Abstand und Positionsgröße). Nach 14 Handelstagen steckt der Kurssturz ganz in der neuen Messung, der nächste Kauf passt also zur neuen Lage. Die Zahl ist damit keine neue Stellschraube. Sie wird nicht an den Kursen ausprobiert.
+- **Wer verliert das Geld, und warum hört er nicht auf:** Niemand. Das ist kein Handelsvorteil. Die Schicht soll die Regel nur schützen und nicht aus ihr eine andere Regel machen.
+- **Was die Idee widerlegt:** Gemessen wird wie in der Diagnose (SPY, QQQ, GLD, TLT, 18.10.2005 bis 30.06.2022, der Holdout bleibt zu) gegen die einfache Regel SMA 200. Die Notbremse ist widerlegt und wird nicht Standard, wenn auch nur einer dieser drei Punkte zutrifft: (1) Sie ist im Mittel zu weniger als 80 % so stark investiert wie die einfache Regel. (2) Ihr größter Rückgang ist um mehr als 3 Prozentpunkte schlechter als der der einfachen Regel. (3) Ihr Ertrag pro Jahr liegt um mehr als 2 Prozentpunkte unter dem der einfachen Regel.
+- **Vorwissen:** Die Notbremse wurde NACH einem Blick auf echte Ergebnisse gewählt. Die Diagnose vom 20.11.2026 hat auf genau diesen Daten gezeigt: einfache Regel +5,90 % pro Jahr, größter Rückgang -13,85 %, 72 % investiert. Risiko-Schicht wie sie ist: -0,72 %, -17,83 %, 11 %. Ohne Sperre nach einem Stop: +3,79 %. Stop nicht nachgezogen: +1,37 %. Ganz ohne Stops: +4,63 %, -13,13 %, 64 %. Die drei Grenzen oben sind in Kenntnis dieser Zahlen gesetzt. Die Notbremse selbst (fester Stop zusammen mit kurzer Sperre) wurde noch nie gerechnet.
+- **Bekannte Schwäche:** Nach einem langen Anstieg liegt der feste Stop weit unter dem Kurs. Läuft der Abendlauf wochenlang nicht, schützt er dann nur noch den Einsatz und nicht die Gewinne. Diese Schwäche sieht die Messung nicht, weil dort die Regel jeden Abend rechnet.
+- **Varianten (fest):** genau eine. Stop nicht nachziehen, Sperre 14 Handelstage. Alles andere bleibt, wie es ist (Stop-Abstand 3 ATR, 1 % Risiko je Kauf, Budgets, Verlust-Sperren).
+- **Zählt als Versuch:** ja. An denselben Daten wurden schon die Risiko-Schicht, wie sie ist, zehn Fassungen mit je einem abgeschalteten Baustein und eine Gegenprobe ganz ohne Bausteine gemessen. Die Notbremse ist der dreizehnte Versuch.
+- **Was ein bestandener Test bedeutet:** nur, dass die Schicht die Regel auf diesen Daten nicht mehr stark verändert. Er zeigt nicht, dass sie in Zukunft schützt. Dafür gibt es nur neue Zeit: das Paper Trading. Standard wird die Notbremse erst nach Awas ausdrücklichem Ja.
+- **Aufgeschrieben am:** 2026-11-20
+- **Vor dem ersten Test mit echten Kursen festgelegt:** nein (nachträglich: nach der Diagnose vom 20.11.2026 gewählt. Diese Fassung selbst hat noch keine echten Kurse gesehen)
