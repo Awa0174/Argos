@@ -611,6 +611,25 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
     return h
 
 
+def gedaechtnis_fehlt() -> bool:
+    """Liegt in diesem Ordner noch KEINE der Dateien, in denen sich die Pruefung etwas merkt?
+    Das ist beim allerersten Lauf so - und nach einem Umzug auf einen neuen Rechner, wenn nur das Repo
+    kopiert wurde: Diese Dateien stehen in .gitignore und reisen nicht mit."""
+    namen = [rg.FREIGABE_DATEI.name, TRESOR, VERSUCHSBUCH, STAND]
+    return not any((rg.ORDNER / n).exists() for n in namen)
+
+
+GEDAECHTNIS_WARNUNG = [
+    "ACHTUNG: In diesem Ordner gibt es noch keine Gedaechtnis-Dateien (Freigabe-Liste, Versuchsbuch, "
+    "Holdout-Tresor).",
+    "  Ist das wirklich der allererste Lauf? Dann ist alles in Ordnung.",
+    "  Bist du von einem anderen Rechner umgezogen, fehlen sie hier: Alle Sperren aus der Schlusspruefung und alle",
+    "  gezaehlten Versuche sind dann vergessen. Eine durchgefallene Regel koennte wieder freigegeben werden, und",
+    "  Pruefung 5 waere zu leicht. Kopiere die Dateien vom alten Rechner und starte den Lauf noch einmal",
+    "  (welche Dateien, steht in LAPTOP_EINRICHTEN.md im Abschnitt 'Umzug auf einen neuen Rechner').",
+]
+
+
 def main(argv=None):
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("--demo", action="store_true")
@@ -636,6 +655,10 @@ def main(argv=None):
     sag(f"Regel-Pruefung {dt.datetime.now():%Y-%m-%d %H:%M}, Daten: "
         f"{'KUENSTLICH (nur Funktionstest)' if args.demo else 'echt (Yahoo und deine Quellen)'}")
     teil_lauf = bool(args.nur) and not args.demo
+    erster_lauf = not args.demo and gedaechtnis_fehlt()          # vor dem Lauf fragen: Er legt die Dateien an
+    if erster_lauf:
+        for zeile in GEDAECHTNIS_WARNUNG:
+            sag(zeile)
     try:
         regeln, hinweise = rg.sammeln(demo=args.demo, nur=args.nur)
     except ValueError as ex:                         # z. B. zwei Regeln mit demselben Namen
@@ -758,6 +781,10 @@ def main(argv=None):
         sag("  dabei NICHT loeschen: Ohne sie verkauft der Abendlauf offene Positionen.")
         sag("  Bei Ausweg 2 sind die fehlenden Versuche vergessen und Pruefung 5 ist ab dann zu leicht. "
             "Bitte aufschreiben.")
+    if erster_lauf:                                  # noch einmal am Ende: Dort wird der Bericht gelesen
+        sag("")
+        for zeile in GEDAECHTNIS_WARNUNG:
+            sag("  " + zeile)
     frei = [n for n, e in ergebnisse.items() if e["freigegeben"]]
     if teil_lauf:
         sag(f"\n  TEIL-LAUF (--nur): nur zum Anschauen. 5 von 5 haetten: {', '.join(frei) if frei else 'keine'}.")

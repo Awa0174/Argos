@@ -1803,6 +1803,27 @@ class TestHoldoutTuer(unittest.TestCase):
         self.assertIsNone(rg.aehnlicher_blick(tresor, "SMA 200 (Gold)", None, rp.HOLDOUT_GLEICHLAUF))
         self.assertIn(self.NAME, rp.holdout_blicke(tresor))      # die Sperre ueber den Namen gilt weiter
 
+    def test_erster_lauf_ohne_gedaechtnis_dateien_warnt(self):
+        """Fund der zweiten Gegenpruefung: Nach einem Umzug auf einen neuen Rechner (nur das Repo kopiert)
+        waren Tresor, Freigabe-Liste und Versuchsbuch weg, und kein Wort stand im Bericht."""
+        self.assertTrue(rp.gedaechtnis_fehlt())
+        rp.main(["--zufall", "10"])
+        text = "\n".join(rp.bericht)
+        self.assertEqual(text.count("ACHTUNG: In diesem Ordner gibt es noch keine Gedaechtnis-Dateien"), 2)
+        self.assertIn("LAPTOP_EINRICHTEN.md", text)
+        self.assertFalse(rp.gedaechtnis_fehlt())                 # der Lauf hat sie angelegt
+        rp.main(["--zufall", "10"])
+        self.assertNotIn("keine Gedaechtnis-Dateien", "\n".join(rp.bericht))
+        # Eine einzige der Dateien genuegt, zum Beispiel nur der Tresor vom alten Rechner
+        for datei in self.d.iterdir():
+            if datei.name != rp.STAND:
+                datei.unlink()
+        self.assertFalse(rp.gedaechtnis_fehlt())
+        # Mit kuenstlichen Kursen gibt es kein Gedaechtnis auf der Platte und deshalb auch keine Warnung
+        (self.d / rp.STAND).unlink()
+        rp.main(["--demo", "--zufall", "10"])
+        self.assertNotIn("keine Gedaechtnis-Dateien", "\n".join(rp.bericht))
+
     def test_schalter_in_main(self):
         from unittest import mock
         self.freigabe(sharpe_test=0.6)
