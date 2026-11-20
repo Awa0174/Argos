@@ -709,22 +709,50 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
 
 
 def gedaechtnis_fehlt() -> bool:
-    """Liegt in diesem Ordner noch KEINE der Dateien, in denen sich die Pruefung etwas merkt?
+    """Gab es in diesem Ordner noch KEINEN Gesamt-Lauf? Dann fehlt die Freigabe-Liste.
     Das ist beim allerersten Lauf so - und nach einem Umzug auf einen neuen Rechner, wenn nur das Repo
-    kopiert wurde: Diese Dateien stehen in .gitignore und reisen nicht mit."""
-    namen = [rg.FREIGABE_DATEI.name, TRESOR, VERSUCHSBUCH, STAND]
-    return not any((rg.ORDNER / n).exists() for n in namen)
+    kopiert wurde: Die Dateien, in denen sich die Pruefung etwas merkt, stehen in .gitignore und reisen
+    nicht mit. Gefragt wird nach der Liste und nicht nach 'irgendeiner dieser Dateien': Schon ein Teil-Lauf
+    (--nur) legt Versuchsbuch und Stand an. Danach haette der Gesamt-Lauf geschwiegen, der die Freigaben vergibt."""
+    return not rg.FREIGABE_DATEI.exists()
 
 
-GEDAECHTNIS_WARNUNG = [
-    "ACHTUNG: In diesem Ordner gibt es noch keine Gedaechtnis-Dateien (Freigabe-Liste, Versuchsbuch, "
-    "Holdout-Tresor).",
-    "  Ist das wirklich der allererste Lauf? Dann ist alles in Ordnung.",
-    "  Bist du von einem anderen Rechner umgezogen, fehlen sie hier: Alle Sperren aus der Schlusspruefung und alle",
-    "  gezaehlten Versuche sind dann vergessen. Eine durchgefallene Regel koennte wieder freigegeben werden, und",
-    "  Pruefung 5 waere zu leicht. Kopiere die Dateien vom alten Rechner und starte den Lauf noch einmal",
-    "  (welche Dateien, steht in LAPTOP_EINRICHTEN.md im Abschnitt 'Umzug auf einen neuen Rechner').",
-]
+def gedaechtnis_warnung() -> list[str]:
+    """Die Warnung dazu. Sie nennt auch, welche der anderen Gedaechtnis-Dateien hier (noch) nicht liegen."""
+    andere = [TRESOR, VERSUCHSBUCH, STAND]
+    da = [n for n in andere if (rg.ORDNER / n).exists()]
+    zeilen = [f"ACHTUNG: In diesem Ordner gab es noch keinen Gesamt-Lauf (die Freigabe-Liste {rg.FREIGABE_DATEI.name} "
+              "fehlt)."]
+    if len(da) < len(andere):
+        zeilen.append(f"  Auch nicht da: {', '.join(n for n in andere if n not in da)}.")
+    if da:
+        zeilen.append(f"  Schon da: {', '.join(da)}.")
+    if VERSUCHSBUCH in da or STAND in da:
+        zeilen += ["  Versuchsbuch und Stand legt schon ein Teil-Lauf (--nur) an. Stammen sie von diesem Rechner,",
+                   "  ersetzen sie die Dateien vom alten Rechner nicht."]
+    return zeilen + [
+        "  Ist das wirklich dein allererster Gesamt-Lauf? Dann ist alles in Ordnung.",
+        "  Bist du von einem anderen Rechner umgezogen, fehlt hier dessen Gedaechtnis: Sperren aus der",
+        "  Schlusspruefung und gezaehlte Versuche sind dann vergessen. Eine durchgefallene Regel koennte wieder",
+        "  freigegeben werden, und Pruefung 5 waere zu leicht. Kopiere die Dateien vom alten Rechner und starte",
+        "  den Lauf noch einmal (welche Dateien, steht in LAPTOP_EINRICHTEN.md im Abschnitt 'Umzug auf einen",
+        "  neuen Rechner').",
+    ]
+
+
+def zaehlung_fehlt(alt: dict, im_buch: int) -> list[str]:
+    """Die Freigabe-Liste stammt aus einem Ordner, in dem schon Versuche gezaehlt wurden - hier liegen aber
+    weder Versuchsbuch noch Stand. So sieht es nach einem Umzug aus, bei dem nur ein Teil der Dateien mitkam.
+    Die Luecke im Buch faellt dann nicht von selbst auf: Der Stand, der sie melden wuerde, fehlt ja auch.
+    Nur ein Hinweis, keine Sperre: Wer bewusst neu anfaengt, darf das (und liest ihn genau einmal)."""
+    gezaehlt = int(alt.get("versuche_gezaehlt", 0) or 0)
+    if not alt.get("stand_datei") or not gezaehlt or im_buch or (rg.ORDNER / STAND).exists():
+        return []
+    return [f"HINWEIS: Die Freigabe-Liste kennt {gezaehlt} gezaehlte Versuche, hier liegen aber weder {VERSUCHSBUCH} "
+            f"noch {STAND}.",
+            "  Sind sie bei einem Umzug auf dem alten Rechner geblieben? Dann kopiere sie hierher und starte den Lauf",
+            "  noch einmal. Sonst beginnt die Zaehlung fuer Pruefung 5 jetzt neu: Varianten von Regeln, die es nicht",
+            "  mehr gibt, zaehlen dann nicht mehr mit. Erhalten bleibt nur der bisherige Hoechstwert der Huerde."]
 
 
 def main(argv=None):
@@ -752,10 +780,11 @@ def main(argv=None):
     sag(f"Regel-Pruefung {dt.datetime.now():%Y-%m-%d %H:%M}, Daten: "
         f"{'KUENSTLICH (nur Funktionstest)' if args.demo else 'echt (Yahoo und deine Quellen)'}")
     teil_lauf = bool(args.nur) and not args.demo
-    erster_lauf = not args.demo and gedaechtnis_fehlt()          # vor dem Lauf fragen: Er legt die Dateien an
-    if erster_lauf:
-        for zeile in GEDAECHTNIS_WARNUNG:
-            sag(zeile)
+    # Vor dem Lauf fragen: Er legt die Dateien an. Die Warnung steht in JEDEM Lauf mit echten Daten, bis es
+    # die Freigabe-Liste gibt, also auch in Teil-Laeufen und im ersten Gesamt-Lauf danach.
+    warnung = [] if args.demo or not gedaechtnis_fehlt() else gedaechtnis_warnung()
+    for zeile in warnung:
+        sag(zeile)
     try:
         regeln, hinweise = rg.sammeln(demo=args.demo, nur=args.nur)
     except ValueError as ex:                         # z. B. zwei Regeln mit demselben Namen
@@ -776,6 +805,9 @@ def main(argv=None):
     except ValueError as ex:                         # halbe Datei nach einem abgebrochenen Lauf
         sag(f"HINWEIS: {ex}\n         Dieser Lauf schreibt sie neu.")
         alt = {}
+    ohne_zaehlung = [] if args.demo else zaehlung_fehlt(alt, vorher)
+    for zeile in ohne_zaehlung:
+        sag(zeile)
     # Das Gedaechtnis neben dem Buch (eigene Datei): welche Varianten es je gab und wie hoch die Huerde
     # schon einmal war. Demo-Laeufe haben nichts davon auf der Platte. Aeltere Laeufe fuehrten die Zahl der
     # Varianten in der Freigabe-Liste: Sie wird einmal uebernommen. Eine Liste von diesem Programmstand
@@ -913,9 +945,9 @@ def main(argv=None):
         sag("  dabei NICHT loeschen: Ohne sie verkauft der Abendlauf offene Positionen.")
         sag("  Bei Ausweg 2 sind die fehlenden Versuche vergessen und Pruefung 5 ist ab dann zu leicht. "
             "Bitte aufschreiben.")
-    if erster_lauf:                                  # noch einmal am Ende: Dort wird der Bericht gelesen
+    if warnung or ohne_zaehlung:                     # noch einmal am Ende: Dort wird der Bericht gelesen
         sag("")
-        for zeile in GEDAECHTNIS_WARNUNG:
+        for zeile in warnung + ohne_zaehlung:
             sag("  " + zeile)
     if nachgebaut:
         sag(f"\n  HINWEIS: {tresor.name} kannte die Schlusspruefung fuer {', '.join(nachgebaut)} nicht mehr "

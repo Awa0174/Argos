@@ -236,7 +236,7 @@ Ehrlich dazu, was das Versuchsbuch **nicht** sehen kann:
 
 - Versuche außerhalb von `regeln_pruefen.py`. Wer eine Idee mit einem anderen Programm oder von Hand an echten Kursen ausprobiert und nur die beste Fassung als Regel einbaut, hat Versuche gemacht, die nirgends stehen. Dagegen hilft nur die Regel aus dem Hypothesen-Buch: erst aufschreiben, dann testen.
 - Einen sehr kleinen Umbau. „Deutlich anders“ heißt: Mindestens zwei und mehr als ein Fünftel der gemeinsamen vergangenen Jahre weichen um mehr als einen Prozentpunkt ab. Ändert ein Umbau nur ein einziges Jahr, fällt er nicht auf. Verglichen wird immer mit dem zuerst gemerkten Wert eines Jahres, viele kleine Schritte summieren sich also und fallen irgendwann auf.
-- Werden Buch, Sicherung und Gedächtnis alle drei gelöscht, weiß das Programm nichts mehr und beginnt bei null. Dasselbe gilt auf einem neuen Rechner, wenn die Dateien nicht mitgenommen werden.
+- Werden Buch, Sicherung und Gedächtnis alle drei gelöscht, beginnt die Zählung bei null. Dasselbe gilt auf einem neuen Rechner, wenn die Dateien nicht mitgenommen werden. Das Programm sagt es dann im Bericht, sperrt aber nichts: Liegt die Freigabe-Liste noch da, steht dort ein Hinweis, und der bisherige Höchstwert der Hürde bleibt erhalten, weil er auch in der Liste steht. Fehlt auch die Liste, steht dort die Warnung, dass es in diesem Ordner noch keinen Gesamt-Lauf gab.
 
 Im Gesamturteil steht je Regel, welche Prüfungen bestanden sind. Die Spalte „noetig fuer 5“ zeigt, wie hoch der Sharpe in den Testjahren für Prüfung 5 hätte sein müssen. So siehst du, wie weit eine Regel davon entfernt ist.
 

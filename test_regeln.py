@@ -2392,26 +2392,100 @@ class TestHoldoutTuer(unittest.TestCase):
         self.assertFalse(self.gespeichert_als(self.NAME)["freigegeben"])
         self.assertNotIn("wie", self.gespeichert_als(self.NAME)["holdout"])
 
+    WARNUNG = "ACHTUNG: In diesem Ordner gab es noch keinen Gesamt-Lauf (die Freigabe-Liste f.json fehlt)."
+
     def test_erster_lauf_ohne_gedaechtnis_dateien_warnt(self):
         """Fund der zweiten Gegenpruefung: Nach einem Umzug auf einen neuen Rechner (nur das Repo kopiert)
         waren Tresor, Freigabe-Liste und Versuchsbuch weg, und kein Wort stand im Bericht."""
         self.assertTrue(rp.gedaechtnis_fehlt())
         rp.main(["--zufall", "10"])
         text = "\n".join(rp.bericht)
-        self.assertEqual(text.count("ACHTUNG: In diesem Ordner gibt es noch keine Gedaechtnis-Dateien"), 2)
+        self.assertEqual(text.count(self.WARNUNG), 2)            # am Anfang und am Ende des Berichts
+        self.assertEqual(text.count(f"Auch nicht da: {rp.TRESOR}, {rp.VERSUCHSBUCH}, {rp.STAND}."), 2)
+        self.assertNotIn("Schon da:", text)
         self.assertIn("LAPTOP_EINRICHTEN.md", text)
-        self.assertFalse(rp.gedaechtnis_fehlt())                 # der Lauf hat sie angelegt
+        self.assertFalse(rp.gedaechtnis_fehlt())                 # der Lauf hat die Liste angelegt
         rp.main(["--zufall", "10"])
-        self.assertNotIn("keine Gedaechtnis-Dateien", "\n".join(rp.bericht))
-        # Eine einzige der Dateien genuegt, zum Beispiel nur der Tresor vom alten Rechner
-        for datei in self.d.iterdir():
-            if datei.name != rp.STAND:
-                datei.unlink()
-        self.assertFalse(rp.gedaechtnis_fehlt())
+        self.assertNotIn("noch keinen Gesamt-Lauf", "\n".join(rp.bericht))
         # Mit kuenstlichen Kursen gibt es kein Gedaechtnis auf der Platte und deshalb auch keine Warnung
-        (self.d / rp.STAND).unlink()
+        for datei in self.d.iterdir():
+            datei.unlink()
         rp.main(["--demo", "--zufall", "10"])
-        self.assertNotIn("keine Gedaechtnis-Dateien", "\n".join(rp.bericht))
+        self.assertNotIn("noch keinen Gesamt-Lauf", "\n".join(rp.bericht))
+        self.assertTrue(rp.gedaechtnis_fehlt())                  # die Demo-Liste ist nicht die echte
+
+    def test_warnung_bleibt_bis_zum_ersten_gesamt_lauf(self):
+        """Fund der dritten Gegenpruefung: Die Warnung kam nur, solange ALLE Gedaechtnis-Dateien fehlten. Schon
+        ein Teil-Lauf (--nur) legt Versuchsbuch und Stand an. Der Gesamt-Lauf danach, der die Freigaben
+        vergibt, schwieg dann auf dem neuen Rechner."""
+        rp.main(["--zufall", "10", "--nur", "Grundregel"])       # erst nur anschauen
+        self.assertEqual("\n".join(rp.bericht).count(self.WARNUNG), 2)
+        self.assertTrue((self.d / rp.VERSUCHSBUCH).exists() and (self.d / rp.STAND).exists())
+        self.assertFalse((self.d / "f.json").exists())           # ein Teil-Lauf schreibt keine Liste
+        self.assertTrue(rp.gedaechtnis_fehlt())
+        rp.main(["--zufall", "10", "--nur", "Grundregel"])       # auch der zweite Teil-Lauf warnt
+        self.assertEqual("\n".join(rp.bericht).count(self.WARNUNG), 2)
+        rp.main(["--zufall", "10"])                              # und der erste Gesamt-Lauf
+        text = "\n".join(rp.bericht)
+        self.assertEqual(text.count(self.WARNUNG), 2)
+        self.assertEqual(text.count(f"Auch nicht da: {rp.TRESOR}."), 2)
+        self.assertEqual(text.count(f"Schon da: {rp.VERSUCHSBUCH}, {rp.STAND}."), 2)
+        self.assertEqual(text.count("Versuchsbuch und Stand legt schon ein Teil-Lauf (--nur) an."), 2)
+        rp.main(["--zufall", "10"])                              # danach gibt es die Liste: Ruhe
+        self.assertNotIn("noch keinen Gesamt-Lauf", "\n".join(rp.bericht))
+
+    def test_nur_der_tresor_vom_alten_rechner_genuegt_nicht(self):
+        """Wer nur eine der Dateien mitgenommen hat, erfaehrt, welche hier noch fehlen."""
+        (self.d / rp.TRESOR).write_text("[]", encoding="utf-8")
+        self.assertTrue(rp.gedaechtnis_fehlt())
+        zeilen = rp.gedaechtnis_warnung()
+        self.assertEqual(zeilen[0], self.WARNUNG)
+        self.assertEqual(zeilen[1], f"  Auch nicht da: {rp.VERSUCHSBUCH}, {rp.STAND}.")
+        self.assertEqual(zeilen[2], f"  Schon da: {rp.TRESOR}.")
+        self.assertFalse(any("Teil-Lauf" in z for z in zeilen))  # den Tresor legt kein Teil-Lauf an
+        # Liegen alle drei anderen da, entfaellt die Zeile "Auch nicht da"
+        for name in (rp.VERSUCHSBUCH, rp.STAND):
+            (self.d / name).write_text("{}", encoding="utf-8")
+        zeilen = rp.gedaechtnis_warnung()
+        self.assertFalse(any("Auch nicht da" in z for z in zeilen))
+        self.assertEqual(zeilen[1], f"  Schon da: {rp.TRESOR}, {rp.VERSUCHSBUCH}, {rp.STAND}.")
+        self.assertTrue(zeilen[2].startswith("  Versuchsbuch und Stand legt schon ein Teil-Lauf (--nur) an."))
+        # Mit der Freigabe-Liste ist es kein erster Lauf mehr
+        self.freigabe(sharpe_test=0.6)
+        self.assertFalse(rp.gedaechtnis_fehlt())
+
+    def test_liste_da_aber_buch_und_stand_fehlen_gibt_einen_hinweis(self):
+        """Kam beim Umzug nur die Freigabe-Liste mit, faellt die Luecke im Versuchsbuch nicht von selbst auf:
+        Der Stand, der sie melden wuerde, fehlt dann auch. Dafuer steht ein Hinweis im Bericht."""
+        hinweis = f"HINWEIS: Die Freigabe-Liste kennt 3 gezaehlte Versuche, hier liegen aber weder {rp.VERSUCHSBUCH}"
+        self.drei_varianten()
+        self.assertEqual(rp.main(["--zufall", "10"])["versuche_gezaehlt"], 3)
+        rp.main(["--zufall", "10"])
+        self.assertNotIn("gezaehlte Versuche, hier liegen aber", "\n".join(rp.bericht))   # alles da: kein Hinweis
+        buch = v.Versuchsbuch(self.d / rp.VERSUCHSBUCH)
+        for datei in (buch.pfad, buch.sicherung, self.d / rp.STAND):
+            datei.unlink()
+        self.regeln_setzen(seed=4)                               # nur noch eine Variante
+        inhalt = rp.main(["--zufall", "10"])
+        text = "\n".join(rp.bericht)
+        self.assertEqual(text.count(hinweis), 2)                 # am Anfang und am Ende des Berichts
+        self.assertNotIn("Versuchsbuch ist unvollstaendig", text)                # ein Hinweis, keine Sperre
+        self.assertEqual(inhalt["versuche_gezaehlt"], 1)         # die Zaehlung hat neu begonnen
+        rp.main(["--zufall", "10"])                              # danach liegen Buch und Stand wieder da
+        self.assertNotIn("gezaehlte Versuche, hier liegen aber", "\n".join(rp.bericht))
+        # Fehlt nur das Buch (mit Sicherung), meldet der Stand die Luecke selbst: Sperre statt Hinweis
+        self.drei_varianten()
+        rp.main(["--zufall", "10"])
+        for datei in (buch.pfad, buch.sicherung):
+            datei.unlink()
+        self.regeln_setzen(seed=4)
+        rp.main(["--zufall", "10"])
+        text = "\n".join(rp.bericht)
+        self.assertIn("Versuchsbuch ist unvollstaendig", text)
+        self.assertNotIn("gezaehlte Versuche, hier liegen aber", text)
+        # Hat die Liste noch nichts gezaehlt, fehlt auch nichts
+        self.assertEqual(rp.zaehlung_fehlt({"stand_datei": rp.STAND, "versuche_gezaehlt": 0}, 0), [])
+        self.assertEqual(rp.zaehlung_fehlt({"versuche_gezaehlt": 7}, 0), [])     # aeltere Liste: dort sperrt der Stand
 
     def test_schalter_in_main(self):
         from unittest import mock
