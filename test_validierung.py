@@ -353,6 +353,52 @@ class TestMelder(unittest.TestCase):
         self.assertEqual(v.pruefe_lookahead(strategie, daten, {"sma": 50}, stichproben=10), [])
         self.assertEqual(v.fertige_daten(strategie), [])
 
+    def test_gedaechtnis_schluessel_aus_dem_inhalt_und_ergebnis_als_kopie(self):
+        # Funde der kleinen Gegenpruefung. 1: Der Schluessel kam aus dem gedruckten Text des Zusatzes, und den
+        # kuerzt Python bei langen Reihen ab ("..."). Zwei Reihen, die sich nur in der Mitte unterschieden,
+        # bekamen dasselbe Ergebnis. 2: Zurueck kam das gemerkte Objekt selbst, keine Kopie.
+        daten, speicher, gerechnet = kurse(tage=300), v.Gedaechtnis(), []
+
+        def hole(zusatz):
+            def rechnen():
+                gerechnet.append(1)
+                return pd.DataFrame({"A": np.ones(300)}, index=daten["A"].index)
+            return speicher.hole(daten, zusatz, rechnen)
+        reihe = pd.Series(np.arange(3000.0))
+        andere = reihe.copy()
+        andere.iloc[1500] += 1.0                                             # nur in der Mitte anders
+        self.assertEqual(repr(reihe), repr(andere))                          # gedruckt sehen beide gleich aus
+        hole({"gewichte": reihe})
+        hole({"gewichte": andere})
+        self.assertEqual(len(gerechnet), 2)
+        hole({"gewichte": reihe.copy()})                                     # gleicher Inhalt: aus dem Gedaechtnis
+        self.assertEqual(len(gerechnet), 2)
+        feld = np.arange(3000.0)
+        anderes_feld = feld.copy()
+        anderes_feld[1500] += 1.0
+        hole(feld)
+        hole(anderes_feld)
+        self.assertEqual(len(gerechnet), 4)
+        # Die Reihenfolge in einem dict und die Art der Zahl (numpy oder Python) aendern den Schluessel nicht
+        hole({"sma": 50, "stop": 2.0})
+        hole({"stop": np.float64(2.0), "sma": np.int64(50)})
+        self.assertEqual(len(gerechnet), 5)
+        # Ein Objekt mit festen Feldern (hier die Kosten) zaehlt nach seinem Inhalt
+        hole(v.KostenModell())
+        hole(v.KostenModell())
+        hole(v.KostenModell().mal(2))
+        self.assertEqual(len(gerechnet), 7)
+        # Wer das Ergebnis an Ort und Stelle aendert, aendert nicht, was gemerkt ist
+        g = hole({"sma": 50, "stop": 2.0})
+        g *= 0.0
+        self.assertEqual(float(hole({"sma": 50, "stop": 2.0})["A"].sum()), 300.0)
+        self.assertEqual(len(gerechnet), 7)
+        # Woraus sich kein verlaesslicher Schluessel bilden laesst, das wird abgelehnt statt geraten
+        with self.assertRaisesRegex(TypeError, "kein verlaesslicher Schluessel"):
+            hole({"filter": lambda x: x})
+        with self.assertRaisesRegex(TypeError, "laesst sich nicht kopieren"):
+            speicher.hole(daten, "erzeuger", lambda: (i for i in range(3)))
+
     def test_selbst_gebauter_zwischenspeicher_wird_nach_dem_aufruf_gemeldet(self):
         daten, gemerkt = kurse(tage=400), {}
 

@@ -35,6 +35,7 @@ import builtins
 import collections
 import collections.abc as cabc
 import contextlib
+import copy
 import datetime as dt
 import enum
 import functools
@@ -50,7 +51,7 @@ import sys
 import sysconfig
 import time
 import types
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path, PurePath
 from statistics import NormalDist
 from typing import Callable
@@ -399,6 +400,38 @@ def datenstand(daten: dict[str, pd.DataFrame]) -> str:
     return h.hexdigest()
 
 
+def _inhalt_als_text(x) -> str:
+    """Ein Text, der den INHALT von x genau beschreibt (fuer den Schluessel in Gedaechtnis.hole).
+    Tabellen und Reihen gehen als Pruefsumme ueber alle Werte ein. Vorher stand dort ihr gedruckter Text, und
+    den kuerzt Python bei langen Reihen mit Punkten ab: Zwei Reihen, die sich nur in der Mitte unterschieden,
+    bekamen denselben Schluessel (Fund der kleinen Gegenpruefung, 20.11.2026)."""
+    if x is None or isinstance(x, (bool, int, float, str)):
+        return json.dumps(x)
+    if isinstance(x, np.generic):
+        return _inhalt_als_text(x.item()) if not isinstance(x, (np.datetime64, np.timedelta64)) else f"numpy:{x!r}"
+    if isinstance(x, (pd.Series, pd.DataFrame, pd.Index)):
+        h = hashlib.sha256(pd.util.hash_pandas_object(x, index=True).values.tobytes())
+        h.update(repr((type(x).__name__, x.shape, [str(c) for c in getattr(x, "columns", [])],
+                       str(getattr(x, "name", None)))).encode())
+        return f"pandas:{h.hexdigest()}"
+    if isinstance(x, np.ndarray):
+        if x.dtype == object:
+            return f"numpy:{x.shape}:{_inhalt_als_text(x.tolist())}"
+        return f"numpy:{x.dtype}:{x.shape}:{hashlib.sha256(np.ascontiguousarray(x).tobytes()).hexdigest()}"
+    if isinstance(x, cabc.Mapping):
+        return "{" + ",".join(sorted(f"{_inhalt_als_text(k)}:{_inhalt_als_text(w)}" for k, w in x.items())) + "}"
+    if isinstance(x, (list, tuple)):
+        return ("[" if isinstance(x, list) else "(") + ",".join(_inhalt_als_text(w) for w in x) + "]"
+    if isinstance(x, (set, frozenset)):
+        return "set(" + ",".join(sorted(_inhalt_als_text(w) for w in x)) + ")"
+    if isinstance(x, (dt.date, dt.time, dt.timedelta, PurePath, enum.Enum, bytes, range, pd.Period)):
+        return f"{type(x).__name__}:{x!r}"
+    if is_dataclass(x) and not isinstance(x, type):          # z. B. ein KostenModell: Name und alle Felder
+        return f"{type(x).__qualname__}:" + _inhalt_als_text({f.name: getattr(x, f.name) for f in fields(x)})
+    raise TypeError(f"Gedaechtnis.hole: Aus {type(x).__name__} im Zusatz laesst sich kein verlaesslicher Schluessel "
+                    "bilden. Erlaubt sind Zahlen, Texte, Tage, Listen und dicts davon, Tabellen und Reihen.")
+
+
 class Gedaechtnis:
     """Zwischenspeicher fuer Strategien, die lange rechnen: merkt sich ein Ergebnis je DATENSTAND.
 
@@ -414,13 +447,19 @@ class Gedaechtnis:
 
     def hole(self, daten: dict[str, pd.DataFrame], zusatz, rechnen: Callable[[], object]):
         """Das Ergebnis fuer genau diese Daten und diesen Zusatz (z. B. die Parameter). Fehlt es, liefert
-        rechnen() es - eine Funktion ohne Eingaben - und es wird gemerkt."""
-        schluessel = (datenstand(daten), json.dumps(zusatz, sort_keys=True, default=str))
+        rechnen() es - eine Funktion ohne Eingaben - und es wird gemerkt.
+        Zurueck kommt immer eine KOPIE. Sonst koennte die Strategie das gemerkte Ergebnis an Ort und Stelle
+        aendern (gewichte *= 0.5), und der naechste Aufruf mit denselben Daten bekaeme etwas anderes."""
+        schluessel = (datenstand(daten), _inhalt_als_text(zusatz))
         if schluessel not in self._inhalt:
             if len(self._inhalt) >= self.hoechstens:
                 self._inhalt.clear()
             self._inhalt[schluessel] = rechnen()
-        return self._inhalt[schluessel]
+        try:
+            return copy.deepcopy(self._inhalt[schluessel])
+        except Exception as ex:                              # z. B. ein Erzeuger oder eine offene Datei im Ergebnis
+            raise TypeError("Gedaechtnis.hole: Das Ergebnis laesst sich nicht kopieren. Merken laesst sich nur, "
+                            f"was sich kopieren laesst (Tabellen, Zahlen, Listen und dicts davon): {ex}") from ex
 
     def clear(self) -> None:
         self._inhalt.clear()
