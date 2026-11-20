@@ -40,6 +40,11 @@ Verfall oder bewusst mit --vergessen.
 Das Versuchsbuch (versuchsbuch.json): Jede Variante, die je mit echten Daten gerechnet wurde, wird
 dort eingetragen und zaehlt fuer immer bei Pruefung 5 mit. Deshalb vergibt und entzieht nur der
 Gesamt-Lauf (ohne --nur) Freigaben; ein Teil-Lauf laesst regeln_freigabe.json unveraendert.
+Wird eine Regel unter gleichem Namen umgebaut (sie rechnet in vergangenen Jahren deutlich anders),
+bleibt ihr alter Stand als eigener Versuch im Buch. Daneben liegt pruefung5_stand.json: welche
+Varianten je im Buch standen und wie hoch die Huerde schon einmal war. Fehlen im Buch Varianten von
+frueher, wird nichts freigegeben, und die Huerde faellt nie unter ihren bisherigen Hoechstwert.
+Bewusst neu anfangen heisst: pruefung5_stand.json umbenennen (regeln_freigabe.json NICHT loeschen).
 
 Die Schlusspruefung (--holdout): Die letzten 20 % der Zeit sieht keine der fuenf Pruefungen. Erst wenn
 eine Regel freigegeben ist, darf dieser Rest fuer sie EINMAL geoeffnet werden. Das hier ist die einzige
@@ -65,6 +70,7 @@ HOLDOUT_ANTEIL = 0.2          # dieselbe Grenze wie in den anderen Pruefprogramm
 MIN_PUNKTE = 5                # so viele der 5 Pruefungen muessen bestanden sein
 ZUFALL_DURCHLAEUFE = 300
 VERSUCHSBUCH = "versuchsbuch.json"   # liegt neben regeln_freigabe.json, entsteht lokal
+STAND = "pruefung5_stand.json"       # Gedaechtnis neben dem Buch: welche Varianten es je gab, hoechste Huerde
 MAX_TAGE_OHNE_PRUEFUNG = rg.MAX_TAGE_OHNE_PRUEFUNG   # so lange bleibt eine Freigabe ohne neue Pruefung stehen
 # Grund im Vermerk, wenn eine bisher freigegebene Regel fehlt und KEINE Quelle einen Ausfall gemeldet hat
 OHNE_MELDUNG = "Regel wurde nicht gefunden, keine Quelle hat einen Ausfall gemeldet"
@@ -172,7 +178,8 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int, seed: int 
                         vorlauf_tage=regel.vorlauf)
     oos = wf.oos_renditen
     for schluessel, r in wf.renditen_je_param.items():
-        buch.eintragen(regel.name, json.loads(schluessel), v.sharpe(r.loc[index[regel.vorlauf]:]))
+        nach_vorlauf = r.loc[index[regel.vorlauf]:]
+        buch.eintragen(regel.name, json.loads(schluessel), v.sharpe(nach_vorlauf), v.jahres_renditen(nach_vorlauf))
     von, bis = oos.index[0], oos.index[-1]
     params = json.loads(wf.tabelle["bester_Param"].iloc[-1])
     ueb = wf.uebertragung()
@@ -219,15 +226,16 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int, seed: int 
 
 
 def urteil(e: dict, alle_sharpes: list[float], freigabe_erlaubt: bool = True,
-           gruppen: list[str] | None = None) -> dict:
+           gruppen: list[str] | None = None, mindest_huerde: float = 0.0) -> dict:
     """Die fuenf Pruefungen auswerten (braucht die Sharpes ALLER Varianten fuer die Deflated Sharpe).
     freigabe_erlaubt=False: Punkte werden gezaehlt, aber es gibt keine Freigabe (Versuchsbuch unvollstaendig).
-    gruppen: je Variante der Name ihrer Regel (siehe validierung.erwartetes_maximum)."""
+    gruppen: je Variante der Name ihrer Regel (siehe validierung.erwartetes_maximum).
+    mindest_huerde: so hoch war die Huerde von Pruefung 5 schon einmal. Darunter wird nie gerechnet."""
     w = e["werte"]
-    dsr = v.deflated_sharpe(e["_oos"], alle_sharpes, gruppen)
+    dsr = v.deflated_sharpe(e["_oos"], alle_sharpes, gruppen, mindest_huerde)
     w["deflated_p"] = round(float(dsr.p_wert), 4)
     # Nur zur Einordnung: so viel Sharpe haette die Regel in ihren Testjahren fuer Pruefung 5 gebraucht
-    huerde = v.erwartetes_maximum(alle_sharpes, gruppen)
+    huerde = v.huerde_mit_hoechststand(alle_sharpes, gruppen, mindest_huerde)
     w["sharpe_noetig"] = round(float(v.mindest_sharpe(e["_oos"], huerde)), 3)
     pruefungen = {
         "walk_forward": bool(w["wf_bestanden"]),
@@ -573,7 +581,10 @@ def main(argv=None):
     sag(f"{len(regeln)} Regeln geladen.")
 
     # Demo-Laeufe rechnen mit einem Buch im Speicher: kuenstliche Versuche gehoeren nicht ins echte Buch
-    buch = v.Versuchsbuch(None if args.demo else rg.ORDNER / VERSUCHSBUCH)
+    try:
+        buch = v.Versuchsbuch(None if args.demo else rg.ORDNER / VERSUCHSBUCH)
+    except ValueError as ex:                         # Buch UND Sicherung nicht lesbar
+        raise SystemExit(f"Abbruch, es wurde nichts geprueft und nichts gespeichert.\n{ex}") from ex
     if buch.hinweis:
         sag(f"HINWEIS: {buch.hinweis}")
     vorher = len(buch)
@@ -583,8 +594,13 @@ def main(argv=None):
     except ValueError as ex:                         # halbe Datei nach einem abgebrochenen Lauf
         sag(f"HINWEIS: {ex}\n         Dieser Lauf schreibt sie neu.")
         alt = {}
-    # So viele Varianten standen schon einmal im Buch. Demo-Laeufe haben kein Buch auf der Platte.
-    hoechststand = 0 if args.demo else int(alt.get("versuche_gezaehlt", 0))
+    # Das Gedaechtnis neben dem Buch (eigene Datei): welche Varianten es je gab und wie hoch die Huerde
+    # schon einmal war. Demo-Laeufe haben nichts davon auf der Platte. Aeltere Laeufe fuehrten die Zahl der
+    # Varianten in der Freigabe-Liste: Sie wird einmal uebernommen. Eine Liste von diesem Programmstand
+    # ('stand_datei') ist dafuer keine Quelle mehr, sonst liesse sich nie bewusst neu anfangen.
+    stand = v.VersuchsStand(None) if args.demo else v.VersuchsStand(
+        rg.ORDNER / STAND, 0 if alt.get("stand_datei") else int(alt.get("versuche_gezaehlt", 0) or 0),
+        float(alt.get("deflated_huerde", 0.0) or 0.0))
 
     hypothesen = rg.hypothesen_laden()
     # Der Blick-in-die-Zukunft-Check zieht Stichproben. Jeden Tag andere: So wird ueber viele Laeufe immer
@@ -613,11 +629,19 @@ def main(argv=None):
 
     buch.speichern()
     alle_sharpes, gruppen = buch.sharpes(), buch.regeln()
-    # Ist das Buch kleiner, als es schon einmal war, fehlen Versuche (Datei geloescht?): dann waere
-    # die Huerde von Pruefung 5 zu niedrig. Lieber nichts freigeben als zu leicht freigeben. Der
-    # Hoechststand bleibt in der Freigabe-Liste stehen, die Sperre gilt also auch in spaeteren Laeufen.
-    buch_vollstaendig = len(buch) >= hoechststand
-    ergebnisse = {n: (urteil(e, alle_sharpes, buch_vollstaendig, gruppen) if "_oos" in e else e)
+    # Fehlen im Buch Varianten, die schon einmal gezaehlt wurden (Datei geloescht?), waere die Huerde von
+    # Pruefung 5 zu niedrig. Lieber nichts freigeben als zu leicht freigeben. Die Luecke laesst sich nicht
+    # mit anderen Varianten auffuellen, und sie gilt in jedem Lauf, bis sie behoben ist.
+    luecke = stand.luecke(buch)
+    buch_vollstaendig = not luecke
+    # Die Huerde darf durch zusaetzliche Versuche nie sinken: mindestens ihr bisheriger Hoechstwert.
+    mindest_huerde = stand.huerde
+    berechnet = v.erwartetes_maximum(alle_sharpes, gruppen)
+    try:
+        stand.fortschreiben(buch, berechnet)         # JEDER Lauf, auch der Teil-Lauf
+    except OSError as ex:
+        sag(f"HINWEIS: {STAND} liess sich nicht schreiben ({type(ex).__name__}). Der naechste Lauf holt das nach.")
+    ergebnisse = {n: (urteil(e, alle_sharpes, buch_vollstaendig, gruppen, mindest_huerde) if "_oos" in e else e)
                   for n, e in zwischen.items()}
     # Bisher freigegeben, diesmal aber nicht ladbar (Ausfall): Der alte Eintrag bleibt vorerst stehen
     behalten, verfallen = ([], []) if teil_lauf else ausgefallene_uebernehmen(
@@ -631,26 +655,36 @@ def main(argv=None):
             holdout_eintragen(e, h)
     behalten = [n for n in behalten if ergebnisse[n]["freigegeben"]]
 
-    huerde = v.erwartetes_maximum(alle_sharpes, gruppen)
+    huerde = v.huerde_mit_hoechststand(alle_sharpes, gruppen, mindest_huerde)
     ueberschrift(f"Gesamturteil (Pruefung 5 zaehlt {len(alle_sharpes)} Varianten aus dem Versuchsbuch, "
                  f"davon {len(alle_sharpes) - vorher} neu; Huerde: Sharpe {huerde:.2f})")
     sag(gesamt_tabelle(ergebnisse).to_string(index=False) if ergebnisse else "  keine Regel geprueft")
     sag("\n  Lesehilfe: 'Sharpe Test' = Sharpe der Regel in den Testjahren. 'noetig fuer 5' = so hoch "
         "haette er fuer Pruefung 5 sein muessen.")
     sag("             'Idee vorab' = Die Idee stand in HYPOTHESEN.md, BEVOR die Regel echte Kurse gesehen hat.")
-    alte_huerde = 0.0 if args.demo else float(alt.get("deflated_huerde", 0.0))
-    if huerde < alte_huerde - 0.05:                  # nur zur Kontrolle, aendert kein Urteil
-        sag(f"\n  HINWEIS: Die Huerde von Pruefung 5 ist seit dem letzten Gesamt-Lauf gesunken "
-            f"({alte_huerde:.2f} -> {huerde:.2f}).")
-        sag("  Durch neue Kurse darf sie sich ein wenig bewegen. Bei einem grossen Sprung bitte nachsehen, "
-            "was sich geaendert hat.")
+    if berechnet < mindest_huerde - 0.005:
+        sag(f"\n  HINWEIS: Aus dem Buch von heute ergaebe sich nur die Huerde {berechnet:.2f}. Gerechnet wird mit "
+            f"ihrem bisherigen")
+        sag(f"  Hoechstwert {mindest_huerde:.2f}: Zusaetzliche Versuche duerfen Pruefung 5 nie leichter machen.")
+    if buch.umgebaut:
+        sag(f"\n  HINWEIS: {len(buch.umgebaut)} Variante(n) rechnen in vergangenen Jahren anders als beim letzten "
+            "Mal (Regel umgebaut,")
+        sag("  andere Daten oder anderer Markt). Ihr alter Stand bleibt als eigener Versuch im Buch und zaehlt "
+            "bei Pruefung 5 mit:")
+        for zeile in buch.umgebaut[:5]:
+            sag(f"    {zeile}")
+        if len(buch.umgebaut) > 5:
+            sag(f"    ... und {len(buch.umgebaut) - 5} weitere")
     if not buch_vollstaendig:
-        sag(f"\n  ACHTUNG: Das Versuchsbuch enthaelt nur {len(buch)} Varianten, es waren aber schon einmal "
-            f"{hoechststand}. Wurde {VERSUCHSBUCH} geloescht?")
-        sag("  Solange das Buch kleiner ist als frueher, wird nichts freigegeben - auch in spaeteren Laeufen nicht.")
-        sag("  Ausweg 1: eine Kopie des alten Buchs zurueckspielen. Ausweg 2 (bewusster Neuanfang): "
-            f"{datei.name} loeschen.")
-        sag("  Bei Ausweg 2 sind die frueheren Versuche vergessen und Pruefung 5 ist ab dann zu leicht. "
+        sag(f"\n  ACHTUNG: Das Versuchsbuch ist unvollstaendig. {luecke}")
+        sag(f"  Wurde {VERSUCHSBUCH} geloescht? Solange das so ist, wird nichts freigegeben - auch in spaeteren "
+            "Laeufen nicht.")
+        sag("  Die Luecke laesst sich nicht mit anderen Varianten auffuellen.")
+        sag(f"  Ausweg 1: eine Kopie von {VERSUCHSBUCH} zurueckspielen.")
+        sag(f"  Ausweg 2 (bewusster Neuanfang): {STAND} umbenennen (nicht loeschen). Die Freigabe-Liste "
+            f"{datei.name}")
+        sag("  dabei NICHT loeschen: Ohne sie verkauft der Abendlauf offene Positionen.")
+        sag("  Bei Ausweg 2 sind die fehlenden Versuche vergessen und Pruefung 5 ist ab dann zu leicht. "
             "Bitte aufschreiben.")
     frei = [n for n, e in ergebnisse.items() if e["freigegeben"]]
     if teil_lauf:
@@ -689,8 +723,9 @@ def main(argv=None):
         sag("\n  ACHTUNG: Kuenstliche Kurse. Die Freigaben aus diesem Lauf zaehlen NICHT fuers Paper Trading.")
 
     inhalt = {"geprueft_am": dt.datetime.now().isoformat(timespec="minutes"), "kuenstlich": args.demo,
-              "min_punkte": MIN_PUNKTE, "versuche_gezaehlt": max(len(buch), hoechststand),
-              "deflated_huerde": round(huerde, 3),
+              "min_punkte": MIN_PUNKTE, "versuche_gezaehlt": max(len(buch), stand.anzahl),
+              "deflated_huerde": round(huerde, 3), "huerde_berechnet": round(berechnet, 3),
+              "stand_datei": None if args.demo else STAND,
               "regeln": ergebnisse, "hinweise": [h.__dict__ for h in hinweise]}
     name = "regeln_bericht_demo.txt" if args.demo else "regeln_bericht_teil.txt" if teil_lauf else "regeln_bericht.txt"
     # Erst die Freigabe-Liste, dann der Bericht: Der Abendlauf liest die Liste. Stuende im Bericht schon

@@ -853,6 +853,157 @@ class TestPruefen(unittest.TestCase):
             self.assertEqual(inhalt["versuche_gezaehlt"], 6)              # nichts vergessen
             self.assertEqual(len(v.Versuchsbuch(d / rp.VERSUCHSBUCH)), 6)
 
+    @staticmethod
+    def _eigene_regel(kurse, tage: int, name="SMA 200 (meine Idee)", gitter=None):
+        """Eine Regel, deren CODE sich mit 'tage' aendert, waehrend Name und Gitter gleich bleiben."""
+        def strategie(daten, params):
+            close = daten["GLD"]["Close"]
+            return pd.DataFrame({"GLD": (close > close.rolling(tage).mean()).astype(float)})
+        gitter = gitter or [{"x": 0}]
+        return rg.Regel(name, "Grundregel", "GLD", strategie, gitter, gitter[0], kurse)
+
+    def test_umbau_unter_gleichem_namen_zaehlt_als_neuer_versuch(self):
+        """Fund der zweiten Gegenpruefung (mittel): Acht Umbauten derselben Regel ergaben im Buch EINEN
+        Eintrag, die Zahl der Versuche blieb gleich. Genau so probiert man in der Praxis am meisten."""
+        regeln, _ = rg._grundregel(True)
+        kurse = regeln[0].daten
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            erster = self._echter_lauf(d, [], regeln + [self._eigene_regel(kurse, 200)])
+            self.assertEqual(erster["versuche_gezaehlt"], 7)
+            gleich = self._echter_lauf(d, [], regeln + [self._eigene_regel(kurse, 200)])
+            self.assertEqual(gleich["versuche_gezaehlt"], 7)              # nichts umgebaut: kein neuer Versuch
+            self.assertNotIn("rechnen in vergangenen Jahren anders",
+                             (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+            for nummer, tage in enumerate((20, 60, 120), start=1):        # anderer Code, gleicher Name
+                inhalt = self._echter_lauf(d, [], regeln + [self._eigene_regel(kurse, tage)])
+                self.assertEqual(inhalt["versuche_gezaehlt"], 7 + nummer)
+                self.assertIn("1 Variante(n) rechnen in vergangenen Jahren anders",
+                              (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+            buch = v.Versuchsbuch(d / rp.VERSUCHSBUCH)
+            staende = [k for k in buch.varianten if k.startswith("SMA 200 (meine Idee)")]
+            self.assertEqual(len(staende), 4)                             # frueher: 1
+            self.assertEqual(len(set(buch.regeln())), 2 + 4)              # jeder Stand zaehlt als eigene Regel
+
+    def test_neue_versuche_senken_die_huerde_nicht(self):
+        """Fund (mittel): Die Huerde konnte sinken, und im selben Lauf wurde mit der niedrigeren Huerde
+        freigegeben. Jetzt gilt ihr bisheriger Hoechstwert, auch im Teil-Lauf."""
+        regeln, _ = rg._grundregel(True)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            erster = self._echter_lauf(d, [], regeln)
+            stand = json.loads((d / rp.STAND).read_text(encoding="utf-8"))
+            self.assertEqual((stand["anzahl"], len(stand["schluessel"])), (6, 6))
+            self.assertAlmostEqual(stand["huerde"], erster["huerde_berechnet"], places=3)
+            stand["huerde"] = 2.5                                          # so hoch war sie schon einmal
+            (d / rp.STAND).write_text(json.dumps(stand), encoding="utf-8")
+            alt_min = rp.MIN_PUNKTE
+            for argv in ([], ["--nur", "Grundregel"]):
+                with self.subTest(argv=argv):
+                    inhalt = self._echter_lauf(d, argv, regeln)
+                    self.assertEqual(inhalt["deflated_huerde"], 2.5)
+                    self.assertLess(inhalt["huerde_berechnet"], 2.5)
+                    for e in inhalt["regeln"].values():
+                        self.assertFalse(e["pruefungen"]["deflated_sharpe"])
+                        self.assertGreater(e["werte"]["sharpe_noetig"], 2.5)
+                    name = "regeln_bericht_teil.txt" if argv else "regeln_bericht.txt"
+                    self.assertIn("bisherigen", (d / name).read_text(encoding="utf-8"))
+                    self.assertEqual(json.loads((d / rp.STAND).read_text(encoding="utf-8"))["huerde"], 2.5)
+            self.assertEqual(rp.MIN_PUNKTE, alt_min)
+
+    def test_teil_lauf_schreibt_den_stand_fort_und_die_luecke_faellt_spaeter_auf(self):
+        """Fund (mittel), Luecke 1: Ein Teil-Lauf trug Varianten ins Buch ein, der Hoechststand stand aber
+        nur in der Freigabe-Liste. Gingen Buch und Sicherung danach verloren, merkte es kein Lauf."""
+        regeln, _ = rg._grundregel(True)
+        kurse = regeln[0].daten
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            self._echter_lauf(d, [], regeln)                              # 6 Varianten
+            extra = self._eigene_regel(kurse, 100, "SMA 200 (Teil)", [{"x": i} for i in range(4)])
+            self._echter_lauf(d, ["--nur", "Grundregel"], [extra])        # Teil-Lauf: 4 weitere
+            self.assertEqual(len(json.loads((d / rp.STAND).read_text(encoding="utf-8"))["schluessel"]), 10)
+            for datei in d.glob("versuchsbuch*.json"):                    # Buch UND Sicherung weg
+                datei.unlink()
+            inhalt = self._echter_lauf(d, [], regeln)                     # wieder 6: dieselbe Zahl wie in der Liste
+            bericht = (d / "regeln_bericht.txt").read_text(encoding="utf-8")
+            self.assertIn("ACHTUNG: Das Versuchsbuch ist unvollstaendig. Im Versuchsbuch fehlen 4 Varianten", bericht)
+            self.assertIn(f"{rp.STAND} umbenennen", bericht)
+            self.assertIn("NICHT loeschen", bericht)
+
+    def test_luecke_im_buch_laesst_sich_nicht_mit_anderen_varianten_auffuellen(self):
+        """Luecke 2: Die Sperre loeste sich von selbst, sobald irgendwelche neuen Varianten die Zahl wieder
+        auffuellten. Luecke 3: Mit einer beschaedigten Freigabe-Liste war sie ohne Hinweis weg."""
+        regeln, _ = rg._grundregel(True)
+        kurse = regeln[0].daten
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            self._echter_lauf(d, [], regeln)                              # 6 Varianten
+            for datei in d.glob("versuchsbuch*.json"):
+                datei.unlink()
+            gross = self._eigene_regel(kurse, 100, "SMA 200 (gross)", [{"x": i} for i in range(9)])
+            alt_min = rp.MIN_PUNKTE
+            rp.MIN_PUNKTE = 0                        # die fuenf Pruefungen wuerden jetzt JEDE Regel freigeben
+            try:
+                inhalt = self._echter_lauf(d, [], regeln[:1] + [gross])   # 3 + 9 = 12 Varianten: mehr als vorher
+                self.assertIn("fehlen 3 Varianten", (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+                self.assertFalse(any(e["freigegeben"] for e in inhalt["regeln"].values()))
+                (d / "f.json").write_text('{"geprueft_am": "2026-11-19T22:40", "regeln": {"SMA 200 (GL',
+                                          encoding="utf-8")                # Freigabe-Liste beschaedigt
+                inhalt = self._echter_lauf(d, [], regeln[:1] + [gross])
+                self.assertIn("fehlen 3 Varianten", (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+                self.assertFalse(any(e["freigegeben"] for e in inhalt["regeln"].values()))
+                # Der bewusste Neuanfang: den Stand umbenennen. Die Freigabe-Liste bleibt liegen.
+                (d / rp.STAND).rename(d / ("alt_" + rp.STAND))
+                inhalt = self._echter_lauf(d, [], regeln[:1] + [gross])
+                self.assertNotIn("ACHTUNG: Das Versuchsbuch", (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+                self.assertTrue(all(e["freigegeben"] for e in inhalt["regeln"].values()))
+            finally:
+                rp.MIN_PUNKTE = alt_min
+
+    def test_beschaedigter_stand_gibt_nichts_frei(self):
+        regeln, _ = rg._grundregel(True)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            self._echter_lauf(d, [], regeln)
+            (d / rp.STAND).write_text("{halb", encoding="utf-8")
+            alt_min = rp.MIN_PUNKTE
+            rp.MIN_PUNKTE = 0
+            try:
+                inhalt = self._echter_lauf(d, [], regeln)
+            finally:
+                rp.MIN_PUNKTE = alt_min
+            self.assertFalse(any(e["freigegeben"] for e in inhalt["regeln"].values()))
+            self.assertIn(f"{rp.STAND} ist nicht lesbar", (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+            self.assertEqual((d / rp.STAND).read_text(encoding="utf-8"), "{halb")     # nicht still ersetzt
+
+    def test_liste_aus_einem_aelteren_lauf_haelt_die_sperre(self):
+        """Vor dem 20.11.2026 stand der Hoechststand nur in der Freigabe-Liste. Der erste Lauf mit dem
+        neuen Programm uebernimmt ihn von dort."""
+        regeln, _ = rg._grundregel(True)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "f.json").write_text(json.dumps({"geprueft_am": "2026-11-19T22:40", "kuenstlich": False,
+                                                  "versuche_gezaehlt": 9, "deflated_huerde": 3.0, "regeln": {}}),
+                                      encoding="utf-8")
+            inhalt = self._echter_lauf(d, [], regeln)                     # nur 6 Varianten
+            self.assertIn("nur 6 Varianten, es waren aber schon einmal 9",
+                          (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+            self.assertEqual((inhalt["versuche_gezaehlt"], inhalt["deflated_huerde"]), (9, 3.0))
+            self.assertEqual(json.loads((d / rp.STAND).read_text(encoding="utf-8"))["anzahl"], 9)
+
+    def test_buch_und_sicherung_kaputt_bricht_mit_klarer_meldung_ab(self):
+        """Fund (niedrig): Der Gesamt-Lauf endete mit einem rohen ValueError."""
+        regeln, _ = rg._grundregel(True)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / rp.VERSUCHSBUCH).write_text("{kaputt", encoding="utf-8")
+            (d / "versuchsbuch_sicherung.json").write_text("{kaputt", encoding="utf-8")
+            with self.assertRaises(SystemExit) as ex:
+                self._echter_lauf(d, [], regeln)
+            self.assertIn("nichts geprueft und nichts gespeichert", str(ex.exception))
+            self.assertIn("versuchsbuch.json UND versuchsbuch_sicherung.json umbenennen", str(ex.exception))
+            self.assertFalse((d / "f.json").exists())
+
     def test_beschaedigte_freigabe_liste_wird_erklaert_und_neu_geschrieben(self):
         regeln, _ = rg._grundregel(True)
         with tempfile.TemporaryDirectory() as d:

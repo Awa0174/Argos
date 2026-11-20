@@ -506,6 +506,186 @@ class TestSignifikanz(unittest.TestCase):     # 19
             pfad.unlink()
             self.assertEqual(len(v.Versuchsbuch(pfad)), 0)               # gar keine Datei: leeres, neues Buch
 
+    def test_kleineres_buch_ueberschreibt_die_sicherung_nicht(self):
+        """Fund der zweiten Gegenpruefung (niedrig): War das Buch lesbar, aber kleiner als die Sicherung
+        (alte Kopie zurueckgespielt), galt still das kleine Buch, und der naechste Lauf schrieb es ueber
+        die einzige vollstaendige Kopie."""
+        with tempfile.TemporaryDirectory() as ordner:
+            pfad = Path(ordner) / "buch.json"
+            b = v.Versuchsbuch(pfad)
+            for i in range(12):
+                b.eintragen(f"Regel {i % 4}", {"x": i}, i / 10)
+            b.speichern()
+            for klein in ({"varianten": {k: e for k, e in list(b.varianten.items())[:3]}}, {"varianten": {}}):
+                pfad.write_text(json.dumps(klein), encoding="utf-8")       # alte Kopie ueber das Buch
+                wieder = v.Versuchsbuch(pfad)
+                self.assertEqual(len(wieder), 12)                            # frueher: 3 und 0
+                self.assertIn("fehlten", wieder.hinweis)
+                wieder.speichern()
+                self.assertEqual(len(json.loads(wieder.sicherung.read_text(encoding="utf-8"))["varianten"]), 12)
+                self.assertEqual(len(json.loads(pfad.read_text(encoding="utf-8"))["varianten"]), 12)
+            self.assertEqual(v.Versuchsbuch(pfad).hinweis, "")               # danach passen beide wieder zusammen
+
+    def test_bei_gleichem_schluessel_zaehlt_der_neuere_stand(self):
+        with tempfile.TemporaryDirectory() as ordner:
+            pfad = Path(ordner) / "buch.json"
+            b = v.Versuchsbuch(pfad)
+            b.eintragen("Regel A", {"x": 1}, 0.5)
+            b.speichern()
+            k = b.schluessel("Regel A", {"x": 1})
+            alt = {"varianten": {k: {**b.varianten[k], "sharpe": 0.1, "zuletzt": "2020-01-01"}}}
+            pfad.write_text(json.dumps(alt), encoding="utf-8")
+            self.assertEqual(v.Versuchsbuch(pfad).sharpes(), [0.5])          # die Sicherung ist neuer
+            b.sicherung.write_text(json.dumps(alt), encoding="utf-8")
+            b.speichern()
+            self.assertEqual(v.Versuchsbuch(pfad).sharpes(), [0.5])
+
+    def test_buch_und_sicherung_kaputt_die_meldung_nennt_beide_dateien(self):
+        """Fund (niedrig): Die Meldung nannte nur das Buch. Wer es wie verlangt umbenannte, bekam dieselbe
+        Meldung wieder, weil die kaputte Sicherung noch dalag."""
+        with tempfile.TemporaryDirectory() as ordner:
+            pfad = Path(ordner) / "versuchsbuch.json"
+            sicherung = Path(ordner) / "versuchsbuch_sicherung.json"
+            pfad.write_text("{kaputt", encoding="utf-8")
+            sicherung.write_text("{auch kaputt", encoding="utf-8")
+            with self.assertRaises(ValueError) as ex:
+                v.Versuchsbuch(pfad)
+            text = str(ex.exception)
+            self.assertIn("versuchsbuch.json ist beschaedigt", text)
+            self.assertIn("versuchsbuch_sicherung.json ist beschaedigt", text)
+            self.assertIn("versuchsbuch.json UND versuchsbuch_sicherung.json umbenennen", text)
+            pfad.rename(Path(ordner) / "kaputt_versuchsbuch.json")           # nur das Buch umbenannt
+            with self.assertRaises(ValueError) as ex:
+                v.Versuchsbuch(pfad)
+            text = str(ex.exception)
+            self.assertIn("versuchsbuch.json fehlt", text)                   # frueher: '... ist beschaedigt'
+            self.assertIn("Sonst: versuchsbuch_sicherung.json umbenennen", text)
+            sicherung.rename(Path(ordner) / "kaputt_versuchsbuch_sicherung.json")
+            self.assertEqual(len(v.Versuchsbuch(pfad)), 0)                   # jetzt beginnt ein neues Buch
+
+    def test_buch_mit_bom_ist_lesbar(self):
+        with tempfile.TemporaryDirectory() as ordner:
+            pfad = Path(ordner) / "buch.json"
+            pfad.write_text(json.dumps({"varianten": {"A | {}": {"sharpe": 0.3}}}), encoding="utf-8-sig")
+            self.assertEqual(v.Versuchsbuch(pfad).sharpes(), [0.3])
+
+    def test_jahres_renditen_ohne_erstes_und_letztes_jahr(self):
+        index = pd.bdate_range("2019-06-03", "2023-03-31")
+        r = pd.Series(0.0, index=index)
+        r[index.year == 2020] = 0.001
+        r[index.year == 2021] = -0.001
+        jahre = v.jahres_renditen(r)
+        self.assertEqual(list(jahre), ["2020", "2021", "2022"])              # 2019 und 2023 sind angebrochen
+        self.assertAlmostEqual(jahre["2020"], 1.001 ** (index.year == 2020).sum() - 1, places=4)
+        self.assertLess(jahre["2021"], 0)
+        self.assertEqual(v.jahres_renditen(pd.Series(dtype=float)), {})
+
+    def test_umbau_bleibt_als_eigener_versuch_im_buch(self):
+        """Fund der zweiten Gegenpruefung (mittel): Wer eine Regel umbaute, aber Name und Gitter gleich
+        liess, ueberschrieb den alten Eintrag. Die Zahl der Versuche stieg nicht."""
+        alt = {str(j): 0.05 for j in range(2008, 2020)}
+        b = v.Versuchsbuch()
+        b.eintragen("Meine Idee", {"x": 0}, 0.57, alt)
+        b.eintragen("Meine Idee", {"x": 0}, 0.58, {**alt, "2019": 0.08, "2020": 0.02})     # ein Jahr anders, eins neu
+        self.assertEqual((len(b), b.umgebaut), (1, []))                      # neue Kurse sind kein Umbau
+        k = b.schluessel("Meine Idee", {"x": 0})
+        self.assertEqual((b.varianten[k]["jahre"]["2019"], b.varianten[k]["jahre"]["2020"]), (0.05, 0.02))
+        b.eintragen("Meine Idee", {"x": 0}, 0.16, {j: w - 0.04 for j, w in alt.items()})   # anderer Code
+        self.assertEqual(len(b), 2)
+        self.assertEqual(sorted(b.sharpes()), [0.16, 0.58])                  # der alte Sharpe ist nicht weg
+        self.assertEqual(b.varianten[k]["sharpe"], 0.16)
+        self.assertEqual(b.varianten[k + " | Stand 1"]["sharpe"], 0.58)
+        self.assertEqual(b.regeln(), ["Meine Idee", "Meine Idee (Stand 1)"])  # zaehlt als eigene Regel
+        self.assertIn("12 von 12 vergangenen Jahren rechnen anders", b.umgebaut[0])
+        b.eintragen("Meine Idee", {"x": 0}, 0.30, {j: w + 0.09 for j, w in alt.items()})   # noch ein Umbau
+        self.assertEqual(sorted(e["sharpe"] for e in b.varianten.values()), [0.16, 0.30, 0.58])
+        self.assertIn(k + " | Stand 2", b.varianten)
+
+    def test_umbau_erkennung_grenzen(self):
+        alt = {str(j): 0.05 for j in range(2010, 2020)}                      # 10 gemeinsame Jahre
+        b = v.Versuchsbuch()
+        b.eintragen("R", {}, 0.5, alt)
+        b.eintragen("R", {}, 0.5, {**alt, "2012": 0.20, "2015": -0.10})      # 2 von 10 anders: noch kein Umbau
+        self.assertEqual(len(b), 1)
+        # Umbau in kleinen Schritten: Verglichen wird mit dem ZUERST gemerkten Stand, nicht mit dem letzten
+        b.eintragen("R", {}, 0.5, {**alt, "2012": 0.20, "2015": -0.10, "2017": 0.0})   # 3 von 10
+        self.assertEqual(len(b), 2)
+        ohne = v.Versuchsbuch()
+        ohne.eintragen("R", {}, 0.5)                                         # aelterer Eintrag ohne Jahre
+        ohne.eintragen("R", {}, 0.1, alt)
+        self.assertEqual((len(ohne), ohne.varianten["R | {}"]["jahre"]), (1, alt))
+        ohne.eintragen("R", {}, 0.2)                                         # ohne Jahre: die alten bleiben stehen
+        self.assertEqual(ohne.varianten["R | {}"]["jahre"], alt)
+        fremd = v.Versuchsbuch()
+        fremd.eintragen("R", {}, 0.5, {"2001": 0.1, "2002": 0.1})
+        fremd.eintragen("R", {}, 0.5, {"2011": 0.1, "2012": 0.1})            # ganz andere Daten
+        self.assertEqual(len(fremd), 2)
+
+    def test_stand_merkt_fehlende_varianten_und_laesst_sich_nicht_auffuellen(self):
+        """Fund (mittel): Die Sperre nach einem verlorenen Buch verglich nur zwei Zahlen. Beliebige neue
+        Varianten fuellten die Zahl wieder auf, und die verlorenen Versuche waren still vergessen."""
+        with tempfile.TemporaryDirectory() as ordner:
+            pfad = Path(ordner) / "pruefung5_stand.json"
+            buch = v.Versuchsbuch()
+            for i in range(6):
+                buch.eintragen("Regel A", {"x": i}, i / 10)
+            stand = v.VersuchsStand(pfad)
+            self.assertEqual(stand.luecke(buch), "")
+            stand.fortschreiben(buch, 0.8)
+            neu = v.Versuchsbuch()                                           # Buch und Sicherung verloren
+            for i in range(9):
+                neu.eintragen("Regel B", {"y": i}, 0.1)                      # mehr Varianten als vorher, aber andere
+            stand = v.VersuchsStand(pfad)
+            self.assertIn("fehlen 6 Varianten", stand.luecke(neu))
+            stand.fortschreiben(neu, 0.3)
+            stand = v.VersuchsStand(pfad)
+            self.assertIn("fehlen 6 Varianten", stand.luecke(neu))            # haelt auch im naechsten Lauf
+            self.assertEqual((stand.anzahl, stand.huerde), (15, 0.8))        # die Huerde sinkt nicht mit
+            for i in range(6):
+                neu.eintragen("Regel A", {"x": i}, i / 10)                   # genau die fehlenden sind zurueck
+            self.assertEqual(stand.luecke(neu), "")
+
+    def test_stand_beschaedigt_sperrt_und_wird_nicht_ueberschrieben(self):
+        with tempfile.TemporaryDirectory() as ordner:
+            pfad = Path(ordner) / "pruefung5_stand.json"
+            buch = v.Versuchsbuch()
+            buch.eintragen("Regel A", {}, 0.5)
+            for kaputt in ("{halb", '{"schluessel": "x", "anzahl": 1, "huerde": 0.5}',
+                           '{"schluessel": [], "anzahl": true, "huerde": 0.5}',
+                           '{"schluessel": [], "anzahl": 1, "huerde": NaN}', "[]"):
+                pfad.write_text(kaputt, encoding="utf-8")
+                stand = v.VersuchsStand(pfad)
+                self.assertIn("nicht lesbar", stand.luecke(buch), kaputt)
+                stand.fortschreiben(buch, 0.9)
+                self.assertEqual(pfad.read_text(encoding="utf-8"), kaputt)   # das entscheidet der Besitzer
+
+    def test_stand_uebernimmt_die_zahlen_aus_aelteren_laeufen(self):
+        buch = v.Versuchsbuch()
+        buch.eintragen("Regel A", {}, 0.5)
+        stand = v.VersuchsStand(None, anzahl_vorher=6, huerde_vorher=0.7)
+        self.assertIn("nur 1 Varianten, es waren aber schon einmal 6", stand.luecke(buch))
+        self.assertEqual(stand.huerde, 0.7)
+        stand.fortschreiben(buch, float("nan"))                              # keine Zahl: der Hoechstwert bleibt
+        self.assertEqual(stand.huerde, 0.7)
+
+    def test_huerde_faellt_nie_unter_ihren_hoechstwert(self):
+        """Fund (mittel): Neue Regeln mit mittelmaessigem Sharpe senkten die Huerde (im Beispiel von 1,01
+        auf 0,80), und im selben Lauf wurde mit der niedrigeren Huerde freigegeben."""
+        sharpes = [1.2, -0.5, 0.9, -0.3, 0.6, 0.1, 0.8, -0.6]
+        gruppen = ["A", "A", "B", "B", "C", "C", "D", "E"]
+        vorher = v.erwartetes_maximum(sharpes, gruppen)
+        neue = list(np.round(np.random.default_rng(1).normal(np.mean(sharpes), 0.03, 12), 3))
+        alle, alle_gruppen = sharpes + neue, gruppen + [f"N{i}" for i in range(12)]
+        self.assertLess(v.erwartetes_maximum(alle, alle_gruppen), vorher * 0.85)       # die Formel allein sinkt
+        self.assertEqual(v.huerde_mit_hoechststand(alle, alle_gruppen, vorher), vorher)
+        self.assertEqual(v.huerde_mit_hoechststand(sharpes, gruppen, 0.2), vorher)     # steigen darf sie
+        self.assertTrue(np.isnan(v.huerde_mit_hoechststand([0.1, float("nan")], None, 0.5)))   # NaN bleibt NaN
+        r = pd.Series(np.random.default_rng(3).normal(0.0006, 0.01, 2520))             # Sharpe um 1
+        mit = v.deflated_sharpe(r, alle, alle_gruppen, mindest_huerde=vorher)
+        ohne = v.deflated_sharpe(r, alle, alle_gruppen)
+        self.assertGreater(mit.p_wert, ohne.p_wert)
+        self.assertIn(f"Sharpe {vorher:.2f}", mit.beschreibung)
+
     def test_versuchsbuch_im_speicher_schreibt_nichts(self):
         b = v.Versuchsbuch()
         b.eintragen("Regel A", {"x": 1}, 0.5)

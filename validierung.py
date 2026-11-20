@@ -465,6 +465,17 @@ def holdout_tuer_pruefen(demo: bool = False) -> None:
         raise SystemExit(HOLDOUT_NUR_EINE_TUER)
 
 
+def jahres_renditen(renditen: pd.Series) -> dict[str, float]:
+    """Tagesrenditen -> Ergebnis je Kalenderjahr, ohne das erste und das letzte Jahr der Reihe (die sind
+    meist nicht vollstaendig). Dient dem Versuchsbuch als Fingerabdruck einer Variante: Vergangene, volle
+    Jahre aendern sich durch neue Kurstage nicht mehr."""
+    r = renditen.dropna()
+    if r.empty:
+        return {}
+    je_jahr = (1 + r).groupby(r.index.year).prod() - 1
+    return {str(int(j)): round(float(w), 4) for j, w in je_jahr.iloc[1:-1].items()}
+
+
 class Versuchsbuch:
     """Merkt sich JEDE jemals getestete Variante (Regel + Parameter) mit ihrem Jahres-Sharpe.
 
@@ -474,36 +485,53 @@ class Versuchsbuch:
     Regeln, die es inzwischen nicht mehr gibt. Bitte nie loeschen.
     pfad=None: Buch nur im Speicher (fuer Demo-Laeufe und Tests, es wird nichts geschrieben).
 
-    Neben dem Buch liegt immer eine Sicherung (..._sicherung.json) mit demselben Inhalt. Fehlt das
-    Buch oder ist es beschaedigt, wird die Sicherung genommen; self.hinweis sagt das dann."""
+    Neben dem Buch liegt immer eine Sicherung (..._sicherung.json) mit demselben Inhalt. Beim Laden
+    werden IMMER beide gelesen und zusammengefuehrt: Was in einer der beiden steht, bleibt im Buch.
+    So kann eine zurueckgespielte alte Kopie die vollstaendige Sicherung nicht ueberschreiben.
+    self.hinweis sagt, wenn Buch und Sicherung nicht zusammenpassten.
+
+    Umbau erkennen: Zu jeder Variante stehen auch ihre Jahresergebnisse im Buch. Rechnet dieselbe
+    Variante (gleicher Name, gleiche Parameter) in vergangenen Jahren ploetzlich deutlich anders, wurde
+    die Regel umgebaut (anderer Code, andere Daten, anderer Markt). Dann bleibt der alte Stand als
+    eigener Versuch stehen (Schluessel '... | Stand 1') und der neue kommt dazu. self.umgebaut nennt sie."""
+
+    JAHR_TOLERANZ = 0.01         # so viel (1 Prozentpunkt) darf ein vergangenes Jahr abweichen: neue Kurse, Rundung
+    ANTEIL_ANDERS = 0.2          # weicht mehr als dieser Anteil der gemeinsamen Jahre ab (mindestens 2): umgebaut
 
     def __init__(self, pfad: str | Path | None = None):
         self.pfad = Path(pfad) if pfad else None
         self.varianten: dict[str, dict] = {}
         self.hinweis = ""
+        self.umgebaut: list[str] = []
         if not self.pfad:
             return
-        fehler = None
-        if self.pfad.exists():
-            try:
-                self.varianten = self._lesen(self.pfad)
-                return
-            except ValueError as e:
-                fehler = e
-        if self.sicherung.exists():
-            try:
-                self.varianten = self._lesen(self.sicherung)
-                self.hinweis = (f"{self.pfad.name} {'war beschaedigt' if fehler else 'fehlte'}: aus "
-                                f"{self.sicherung.name} wiederhergestellt ({len(self.varianten)} Varianten).")
-                return
-            except ValueError as e:
-                fehler = fehler or e
-        if fehler is not None:
-            raise ValueError(
-                f"{self.pfad.name} ist beschaedigt ({fehler}) und es gibt keine brauchbare Sicherung. Ohne das "
-                f"Buch waere die Huerde von Pruefung 5 zu niedrig, deshalb wird nicht weitergerechnet. Die Datei "
-                f"umbenennen (nicht loeschen) und den Gesamt-Lauf neu starten. Solange das neue Buch weniger "
-                f"Varianten enthaelt als das alte, gibt der Gesamt-Lauf nichts frei.") from fehler
+        gelesen, fehler = {}, {}
+        for datei in (self.pfad, self.sicherung):
+            if datei.exists():
+                try:
+                    gelesen[datei] = self._lesen(datei)
+                except ValueError as e:
+                    fehler[datei] = e
+        if not gelesen:
+            if fehler:
+                zustand = "; ".join(f"{d.name} ist beschaedigt ({fehler[d]})" if d in fehler else f"{d.name} fehlt"
+                                    for d in (self.pfad, self.sicherung))
+                raise ValueError(
+                    f"Das Versuchsbuch ist nicht lesbar: {zustand}. Ohne das Buch waere die Huerde von Pruefung 5 "
+                    f"zu niedrig, deshalb wird nicht weitergerechnet. Hast du eine Kopie, spiele sie zurueck. "
+                    f"Sonst: {' UND '.join(d.name for d in fehler)} umbenennen (nicht loeschen, z. B. ein "
+                    f"'kaputt_' davorsetzen) und den Lauf neu starten. Dann beginnt ein neues Buch. Solange darin "
+                    f"Varianten fehlen, die schon einmal gezaehlt wurden, gibt der Gesamt-Lauf nichts frei.")
+            return                                   # gar keine Datei: leeres, neues Buch
+        buch, sicherung = gelesen.get(self.pfad), gelesen.get(self.sicherung)
+        self.varianten = self._zusammenfuehren(buch or {}, sicherung or {})
+        if buch is None:
+            self.hinweis = (f"{self.pfad.name} {'war beschaedigt' if self.pfad in fehler else 'fehlte'}: aus "
+                            f"{self.sicherung.name} wiederhergestellt ({len(self.varianten)} Varianten).")
+        elif sicherung is not None and set(sicherung) - set(buch):
+            self.hinweis = (f"In {self.sicherung.name} standen {len(set(sicherung) - set(buch))} Varianten, die in "
+                            f"{self.pfad.name} fehlten (alte Kopie zurueckgespielt?). Sie sind wieder im Buch: "
+                            f"Es vergisst nichts ({len(self.varianten)} Varianten).")
 
     @property
     def sicherung(self) -> Path:
@@ -513,7 +541,7 @@ class Versuchsbuch:
     def _lesen(pfad: Path) -> dict[str, dict]:
         """Datei lesen und die Form pruefen: {"varianten": {Schluessel: {"sharpe": Zahl, ...}}}."""
         try:
-            varianten = json.loads(pfad.read_text(encoding="utf-8"))["varianten"]
+            varianten = json.loads(pfad.read_text(encoding="utf-8-sig"))["varianten"]
         except (ValueError, KeyError, TypeError) as e:
             raise ValueError(f"nicht lesbar: {type(e).__name__}") from e
         if not isinstance(varianten, dict):
@@ -525,22 +553,67 @@ class Versuchsbuch:
         return varianten
 
     @staticmethod
+    def _zusammenfuehren(buch: dict[str, dict], sicherung: dict[str, dict]) -> dict[str, dict]:
+        """Vereinigung beider Dateien. Steht ein Schluessel in beiden, zaehlt der neuere Stand ('zuletzt'),
+        bei Gleichstand der aus dem Buch."""
+        alle = dict(buch)
+        for k, e in sicherung.items():
+            if k not in alle or str(e.get("zuletzt", "")) > str(alle[k].get("zuletzt", "")):
+                alle[k] = e
+        return alle
+
+    @staticmethod
     def schluessel(regel: str, params: dict) -> str:
         return f"{regel} | {json.dumps(params, sort_keys=True, default=str)}"
 
-    def eintragen(self, regel: str, params: dict, sharpe_jahr: float) -> None:
-        """Variante neu aufnehmen oder ihren Sharpe auf den neuesten Stand bringen."""
+    @classmethod
+    def _anders(cls, alt: dict | None, neu: dict | None) -> str:
+        """Rechnet die Variante in vergangenen Jahren anders als beim letzten Mal? Rueckgabe: ein Satz dazu,
+        oder '' (derselbe Stand, oder nicht vergleichbar, weil einer der beiden keine Jahre hat)."""
+        if not alt or not neu:
+            return ""
+        gemeinsam = sorted(set(alt) & set(neu))
+        if not gemeinsam:
+            return "kein gemeinsames Jahr mit dem alten Stand (ganz andere Daten)"
+        anders = [j for j in gemeinsam if abs(float(alt[j]) - float(neu[j])) > cls.JAHR_TOLERANZ]
+        if len(anders) >= 2 and len(anders) > cls.ANTEIL_ANDERS * len(gemeinsam):
+            return f"{len(anders)} von {len(gemeinsam)} vergangenen Jahren rechnen anders als beim letzten Mal"
+        return ""
+
+    def eintragen(self, regel: str, params: dict, sharpe_jahr: float, jahre: dict[str, float] | None = None) -> None:
+        """Variante neu aufnehmen oder ihren Sharpe auf den neuesten Stand bringen.
+        jahre: ihr Ergebnis je vergangenem Kalenderjahr (siehe jahres_renditen). Weicht es deutlich vom
+        alten Stand ab, wurde die Regel umgebaut: Der alte Stand bleibt als eigener Versuch im Buch."""
         heute = dt.date.today().isoformat()
         k = self.schluessel(regel, params)
-        alt = self.varianten.get(k, {})
-        self.varianten[k] = {"regel": regel, "sharpe": round(float(sharpe_jahr), 4),
-                             "erstmals": alt.get("erstmals", heute), "zuletzt": heute}
+        alt = self.varianten.get(k)
+        neu = {"regel": regel, "sharpe": round(float(sharpe_jahr), 4), "erstmals": heute, "zuletzt": heute}
+        if jahre:
+            neu["jahre"] = {str(j): round(float(w), 4) for j, w in jahre.items()}
+        if alt is not None:
+            grund = self._anders(alt.get("jahre"), neu.get("jahre"))
+            if grund:
+                n = 1
+                while f"{k} | Stand {n}" in self.varianten:
+                    n += 1
+                self.varianten[f"{k} | Stand {n}"] = {**alt, "regel": f"{alt.get('regel', regel)} (Stand {n})",
+                                                      "abgeloest": heute}
+                self.umgebaut.append(f"{k}: {grund} (alter Sharpe {alt['sharpe']:+.2f}, neuer "
+                                     f"{neu['sharpe']:+.2f}). Der alte Stand zaehlt als eigener Versuch weiter.")
+            else:
+                neu["erstmals"] = alt.get("erstmals", heute)
+                # Fuer jedes vergangene Jahr bleibt der ZUERST gemerkte Wert der Massstab, neue Jahre kommen
+                # dazu. Sonst liesse sich eine Regel in kleinen Schritten umbauen, ohne dass es je auffaellt.
+                if "jahre" in alt or "jahre" in neu:
+                    neu["jahre"] = {**neu.get("jahre", {}), **alt.get("jahre", {})}
+        self.varianten[k] = neu
 
     def sharpes(self) -> list[float]:
         return [e["sharpe"] for e in self.varianten.values()]
 
     def regeln(self) -> list[str]:
         """Zu jeder Variante der Name ihrer Regel, in derselben Reihenfolge wie sharpes().
+        Ein abgeloester Stand nach einem Umbau zaehlt als eigene Regel ('Name (Stand 1)').
         (Aeltere Eintraege ohne das Feld 'regel': der Teil des Schluessels vor den Parametern.)"""
         return [e.get("regel", k.rsplit(" | {", 1)[0]) for k, e in self.varianten.items()]
 
@@ -553,6 +626,77 @@ class Versuchsbuch:
             text = json.dumps({"varianten": self.varianten}, indent=1, ensure_ascii=False)
             schreibe_sicher(self.pfad, text)
             schreibe_sicher(self.sicherung, text)
+
+
+class VersuchsStand:
+    """Das Gedaechtnis NEBEN dem Versuchsbuch, in einer eigenen kleinen Datei (pruefung5_stand.json):
+      - welche Varianten je im Buch standen (ihre Schluessel),
+      - wie viele es schon einmal waren,
+      - wie hoch die Huerde von Pruefung 5 schon einmal war.
+
+    Wozu: (1) Gehen Buch und Sicherung verloren, fehlen Versuche, und die Huerde waere zu niedrig. Der
+    Stand merkt das an den fehlenden Schluesseln. Die Luecke laesst sich nicht mit irgendwelchen anderen
+    Varianten 'auffuellen': Gesperrt bleibt, bis genau die fehlenden wieder da sind (Kopie zurueckgespielt
+    oder neu gerechnet) oder bis du bewusst neu anfaengst (Datei umbenennen). (2) Die Huerde darf durch
+    zusaetzliche Versuche nie sinken: Gerechnet wird mindestens mit ihrem bisherigen Hoechstwert.
+
+    JEDER Lauf mit echten Daten schreibt den Stand fort, auch ein Teil-Lauf. Der Name beginnt mit Absicht
+    nicht mit 'versuchsbuch': Wer das Buch loescht, loescht den Stand nicht gleich mit.
+    pfad=None: nur im Speicher (Demo-Laeufe, Tests)."""
+
+    def __init__(self, pfad: str | Path | None = None, anzahl_vorher: int = 0, huerde_vorher: float = 0.0):
+        self.pfad = Path(pfad) if pfad else None
+        self.schluessel: set[str] = set()
+        self.anzahl = int(anzahl_vorher or 0)        # aus aelteren Laeufen (stand frueher in der Freigabe-Liste)
+        self.huerde = float(huerde_vorher or 0.0)
+        self.beschaedigt = ""
+        if self.pfad and self.pfad.exists():
+            try:
+                inhalt = json.loads(self.pfad.read_text(encoding="utf-8-sig"))
+                schluessel, anzahl, huerde = inhalt["schluessel"], inhalt["anzahl"], inhalt["huerde"]
+                if not isinstance(schluessel, list) or not all(isinstance(k, str) for k in schluessel) \
+                        or isinstance(anzahl, bool) or not isinstance(anzahl, int) \
+                        or isinstance(huerde, bool) or not isinstance(huerde, (int, float)) or huerde != huerde:
+                    raise ValueError("falsche Form")
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                self.beschaedigt = f"{self.pfad.name} ist nicht lesbar ({type(e).__name__})"
+                return
+            self.schluessel = set(schluessel)
+            self.anzahl = max(self.anzahl, anzahl, len(self.schluessel))
+            self.huerde = max(self.huerde, float(huerde))
+
+    def fehlend(self, buch: Versuchsbuch) -> list[str]:
+        """Schluessel, die schon einmal im Buch standen und jetzt fehlen."""
+        return sorted(self.schluessel - set(buch.varianten))
+
+    def luecke(self, buch: Versuchsbuch) -> str:
+        """'' = das Buch ist vollstaendig. Sonst ein Satz, was fehlt (dann darf nichts freigegeben werden)."""
+        if self.beschaedigt:
+            return f"{self.beschaedigt}. Ob im Versuchsbuch etwas fehlt, laesst sich deshalb nicht sagen."
+        fehlt = self.fehlend(buch)
+        if fehlt:
+            beispiel = fehlt[0] if len(fehlt[0]) <= 70 else fehlt[0][:67] + "..."
+            return (f"Im Versuchsbuch fehlen {len(fehlt)} Varianten, die schon einmal gezaehlt wurden "
+                    f"(zum Beispiel: {beispiel}).")
+        if len(buch) < self.anzahl:
+            return (f"Das Versuchsbuch enthaelt nur {len(buch)} Varianten, es waren aber schon einmal "
+                    f"{self.anzahl}.")
+        return ""
+
+    def fortschreiben(self, buch: Versuchsbuch, huerde: float) -> None:
+        """Nach jedem Lauf: neue Schluessel merken, Hoechstwerte anheben, speichern. Vergessen wird nichts:
+        Fehlende Schluessel bleiben stehen, damit die Sperre haelt. Ein beschaedigter Stand wird NICHT
+        ueberschrieben (sonst waere die Sperre still weg): Das entscheidest du."""
+        if self.beschaedigt:
+            return
+        self.schluessel |= set(buch.varianten)
+        self.anzahl = max(self.anzahl, len(buch), len(self.schluessel))
+        if huerde == huerde:                         # nicht NaN
+            self.huerde = max(self.huerde, float(huerde))
+        if self.pfad:
+            schreibe_sicher(self.pfad, json.dumps(
+                {"anzahl": self.anzahl, "huerde": round(self.huerde, 4), "zuletzt": dt.date.today().isoformat(),
+                 "schluessel": sorted(self.schluessel)}, indent=1, ensure_ascii=False))
 
 
 # ===========================================================================
@@ -764,19 +908,31 @@ def sharpe_test(renditen: pd.Series, sharpe_schwelle_jahr: float = 0.0) -> Signi
                        f"Sharpe {sr * math.sqrt(TAGE_PRO_JAHR):.2f} ueber {len(r) / TAGE_PRO_JAHR:.1f} Jahre")
 
 
+def huerde_mit_hoechststand(sharpes_aller_versuche: list[float], gruppen: list | None = None,
+                           mindest_huerde: float = 0.0) -> float:
+    """Die Huerde von Pruefung 5, mit der wirklich gerechnet wird: erwartetes_maximum(), aber nie niedriger
+    als mindest_huerde (ihr bisheriger Hoechstwert, siehe VersuchsStand). Ist die berechnete Huerde keine
+    Zahl (NaN, z. B. durch einen verdorbenen Eintrag im Buch), bleibt sie NaN: Dann besteht nichts."""
+    huerde = erwartetes_maximum(sharpes_aller_versuche, gruppen)
+    if huerde != huerde:
+        return huerde
+    return max(huerde, float(mindest_huerde or 0.0))
+
+
 def deflated_sharpe(renditen: pd.Series, sharpes_aller_versuche: list[float],
-                    gruppen: list | None = None) -> Signifikanz:
+                    gruppen: list | None = None, mindest_huerde: float = 0.0) -> Signifikanz:
     """Deflated Sharpe Ratio (Bailey & Lopez de Prado, 2014).
 
     Problem: Wer 50 Varianten testet und die beste nimmt, findet IMMER etwas Gutes -
     auch bei reinem Zufall. Die DSR hebt deshalb die Huerde an: Erwartet wird der
     Sharpe, den der beste von N Zufallsversuchen haette. Erst darueber zaehlt es.
     sharpes_aller_versuche: Jahres-Sharpes ALLER getesteten Varianten (auch der schlechten!).
-    gruppen: optional je Variante der Name ihrer Regel, siehe erwartetes_maximum()."""
+    gruppen: optional je Variante der Name ihrer Regel, siehe erwartetes_maximum().
+    mindest_huerde: so hoch war die Huerde schon einmal; darunter wird nie gerechnet."""
     n = len(sharpes_aller_versuche)
-    if n <= 1:
+    huerde = huerde_mit_hoechststand(sharpes_aller_versuche, gruppen, mindest_huerde)
+    if n <= 1 and huerde == 0.0:
         return sharpe_test(renditen)
-    huerde = erwartetes_maximum(sharpes_aller_versuche, gruppen)
     ergebnis = sharpe_test(renditen, huerde)
     ergebnis.beschreibung += f", Huerde wegen {n} Versuchen: Sharpe {huerde:.2f}"
     return ergebnis
@@ -787,8 +943,12 @@ def erwartetes_maximum(sharpes_aller_versuche: list[float], gruppen: list | None
     im Schnitt, wenn KEINER einen echten Vorteil hat. Haengt ab von der Zahl der Versuche und
     davon, wie weit ihre Sharpes auseinanderliegen. Bei 0 oder 1 Versuch: 0.
 
-    Die Streuung wird auf drei Arten gemessen, und es zaehlt die GROESSTE. So koennen zusaetzliche
-    Versuche die Huerde nicht druecken, und sie ist nie niedriger als nach der einfachen Formel:
+    Die Streuung wird auf drei Arten gemessen, und es zaehlt die GROESSTE. So ist die Huerde nie
+    niedriger als nach der einfachen Formel, und zwei Wege, sie zu verwaessern, sind zu (viele nie
+    investierte Varianten; ein grosses Gitter fast gleicher Varianten). SINKEN kann sie trotzdem, wenn
+    neue Regeln mit mittelmaessigem Sharpe dazukommen: Dann schrumpfen alle drei Masse. Davor schuetzt
+    erst der Hoechststand (huerde_mit_hoechststand, VersuchsStand): Pruefung 5 rechnet nie mit weniger
+    als ihrem bisherigen Hoechstwert.
       1. ueber alle Varianten (die Formel von Bailey & Lopez de Prado),
       2. nur ueber Varianten, die je investiert waren. Wer nie investiert war, hat Sharpe genau 0.
          Viele solche Nullen wuerden die Streuung sonst kleinrechnen. Als Versuch zaehlen sie mit.

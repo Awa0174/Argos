@@ -8,7 +8,7 @@ Hier steht für jede Handelsregel, welche Idee dahintersteckt. Der Eintrag wird 
 
 1. Kein Eintrag, kein Test. `regeln_pruefen.py` prüft nur Regeln, die hier einen Eintrag haben. Alle anderen meldet es als „keine Hypothese hinterlegt“. Ein Eintrag gehört zu einer Regel, wenn der Regelname gleich der Überschrift ist oder danach nur noch ein Zusatz in Klammern kommt: „SMA 200 (GLD)“ gehört zu „SMA 200“. Eine Regel „SMA 200 mit Hebel (SPY)“ gehört nicht dazu und braucht einen eigenen Eintrag. So kann keine neue Regel still die Idee einer anderen erben. Ausnahme: Endet eine Überschrift mit einem Stern (`*`), gilt der Eintrag für eine ganze Familie von Regeln, deren Name so beginnt (zum Beispiel eine Regel je Suchbegriff).
 2. Erst aufschreiben, dann testen. Der Eintrag kommt ins Repo, bevor die Regel echte Kurse sieht. Das Datum der Änderung im Repo ist der Beleg.
-3. Die Varianten stehen im Eintrag. Wer sie später ändert, darf das. Aber alle alten Varianten bleiben im Versuchsbuch und zählen bei Prüfung 5 weiter mit.
+3. Die Varianten stehen im Eintrag. Wer sie später ändert, darf das. Aber alle alten Varianten bleiben im Versuchsbuch und zählen bei Prüfung 5 weiter mit. Das gilt auch, wenn eine Regel unter gleichem Namen umgebaut wird: Rechnet sie in vergangenen Jahren deutlich anders, bleibt ihr alter Stand als eigener Versuch im Buch.
 4. Ehrlich bleiben. War die Regel schon getestet, als der Eintrag geschrieben wurde, steht dort „nein (nachträglich)“.
 5. Ausfüllen, nicht abschreiben. Die Zeilen „Idee“, „Was die Idee widerlegt“ und „Vor dem ersten Test ...“ sind Pflicht. Steht dort noch der Text aus dem Muster unten, gilt die Zeile als leer. In der letzten Zeile zählt nur ein klares „ja“ oder „nein“ (ein Zusatz in Klammern ist erlaubt).
 
