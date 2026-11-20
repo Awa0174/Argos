@@ -244,10 +244,13 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
     bericht.clear()
     datei = rg.FREIGABE_DEMO if demo else rg.FREIGABE_DATEI
     tresor = rg.ORDNER / (TRESOR_DEMO if demo else TRESOR)
-    freigabe = rg.freigabe_laden(datei)
-    eintraege = freigabe.get("regeln", {})
     ueberschrift(f"HOLDOUT-Schlusspruefung fuer: {name}"
                  + ("   (KUENSTLICHE Daten, nur Funktionstest)" if demo else ""))
+    try:
+        freigabe = rg.freigabe_laden(datei)
+    except ValueError as ex:
+        return _bleibt_zu(str(ex))
+    eintraege = freigabe.get("regeln", {})
 
     # ---- 1. Alles, was den Holdout zu haelt. Bis zur Bestaetigung wird nichts gerechnet. ----
     if not eintraege:
@@ -328,7 +331,7 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
     warnungen = v.HoldoutTresor(tresor).oeffnen(name, params, start, {"tuer": TUER, **h})   # zuerst der Tresor
     freigabe = rg.freigabe_laden(datei)
     holdout_eintragen(freigabe["regeln"][name], h)
-    datei.write_text(json.dumps(freigabe, indent=2, ensure_ascii=False), encoding="utf-8")
+    v.schreibe_sicher(datei, json.dumps(freigabe, indent=2, ensure_ascii=False))
 
     sag(f"\n  ERGEBNIS: Sharpe im Holdout {sharpe:.2f} (noetig waren mehr als 0 und mindestens {noetig:.2f})  ->  "
         f"{'BESTANDEN' if bestanden else 'NICHT BESTANDEN'}")
@@ -372,9 +375,17 @@ def main(argv=None):
 
     # Demo-Laeufe rechnen mit einem Buch im Speicher: kuenstliche Versuche gehoeren nicht ins echte Buch
     buch = v.Versuchsbuch(None if args.demo else rg.ORDNER / VERSUCHSBUCH)
+    if buch.hinweis:
+        sag(f"HINWEIS: {buch.hinweis}")
     vorher = len(buch)
     datei = rg.FREIGABE_DEMO if args.demo else rg.FREIGABE_DATEI
-    alt = rg.freigabe_laden(datei)
+    try:
+        alt = rg.freigabe_laden(datei)
+    except ValueError as ex:                         # halbe Datei nach einem abgebrochenen Lauf
+        sag(f"HINWEIS: {ex}\n         Dieser Lauf schreibt sie neu.")
+        alt = {}
+    # So viele Varianten standen schon einmal im Buch. Demo-Laeufe haben kein Buch auf der Platte.
+    hoechststand = 0 if args.demo else int(alt.get("versuche_gezaehlt", 0))
 
     hypothesen = rg.hypothesen_laden()
     zwischen = {}
@@ -396,9 +407,10 @@ def main(argv=None):
 
     buch.speichern()
     alle_sharpes = buch.sharpes()
-    # Ist das Buch kleiner als beim letzten Gesamt-Lauf, fehlen Versuche (Datei geloescht?): dann
-    # waere die Huerde von Pruefung 5 zu niedrig. Lieber nichts freigeben als zu leicht freigeben.
-    buch_vollstaendig = len(buch) >= alt.get("versuche_gezaehlt", 0)
+    # Ist das Buch kleiner, als es schon einmal war, fehlen Versuche (Datei geloescht?): dann waere
+    # die Huerde von Pruefung 5 zu niedrig. Lieber nichts freigeben als zu leicht freigeben. Der
+    # Hoechststand bleibt in der Freigabe-Liste stehen, die Sperre gilt also auch in spaeteren Laeufen.
+    buch_vollstaendig = len(buch) >= hoechststand
     ergebnisse = {n: (urteil(e, alle_sharpes, buch_vollstaendig) if "_oos" in e else e)
                   for n, e in zwischen.items()}
     # Fruehere Schlusspruefungen gelten weiter: Wer im Holdout durchgefallen ist, bleibt gesperrt.
@@ -417,8 +429,13 @@ def main(argv=None):
         "haette er fuer Pruefung 5 sein muessen.")
     sag("             'Idee vorab' = Die Idee stand in HYPOTHESEN.md, BEVOR die Regel echte Kurse gesehen hat.")
     if not buch_vollstaendig:
-        sag(f"\n  ACHTUNG: Das Versuchsbuch enthaelt nur {len(buch)} Varianten, beim letzten Gesamt-Lauf waren "
-            f"es {alt['versuche_gezaehlt']}. Wurde {VERSUCHSBUCH} geloescht? In diesem Lauf wird nichts freigegeben.")
+        sag(f"\n  ACHTUNG: Das Versuchsbuch enthaelt nur {len(buch)} Varianten, es waren aber schon einmal "
+            f"{hoechststand}. Wurde {VERSUCHSBUCH} geloescht?")
+        sag("  Solange das Buch kleiner ist als frueher, wird nichts freigegeben - auch in spaeteren Laeufen nicht.")
+        sag("  Ausweg 1: eine Kopie des alten Buchs zurueckspielen. Ausweg 2 (bewusster Neuanfang): "
+            f"{datei.name} loeschen.")
+        sag("  Bei Ausweg 2 sind die frueheren Versuche vergessen und Pruefung 5 ist ab dann zu leicht. "
+            "Bitte aufschreiben.")
     frei = [n for n, e in ergebnisse.items() if e["freigegeben"]]
     if teil_lauf:
         sag(f"\n  TEIL-LAUF (--nur): nur zum Anschauen. 5 von 5 haetten: {', '.join(frei) if frei else 'keine'}.")
@@ -436,14 +453,15 @@ def main(argv=None):
         sag("\n  ACHTUNG: Kuenstliche Kurse. Die Freigaben aus diesem Lauf zaehlen NICHT fuers Paper Trading.")
 
     inhalt = {"geprueft_am": dt.datetime.now().isoformat(timespec="minutes"), "kuenstlich": args.demo,
-              "min_punkte": MIN_PUNKTE, "versuche_gezaehlt": len(buch), "deflated_huerde": round(huerde, 3),
+              "min_punkte": MIN_PUNKTE, "versuche_gezaehlt": max(len(buch), hoechststand),
+              "deflated_huerde": round(huerde, 3),
               "regeln": ergebnisse, "hinweise": [h.__dict__ for h in hinweise]}
     name = "regeln_bericht_demo.txt" if args.demo else "regeln_bericht_teil.txt" if teil_lauf else "regeln_bericht.txt"
     (rg.ORDNER / name).write_text("\n".join(bericht), encoding="utf-8")
     if teil_lauf:
         print(f"\nGespeichert: {name}. {datei.name} bleibt unveraendert (Teil-Lauf).")
     else:
-        datei.write_text(json.dumps(inhalt, indent=2, ensure_ascii=False), encoding="utf-8")
+        v.schreibe_sicher(datei, json.dumps(inhalt, indent=2, ensure_ascii=False))
         print(f"\nGespeichert: {datei.name} und {name}")
     return inhalt
 

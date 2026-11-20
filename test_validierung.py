@@ -249,10 +249,25 @@ class TestSignifikanz(unittest.TestCase):     # 19
             b.speichern()
             wieder = v.Versuchsbuch(pfad)
             self.assertEqual(sorted(wieder.sharpes()), [-0.1, 0.6])
-            # Ein beschaedigtes Buch darf die Huerde nicht still senken: lieber anhalten
-            pfad.write_text("{kaputt", encoding="utf-8")
-            with self.assertRaises(ValueError):
-                v.Versuchsbuch(pfad)
+            self.assertEqual(wieder.hinweis, "")
+            self.assertEqual(list(Path(ordner).glob("*.neu")), [])       # keine Zwischendatei bleibt liegen
+            # Beschaedigtes oder geloeschtes Buch: Die Sicherung daneben springt ein und sagt das auch
+            for kaputt in ("{kaputt", None):
+                pfad.write_text(kaputt, encoding="utf-8") if kaputt else pfad.unlink()
+                gerettet = v.Versuchsbuch(pfad)
+                self.assertEqual(sorted(gerettet.sharpes()), [-0.1, 0.6])
+                self.assertIn("wiederhergestellt", gerettet.hinweis)
+            # Ohne Sicherung darf ein beschaedigtes Buch die Huerde nicht still senken: lieber anhalten.
+            # Das gilt auch fuer Dateien, die lesbar sind, aber die falsche Form haben.
+            wieder.sicherung.unlink()
+            for kaputt in ("{kaputt", "", '{"varianten": null}', '{"varianten": []}', '{"andere": {}}',
+                           '{"varianten": {"x | {}": {}}}', '{"varianten": {"x | {}": {"sharpe": "viel"}}}'):
+                pfad.write_text(kaputt, encoding="utf-8")
+                with self.assertRaises(ValueError, msg=kaputt) as ex:
+                    v.Versuchsbuch(pfad)
+                self.assertIn("beschaedigt", str(ex.exception))
+            pfad.unlink()
+            self.assertEqual(len(v.Versuchsbuch(pfad)), 0)               # gar keine Datei: leeres, neues Buch
 
     def test_versuchsbuch_im_speicher_schreibt_nichts(self):
         b = v.Versuchsbuch()

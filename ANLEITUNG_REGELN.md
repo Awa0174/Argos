@@ -111,7 +111,8 @@ Ehrlich dazu: Die neue Rechnung wurde festgelegt, bevor die neuen Werte der 15 R
 Wer viele Varianten ausprobiert, findet immer eine, die gut aussieht, auch bei reinem Zufall. Prüfung 5 verlangt deshalb umso mehr, je mehr Varianten getestet wurden. Damit dabei nichts vergessen wird, gibt es das **Versuchsbuch** (`versuchsbuch.json`, liegt nur auf deinem Rechner):
 
 - Jede Variante, die je mit echten Kursen gerechnet wurde, wird eingetragen und zählt für immer mit. Das gilt auch für Regeln, die es später nicht mehr gibt.
-- Die Datei bitte nie löschen. Fehlen Einträge, wird im nächsten Lauf nichts freigegeben und im Bericht steht eine Warnung.
+- Die Datei bitte nie löschen. Daneben liegt immer eine Sicherung (`versuchsbuch_sicherung.json`). Fehlt das Buch oder ist es beschädigt, nimmt das Programm die Sicherung und sagt das im Bericht.
+- Sind Buch und Sicherung weg, fehlen Versuche. Solange das Buch dann weniger Varianten enthält als früher, wird nichts freigegeben, und zwar in jedem Lauf, nicht nur im ersten. Im Bericht steht dazu eine Warnung mit den zwei Auswegen: eine Kopie des alten Buchs zurückspielen oder bewusst neu beginnen (`regeln_freigabe.json` löschen). Nach einem Neuanfang ist Prüfung 5 zu leicht, weil die alten Versuche vergessen sind. Das bitte aufschreiben.
 - Ein **Teil-Lauf** (`--nur ...`) ist nur zum Anschauen. Er schreibt `regeln_bericht_teil.txt` und trägt seine Varianten ins Versuchsbuch ein, ändert aber die Freigabe-Liste nicht. Freigaben vergibt und entzieht nur der Gesamt-Lauf `python regeln_pruefen.py`.
 
 Im Gesamturteil steht je Regel, welche Prüfungen bestanden sind. Die Spalte „noetig fuer 5“ zeigt, wie hoch der Sharpe in den Testjahren für Prüfung 5 hätte sein müssen. So siehst du, wie weit eine Regel davon entfernt ist.

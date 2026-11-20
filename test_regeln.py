@@ -259,9 +259,67 @@ class TestPruefen(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             self._echter_lauf(d, [], regeln)
-            (d / rp.VERSUCHSBUCH).unlink()                                # jemand loescht das Buch
-            self._echter_lauf(d, [], regeln[:1])                          # jetzt nur noch 3 statt 6 Varianten
-            self.assertIn("ACHTUNG: Das Versuchsbuch", (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+            for datei in d.glob("versuchsbuch*.json"):                    # jemand loescht Buch UND Sicherung
+                datei.unlink()
+            alt_min = rp.MIN_PUNKTE
+            rp.MIN_PUNKTE = 0                        # die fuenf Pruefungen wuerden jetzt JEDE Regel freigeben
+            try:
+                for lauf in (1, 2, 3):               # die Sperre haelt nicht nur einen Lauf, sondern dauerhaft
+                    inhalt = self._echter_lauf(d, [], regeln[:1])         # nur noch 3 statt 6 Varianten
+                    bericht = (d / "regeln_bericht.txt").read_text(encoding="utf-8")
+                    self.assertIn("ACHTUNG: Das Versuchsbuch", bericht, f"Lauf {lauf}")
+                    self.assertEqual(inhalt["versuche_gezaehlt"], 6, f"Lauf {lauf}")
+                    self.assertFalse(any(e["freigegeben"] for e in inhalt["regeln"].values()), f"Lauf {lauf}")
+                # Kommen die fehlenden Varianten zurueck, ist das Buch wieder vollstaendig
+                inhalt = self._echter_lauf(d, [], regeln)
+                self.assertNotIn("ACHTUNG: Das Versuchsbuch",
+                                 (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+                self.assertTrue(all(e["freigegeben"] for e in inhalt["regeln"].values()))
+            finally:
+                rp.MIN_PUNKTE = alt_min
+
+    def test_geloeschtes_buch_kommt_aus_der_sicherung_zurueck(self):
+        regeln, _ = rg._grundregel(True)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            self._echter_lauf(d, [], regeln)
+            self.assertTrue((d / "versuchsbuch_sicherung.json").exists())
+            (d / rp.VERSUCHSBUCH).unlink()                                # nur das Buch selbst ist weg
+            inhalt = self._echter_lauf(d, [], regeln[:1])
+            bericht = (d / "regeln_bericht.txt").read_text(encoding="utf-8")
+            self.assertIn("wiederhergestellt", bericht)
+            self.assertNotIn("ACHTUNG: Das Versuchsbuch", bericht)
+            self.assertEqual(inhalt["versuche_gezaehlt"], 6)              # nichts vergessen
+            self.assertEqual(len(v.Versuchsbuch(d / rp.VERSUCHSBUCH)), 6)
+
+    def test_beschaedigte_freigabe_liste_wird_erklaert_und_neu_geschrieben(self):
+        regeln, _ = rg._grundregel(True)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            self._echter_lauf(d, [], regeln)
+            (d / "f.json").write_text('{"geprueft_am": "2026-11-19T22:40", "regeln": {"SMA 200 (GL',
+                                      encoding="utf-8")            # halbe Datei
+            with self.assertRaises(ValueError) as ex:
+                rg.freigabe_laden(d / "f.json")
+            self.assertIn("beschaedigt", str(ex.exception))
+            self.assertIn("regeln_pruefen.py", str(ex.exception))
+            self.assertIsNone(rp.holdout_oeffnen("SMA 200 (GLD)", eingabe=lambda frage: "OEFFNEN"))
+            self._echter_lauf(d, [], regeln)                              # der Gesamt-Lauf repariert sie
+            self.assertIn("beschaedigt", (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+            self.assertEqual(len(rg.freigabe_laden(d / "f.json")["regeln"]), 2)
+            self.assertEqual(list(d.glob("*.neu")), [])                   # keine Zwischendatei bleibt liegen
+
+    def test_demo_teil_lauf_meldet_kein_geloeschtes_buch(self):
+        with tempfile.TemporaryDirectory() as d:
+            alt = rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO
+            rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO = Path(d), Path(d) / "f.json", Path(d) / "f_demo.json"
+            try:
+                rp.main(["--demo", "--nur", "Grundregel", "Kombination", "--zufall", "10"])   # 7 Varianten
+                rp.main(["--demo", "--nur", "Grundregel", "--zufall", "10"])                  # 6 Varianten
+            finally:
+                rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO = alt
+            self.assertNotIn("ACHTUNG: Das Versuchsbuch",
+                             (Path(d) / "regeln_bericht_demo.txt").read_text(encoding="utf-8"))
 
     def test_urteil_ohne_vollstaendiges_buch_keine_freigabe(self):
         import numpy as np

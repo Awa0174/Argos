@@ -319,10 +319,19 @@ def hypothese_fuer(regelname: str, hypothesen: dict[str, dict]) -> str | None:
 # Freigabe-Liste lesen und die heutige Entscheidung bilden
 # ---------------------------------------------------------------------------
 def freigabe_laden(datei: Path = FREIGABE_DATEI) -> dict:
+    """Freigabe-Liste lesen. Fehlt die Datei: leeres dict. Ist sie beschaedigt (z. B. weil ein Lauf
+    beim Schreiben abgebrochen wurde): ValueError mit einer Meldung, die sagt, was zu tun ist."""
     import json
     if not datei.exists():
         return {}
-    return json.loads(datei.read_text(encoding="utf-8"))
+    try:
+        inhalt = json.loads(datei.read_text(encoding="utf-8"))
+        if not isinstance(inhalt, dict) or not isinstance(inhalt.get("regeln", {}), dict):
+            raise ValueError("falsche Form")
+    except ValueError as e:
+        raise ValueError(f"{datei.name} ist beschaedigt ({type(e).__name__}). Bitte den Gesamt-Lauf neu "
+                         f"starten, er schreibt die Datei neu:  python regeln_pruefen.py") from e
+    return inhalt
 
 
 @dataclass

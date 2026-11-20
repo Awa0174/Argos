@@ -58,4 +58,5 @@ unternehmen/konsens.csv
 regeln_freigabe*.json
 regeln_stimmen.csv
 regeln_bericht*.txt
-versuchsbuch.json
+versuchsbuch*.json
+*.json.neu

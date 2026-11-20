@@ -32,6 +32,7 @@ import datetime as dt
 import hashlib
 import json
 import math
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from statistics import NormalDist
@@ -221,6 +222,15 @@ def teile_holdout(daten: dict[str, pd.DataFrame], anteil: float = 0.2):
     return entwicklung, start
 
 
+def schreibe_sicher(pfad: str | Path, text: str) -> None:
+    """Datei so schreiben, dass nie eine halbe Datei zurueckbleibt: erst in eine Nachbardatei,
+    dann in einem Schritt umbenennen. Bricht das Programm mittendrin ab, bleibt die alte Datei heil."""
+    pfad = Path(pfad)
+    neu = pfad.with_name(pfad.name + ".neu")
+    neu.write_text(text, encoding="utf-8")
+    os.replace(neu, pfad)
+
+
 def _fuer_json(wert):
     """Zahlen so umwandeln, dass sie in eine JSON-Datei passen: ja/nein bleibt ja/nein, ganze
     Zahlen bleiben ganz, Kommazahlen werden auf vier Stellen gerundet."""
@@ -270,7 +280,7 @@ class HoldoutTresor:
             "holdout_start": str(holdout_start)[:10],
             "ergebnis": {k: _fuer_json(w) for k, w in ergebnis.items()},
         })
-        self.pfad.write_text(json.dumps(eintraege, indent=2, ensure_ascii=False), encoding="utf-8")
+        schreibe_sicher(self.pfad, json.dumps(eintraege, indent=2, ensure_ascii=False))
         return warnungen
 
 
@@ -295,19 +305,57 @@ class Versuchsbuch:
     die Varianten des aktuellen Laufs, laesst sich die Huerde senken: einfach nur einen Teil
     pruefen oder alte Versuche vergessen. Das Buch vergisst nichts - auch nicht Varianten von
     Regeln, die es inzwischen nicht mehr gibt. Bitte nie loeschen.
-    pfad=None: Buch nur im Speicher (fuer Demo-Laeufe und Tests, es wird nichts geschrieben)."""
+    pfad=None: Buch nur im Speicher (fuer Demo-Laeufe und Tests, es wird nichts geschrieben).
+
+    Neben dem Buch liegt immer eine Sicherung (..._sicherung.json) mit demselben Inhalt. Fehlt das
+    Buch oder ist es beschaedigt, wird die Sicherung genommen; self.hinweis sagt das dann."""
 
     def __init__(self, pfad: str | Path | None = None):
         self.pfad = Path(pfad) if pfad else None
         self.varianten: dict[str, dict] = {}
-        if self.pfad and self.pfad.exists():
+        self.hinweis = ""
+        if not self.pfad:
+            return
+        fehler = None
+        if self.pfad.exists():
             try:
-                self.varianten = json.loads(self.pfad.read_text(encoding="utf-8"))["varianten"]
-            except (ValueError, KeyError, TypeError) as e:
-                raise ValueError(
-                    f"{self.pfad.name} ist beschaedigt ({type(e).__name__}). Ohne das Buch waere die "
-                    f"Huerde von Pruefung 5 zu niedrig, deshalb wird nicht weitergerechnet. Die Datei "
-                    f"umbenennen (nicht loeschen) und den Gesamt-Lauf neu starten.") from e
+                self.varianten = self._lesen(self.pfad)
+                return
+            except ValueError as e:
+                fehler = e
+        if self.sicherung.exists():
+            try:
+                self.varianten = self._lesen(self.sicherung)
+                self.hinweis = (f"{self.pfad.name} {'war beschaedigt' if fehler else 'fehlte'}: aus "
+                                f"{self.sicherung.name} wiederhergestellt ({len(self.varianten)} Varianten).")
+                return
+            except ValueError as e:
+                fehler = fehler or e
+        if fehler is not None:
+            raise ValueError(
+                f"{self.pfad.name} ist beschaedigt ({fehler}) und es gibt keine brauchbare Sicherung. Ohne das "
+                f"Buch waere die Huerde von Pruefung 5 zu niedrig, deshalb wird nicht weitergerechnet. Die Datei "
+                f"umbenennen (nicht loeschen) und den Gesamt-Lauf neu starten. Solange das neue Buch weniger "
+                f"Varianten enthaelt als das alte, gibt der Gesamt-Lauf nichts frei.") from fehler
+
+    @property
+    def sicherung(self) -> Path:
+        return self.pfad.with_name(self.pfad.stem + "_sicherung" + self.pfad.suffix)
+
+    @staticmethod
+    def _lesen(pfad: Path) -> dict[str, dict]:
+        """Datei lesen und die Form pruefen: {"varianten": {Schluessel: {"sharpe": Zahl, ...}}}."""
+        try:
+            varianten = json.loads(pfad.read_text(encoding="utf-8"))["varianten"]
+        except (ValueError, KeyError, TypeError) as e:
+            raise ValueError(f"nicht lesbar: {type(e).__name__}") from e
+        if not isinstance(varianten, dict):
+            raise ValueError("'varianten' ist keine Tabelle")
+        for k, e in varianten.items():
+            if not isinstance(e, dict) or isinstance(e.get("sharpe"), bool) \
+                    or not isinstance(e.get("sharpe"), (int, float)):
+                raise ValueError(f"Eintrag '{k}' hat keinen Sharpe")
+        return varianten
 
     @staticmethod
     def schluessel(regel: str, params: dict) -> str:
@@ -328,9 +376,11 @@ class Versuchsbuch:
         return len(self.varianten)
 
     def speichern(self) -> None:
+        """Buch und Sicherung schreiben (beide so, dass nie eine halbe Datei zurueckbleibt)."""
         if self.pfad:
-            self.pfad.write_text(json.dumps({"varianten": self.varianten}, indent=1, ensure_ascii=False),
-                                 encoding="utf-8")
+            text = json.dumps({"varianten": self.varianten}, indent=1, ensure_ascii=False)
+            schreibe_sicher(self.pfad, text)
+            schreibe_sicher(self.sicherung, text)
 
 
 # ===========================================================================
