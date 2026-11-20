@@ -29,6 +29,7 @@ Jetzt gibt es eine **Regel-Zentrale** (`regeln.py`). Sie sammelt alle Regeln, di
    - Nur **freigegebene** Regeln stimmen ab. Sagt die Mehrheit „investiert“, wird gekauft oder gehalten. Bei Gleichstand wird nicht investiert. Eine Regel sagt „investiert“, wenn ihr Platz mindestens zur Hälfte belegt ist (beim Gold-Paket also ab vier von sieben Signalen). Bis zum 20.11.2026 zählte stattdessen das Mittel der Gewichte. Das passte nicht zu diesem Satz und wurde angeglichen.
    - Gibt es für ein Symbol keine freigegebene Regel, wird dort nichts gekauft und eine eigene offene Position geschlossen.
    - Fehlen aktuelle Daten, passiert lieber nichts: kein Kauf, kein Verkauf, der Stop bleibt. Das gilt seit dem 20.11.2026 auch, wenn eine ganze Datenquelle ausfällt (zum Beispiel kein Internet). Vorher sah das aus wie „keine freigegebene Regel“, und eine offene Position wäre verkauft worden. In der Statuszeile steht dann „Regel konnte nicht geladen werden“ mit dem Namen der Regel.
+   - „Aktuelle Daten“ heißt: Der letzte Kurs ist höchstens 5 Tage alt. Das gilt für den Markt, den die Regel handelt, und seit dem 20.11.2026 auch für Kurse, die sie nur liest (zum Beispiel den Dollar bei einem Gold-Signal). Trifft eine Regel an einem Abend keine neue Entscheidung, ist das kein Datenfehler: Ihre letzte Entscheidung gilt weiter, genau wie im Backtest. Die dritte Gegenprüfung hat gefunden, dass der Abendlauf das anders sah. Er nahm den Tag der letzten Entscheidung als Stand der Daten. Eine Regel, die seltener als alle fünf Tage entscheidet, hätte er an den meisten Abenden als veraltet behandelt. Von den 22 Regeln entscheidet mit künstlichen Kursen jede an jedem Tag, der Fehler hätte also erst eine künftige Regel getroffen.
    - Dasselbe gilt, wenn die **Zusatzdaten** einer Regel zu alt sind (Makro-Zahlen, Fracht-Index, Konflikt-Index, Suchdaten). Die Regel gibt an so einem Abend keine Stimme ab, und der Lauf sagt, welche Quelle zu alt ist und wie du sie erneuerst. Mehr dazu im Abschnitt „Zusatzdaten müssen frisch sein“.
    - Alle anderen Regeln rechnen trotzdem mit und landen in `regeln_stimmen.csv` (Schattenbetrieb). So siehst du später, ob eine Regel gut gelegen hätte.
 
@@ -107,6 +108,10 @@ Die zweite Gegenprüfung hat am 20.11.2026 zwei Schwächen dieses Checks gefunde
 - **Jede Variante wird geprüft.** Früher lief der Check nur mit den Standard-Einstellungen einer Regel. Der Walk-Forward probiert aber alle Varianten aus und nimmt die beste. Hätte nur eine andere Variante in die Zukunft geschaut, wäre genau sie gewählt und freigegeben worden. Jetzt muss jede Variante den Check bestehen.
 - **200 Tage statt 15.** Der Check ist eine Stichprobe. Ein Fehler, der das Ergebnis nur an wenigen Tagen ändert, rutscht bei 15 Tagen oft durch. Im Versuch wurde ein typischer Fehler (Wochenwerte, die auf die Tage davor zurückgelegt werden) bei 15 Tagen in etwa jedem vierten Lauf übersehen, bei 200 Tagen nie. Jetzt sind es 200 Tage je Variante, bei den rechenintensiven Regeln aus den alternativen Daten 80 und beim Prognosemodell 4, weil dort jeder Tag die ganze Modellkette neu rechnet. Darunter sind immer ganze Handelswochen am Stück, weil manche Fehler nur an bestimmten Wochentagen sichtbar sind. Jeden Tag werden andere Tage gezogen. Im Bericht steht, wie viele Tage verglichen wurden.
 
+Die dritte Gegenprüfung hat am selben Tag einen Rückschritt gefunden. Die Reparatur der Lücken (weiter unten, „Lücken in den Gewichten heißen überall halten“) hatte ihn für einige Stunden eingebaut: Der Check verglich nur noch, was an einem Tag **gilt**, also die letzte Entscheidung. Eine Regel, die ihr Signal einen Tag zu früh kennt, fiel damit nur noch an Tagen auf, an denen das Signal gerade wechselt. Bei einer trägen Regel sind das wenige Tage im Jahr, und die Stichprobe konnte sie alle verfehlen.
+
+- **Verglichen wird jetzt beides.** Zuerst der rohe Wert des Tages: Steht mit allen Kursen eine Zahl da und mit den gekürzten Kursen eine Lücke (oder umgekehrt), ist das eine Abweichung. Danach das, was an dem Tag gilt. So fällt ein vorgezogenes Signal wieder an jedem geprüften Tag auf, und eine Regel mit langen Pausen wird trotzdem richtig geprüft. Mit künstlichen Kursen bestehen alle 22 Regeln den strengeren Check ohne Fehlalarm.
+
 Ehrlich dazu: Es bleibt eine Stichprobe. Ein Fehler, der nur an einem von 500 Tagen wirkt, kann auch bei 200 Tagen durchrutschen. Beim Prognosemodell ist der Check mit 4 Tagen schwach, das ist der Preis für die lange Rechenzeit.
 
 Eine unabhängige Gegenprüfung hat am 20.11.2026 eine Lücke gefunden: Zwei Regeln rechnen ihr Merkmal nicht aus den Kursen, sondern bauen es **vorher** aus anderen Rohdaten. Das sind der Makro-Score (aus Wirtschaftszahlen) und der Konflikt-Index (aus Nachrichten). Das fertige Merkmal steckt dann schon in der Regel. Kurse abschneiden ändert daran nichts, der Check hätte also immer „OK“ gesagt, auch bei einem Fehler im Bau. Bei den heutigen Merkmalen wurde kein solcher Fehler gefunden. Es fehlte die Absicherung.
@@ -158,7 +163,7 @@ Ehrlich dazu: Auch diese Änderung kann Punkte einzelner Regeln in beide Richtun
 
 **Lücken in den Gewichten heißen überall „halten“.** Eine Regel sagt für jeden Tag, wie viel vom Konto in einem Markt stecken soll. Fehlt diese Zahl an einem Tag (im Programm steht dann NaN, „keine Zahl“), gilt seit dem 20.11.2026 überall dasselbe: keine neue Entscheidung, die letzte gilt weiter. Vor der ersten Entscheidung wird nichts gekauft. Wer verkaufen will, schreibt 0.
 
-Die zweite Gegenprüfung hat gefunden, dass das vorher nicht einheitlich war. Die Simulation hat an einem Tag mit Lücke verkauft. Die Spur für Prüfung 2 und 4 und der Abendlauf haben gehalten. Bei einer Regel mit Lücken haben Prüfung 2 und 4 deshalb etwas anderes gemessen als Prüfung 1, 3 und 5. In meinem Test mit einer solchen Regel und künstlichen Kursen waren es andere Renditen an 270 von 1004 Tagen. Auch der Blick-in-die-Zukunft-Check vergleicht jetzt, was an dem Tag wirklich gilt, und nicht mehr die Lücke selbst.
+Die zweite Gegenprüfung hat gefunden, dass das vorher nicht einheitlich war. Die Simulation hat an einem Tag mit Lücke verkauft. Die Spur für Prüfung 2 und 4 und der Abendlauf haben gehalten. Bei einer Regel mit Lücken haben Prüfung 2 und 4 deshalb etwas anderes gemessen als Prüfung 1, 3 und 5. In meinem Test mit einer solchen Regel und künstlichen Kursen waren es andere Renditen an 270 von 1004 Tagen. Der Blick-in-die-Zukunft-Check vergleicht den rohen Wert des Tages und zusätzlich das, was an dem Tag wirklich gilt (siehe oben).
 
 Ehrlich dazu: Von den 22 Regeln liefert mit künstlichen Kursen und Standard-Einstellungen keine einzige eine Lücke. Der Fehler hätte erst eine künftige Regel getroffen. Liefert eine Regel mit echten Kursen doch Lücken, rechnet sie jetzt anders als im letzten Lauf. Ihr alter Stand bleibt dann als eigener Versuch im Versuchsbuch.
 
@@ -172,11 +177,17 @@ Der Walk-Forward lernt auf 2, 3 oder 4 Jahren und testet dann ein Jahr. Wie viel
 | 6 bis unter 8 | 3 | 3 bis 4 |
 | ab 8 | 4 | 4 und mehr |
 
+Zusätzlich braucht jede Regel mindestens 4 Jahre Entwicklungsdaten insgesamt, den Vorlauf mitgezählt. Bei einem kurzen Vorlauf reichen 3 nutzbare Jahre also noch nicht.
+
 Im Bericht steht bei Prüfung 1, wie viele Testjahre es geworden sind. Bei weniger als 3 Testjahren steht eine Warnung dabei, denn dann stützen sich alle fünf Prüfungen auf sehr wenige Tage.
 
 Bis zum 20.11.2026 sprang das Lernen bei 7 Jahren Daten von 2 auf 4 Jahre. Die zweite Gegenprüfung hat gezeigt: Ein einziger Tag mehr Daten machte so aus drei Testjahren eines (1763 gegen 1764 Tage Entwicklungsdaten). Weil jeden Tag ein Tag dazukommt, wäre eine Regel von einem Lauf zum nächsten plötzlich auf einer viel kürzeren Strecke gemessen worden. Jetzt wird die Zahl der Testjahre nie kleiner, wenn Daten dazukommen.
 
-Ehrlich dazu: Das ändert, wie Regeln mit kurzer Geschichte geprüft werden. Sie lernen auf weniger Jahren und haben dafür mehr Testjahre. Ihre Punkte können sich dadurch in beide Richtungen verschieben. Mit künstlichen Kursen betrifft es eine der 22 Regeln (Trockenfracht mit BDRY: 3 Lernjahre und 3 Testjahre statt 4 und 2). Regeln mit langer Geschichte lernen weiter auf 4 Jahren, für sie ändert sich nichts.
+Ehrlich dazu: Das ändert, wie Regeln mit kurzer Geschichte geprüft werden, und zwar in beide Richtungen. Ihre Punkte können sich dadurch verschieben.
+
+- Regeln mit 7 bis etwa 9 Jahren Entwicklungsdaten lernen auf weniger Jahren und haben dafür mehr Testjahre. Mit künstlichen Kursen betrifft das eine der 22 Regeln (Trockenfracht mit BDRY: 3 Lernjahre und 3 Testjahre statt 4 und 2).
+- Regeln mit einem Vorlauf unter 252 Tagen und knapp unter 7 Jahren Entwicklungsdaten lernen jetzt auf 3 statt 2 Jahren und haben **ein Testjahr weniger**. Bei 120 Tagen Vorlauf (alternative Daten, Konflikt-Index) sind das 1632 bis 1763 Tage Entwicklungsdaten. Die dritte Gegenprüfung hat darauf hingewiesen. Nach meiner Rechnung mit dem Börsenstart von BDRY (März 2018) liegt die Trockenfracht mit echten Kursen in diesem Bereich: 3 Testjahre statt 4. Nachmessen konnte ich das nicht, weil in der Cloud keine echten Kurse verfügbar sind. Der nächste Gesamt-Lauf zeigt es im Bericht.
+- Regeln mit langer Geschichte lernen weiter auf 4 Jahren, für sie ändert sich nichts.
 
 ### Wie alt die gewählte Einstellung ist
 
@@ -277,9 +288,9 @@ Den Namen schreibst du genau so, wie er im Bericht steht. Das Programm zeigt zue
 
 - **Nur eine Tür:** Mit echten Daten geht der Holdout nur noch über diesen Befehl auf. Die älteren Programme (`validierung_starten.py`, `signale_validieren.py`, `makro_starten.py`, `alternativ.starten`, `geopolitik_starten`) brechen bei `--holdout` mit echten Daten ab. Auch die Lern-Programme `erster_backtest.py` und `backtest_mit_risiko.py` und der Reiter „Backtest & Risiko“ der Oberfläche enden mit echten Kursen am ersten Tag des Holdouts. Sie zeigen SMA 200, und dieselbe Regel steht als „SMA 200 (SPY)“ und „SMA 200 (GLD)“ in der Regel-Zentrale. Mit künstlichen Kursen zeigen sie weiter die ganze Zeit, denn dort gibt es nichts zu schützen.
 - **Nur für freigegebene Regeln:** Wer nicht alle fünf Prüfungen bestanden hat, bekommt den Holdout nicht zu sehen. Sonst würde man ihn für Regeln verbrauchen, die ohnehin nicht handeln dürfen.
-- **Nur einmal je Regel, auch unter anderem Namen:** Jeder Blick steht in `holdout_tresor.json`. Ein zweiter Versuch wird abgelehnt. Die Datei bitte nie löschen, und bei einem Umzug auf einen neuen Rechner muss sie mit (siehe `LAPTOP_EINRICHTEN.md`). Die Sperre hängt nicht nur am Namen, sondern auch daran, was die Regel tut: Zu jedem Blick merkt sich der Tresor die Wochenrenditen der Regel aus der Zeit **vor** dem Holdout. Laufen die Wochenrenditen einer anderen Regel fast genauso (Gleichlauf ab 0,95), gilt sie als dieselbe Wette und bekommt keinen eigenen Blick. Der Gleichlauf ist die Korrelation: 1 heißt völlig gleich, 0 heißt kein Zusammenhang. Ist die erste Regel durchgefallen, wird auch die zweite im nächsten Gesamt-Lauf gesperrt. Im Urteil steht dann zum Beispiel `Holdout NICHT bestanden (als "SMA 200 (GLD)"): gesperrt`.
+- **Nur einmal je Regel, auch unter anderem Namen:** Jeder Blick steht in `holdout_tresor.json`. Ein zweiter Versuch wird abgelehnt. Die Datei bitte nie löschen, und bei einem Umzug auf einen neuen Rechner muss sie mit (siehe `LAPTOP_EINRICHTEN.md`). Die Sperre hängt nicht nur am Namen, sondern auch daran, was die Regel tut. Wie das geht, steht im Abschnitt „Dieselbe Wette unter anderem Namen“ weiter unten.
 - **Der Maßstab steht vorher fest:** Bestanden ist nur, wenn der Sharpe im Holdout über 0 liegt und mindestens halb so hoch ist wie der Sharpe aus den Testjahren. Das ist dieselbe Idee wie bei Prüfung 1.
-- **Durchgefallen heißt gesperrt:** Die Regel verliert die Freigabe und bekommt sie auch in späteren Gesamt-Läufen nicht zurück. Sie schreibt im Schattenbetrieb weiter mit.
+- **Durchgefallen heißt gesperrt:** Die Regel verliert die Freigabe und bekommt sie auch in späteren Gesamt-Läufen nicht zurück. Sie schreibt im Schattenbetrieb weiter mit. Eine Ausnahme ist die Übungsregel (letzter Abschnitt): Sie zählt dann nicht mehr als geprüfte Regel, handelt aber weiter mit Spielgeld, als Übung. Die Tür sagt das vor der Bestätigung und beim Ergebnis.
 - **Zu kurzer Holdout bleibt zu:** Unter 252 Handelstagen sagt die Schlussprüfung nichts, dann wird gar nicht erst geöffnet.
 - **Ein Abbruch mittendrin richtet keinen Schaden an:** Der Blick wird im Tresor vermerkt, bevor gerechnet wird. Danach kommt das Ergebnis in den Tresor, dann in die Freigabe-Liste, und erst zuletzt siehst du es. Bricht das Programm dazwischen ab (Strom weg, Datei gesperrt), startest du denselben Befehl einfach noch einmal. Er rechnet zu Ende oder trägt nach, was fehlt. Es bleibt bei dem einen Blick.
 - **Der Abendlauf schaut selbst in den Tresor:** Eine Regel, die dort als durchgefallen steht, stimmt abends nicht mehr mit, auch wenn die Freigabe-Liste das wegen eines Abbruchs noch nicht weiß.
@@ -288,9 +299,56 @@ Die letzten zwei Punkte hat die zweite Gegenprüfung am 20.11.2026 gefunden. Vor
 
 Aus derselben Gegenprüfung stammen die Zusätze bei „Nur eine Tür“ und „auch unter anderem Namen“. Ehrlich dazu:
 
-- **Der Holdout von SMA 200 war schon zu sehen.** Bis zum 20.11.2026 zeigten `erster_backtest.py`, `backtest_mit_risiko.py` und der Reiter „Backtest & Risiko“ SMA 200 mit echten Kursen bis zum letzten Tag. Bei „SMA 200 (SPY)“ war das genau diese Regel, bei „SMA 200 (GLD)“ war Gold einer von vier Werten in einem Korb. Das lässt sich nicht zurücknehmen. Die Tür sagt es bei diesen beiden Regeln vor der Bestätigung dazu („Nicht blind“), und ihr Ergebnis zählt weniger als bei einer Regel, deren Holdout niemand kannte.
-- **Die Grenze 0,95 ist eine Festlegung.** Gemessen habe ich sie nur mit künstlichen Kursen (fünf Zufallsreihen, jeweils SMA 200 gegen eine andere Regel auf demselben Markt): SMA 190 lief zu 0,98 bis 0,99 gleich, SMA 180 zu 0,97 bis 0,98, SMA 150 zu 0,90 bis 0,95, SMA 50 zu 0,69 bis 0,80 und einfaches Halten zu 0,71 bis 0,83. Eine kleine Änderung an der Einstellung wird also erkannt. SMA 150 ist aber fast dieselbe Idee wie SMA 200 und bekäme trotzdem einen eigenen Blick. Die Sperre fängt Kopien und kleine Abwandlungen ab, mehr nicht.
-- **Alte Blicke kennen nur den Namen.** Ein Blick aus der Zeit vor dem 20.11.2026 hat keine gespeicherten Wochenrenditen. Für ihn gilt die Sperre weiter nur über den genauen Namen. Dasselbe gilt, wenn zwei Regeln weniger als 104 gemeinsame Wochen haben (zwei Jahre): Dann lässt sich der Gleichlauf nicht verlässlich messen.
+**Der Holdout von SMA 200 war schon zu sehen.** Bis zum 20.11.2026 zeigten `erster_backtest.py`, `backtest_mit_risiko.py` und der Reiter „Backtest & Risiko“ SMA 200 mit echten Kursen bis zum letzten Tag. Bei „SMA 200 (SPY)“ war das genau diese Regel, bei „SMA 200 (GLD)“ war Gold einer von vier Werten in einem Korb. Das lässt sich nicht zurücknehmen. Die Tür sagt es bei diesen beiden Regeln vor der Bestätigung dazu („Nicht blind“), und ihr Ergebnis zählt weniger als bei einer Regel, deren Holdout niemand kannte.
+
+### Dieselbe Wette unter anderem Namen
+
+Die dritte Gegenprüfung hat diese Sperre am 20.11.2026 genau untersucht und mehrere Schwächen gefunden. Sie ist danach neu gebaut worden. So arbeitet sie jetzt:
+
+Zu jedem Blick merkt sich der Tresor eine **Spur** der Regel. Das sind ihre Wochenrenditen aus der Zeit **vor** dem Holdout. Eine Spur gibt es für **jede Einstellung** der Regel, und der Tresor weiß, welche davon im Holdout geprüft wurde. Will später eine andere Regel ihren Blick, vergleicht die Tür die Spuren. Das Maß ist der Gleichlauf, also die Korrelation: 1 heißt völlig gleich, 0 heißt kein Zusammenhang. Ab 0,95 gelten zwei Spuren als „fast gleich“.
+
+Eine Regel gilt als **dieselbe Wette** und bekommt keinen eigenen Blick, wenn eines von beidem zutrifft:
+
+1. Ihre gewählte Einstellung läuft fast gleich wie die Einstellung, die damals im Holdout geprüft wurde.
+2. Es ist dieselbe Regel in anderer Verpackung, und sie hat eine der alten Einstellungen gewählt. „Dieselbe Regel“ heißt hier: Jede Einstellung der einen Regel hat in der anderen eine, die fast gleich läuft. Das trifft die Kopie unter neuem Namen, einen Ausschnitt aus der Regel und die Regel mit zusätzlichen Einstellungen. So hilft es nicht, eine durchgefallene Regel umzubenennen und auf eine andere Einstellung zu hoffen. Unter ihrem alten Namen bliebe sie ja auch gesperrt.
+
+Eine **wirklich andere Regel** behält ihren Blick. Das gilt auch, wenn in ihrem Gitter eine einzelne Einstellung steckt, die einer geprüften Regel gleicht (zum Beispiel eine, bei der ihr zweiter Filter nie greift), solange sie selbst eine andere gewählt hat. Vorher reichte ein einziges ähnliches Paar von Einstellungen, und die Sperre traf auch solche Regeln.
+
+**Geerbte Sperren.** Ist die erste Regel durchgefallen, wird auch die zweite im nächsten Gesamt-Lauf gesperrt. Im Urteil steht dann zum Beispiel `Holdout NICHT bestanden (als "SMA 200 (GLD)"): gesperrt`. Diese geerbte Sperre wird in jedem Gesamt-Lauf neu geprüft. Wählt die Regel später eine Einstellung, die etwas anderes tut, fällt die Sperre weg, und im Bericht steht „Geerbte Sperre aufgehoben“. Einen eigenen Blick hatte die Regel ja nie. Die Sperre aus einem **eigenen** Blick bleibt dagegen für immer, egal welche Einstellung die Regel später wählt.
+
+**Was die Spur misst:**
+
+- Die Renditen **vor Kosten** und unabhängig vom Einsatz. Dieselbe Regel mit halbem Einsatz hat dieselbe Spur.
+- **Ohne den Anlauf.** Die Wochen, bevor eine Regel zum ersten Mal etwas tut, zählen nicht mit. Sonst sähe dieselbe Regel schon deshalb anders aus, weil ihre Daten später anfangen.
+- Einstellungen, die nie etwas tun, zählen nicht mit.
+
+**Wenn sich nichts vergleichen lässt, bleibt die Tür im Zweifel zu.** Für einen Vergleich braucht es mindestens 104 gemeinsame Wochen (zwei Jahre), in denen beide Regeln schon handeln. Fehlen sie, oder hat ein alter Eintrag gar keine Spur (Blicke vor dem 20.11.2026), dann gilt: Handeln beide Regeln denselben Markt, und überschneidet sich der Holdout von damals mit dem von heute, bekommt die neue Regel keinen Blick. Ehrlich dazu: Das kann eine wirklich andere Regel treffen. Der umgekehrte Fehler wäre schlimmer, denn dann bekäme dieselbe Wette zwei Blicke.
+
+**Wenn der Tresor fehlt.** Kennt die Freigabe-Liste eine Schlussprüfung, die im Tresor nicht steht (zum Beispiel nach einem Umzug ohne die Datei), dann steht im Bericht des Gesamt-Laufs eine Warnung mit „ACHTUNG“, und die Tür bleibt für alle anderen Regeln zu. Die Sperre über den Namen trägt die Liste weiter, die Spuren stehen aber nur im Tresor. Ausweg 1: die Datei vom alten Rechner zurückkopieren. Ausweg 2: den Gesamt-Lauf starten. Gibt es die Regel noch, baut er ihren Eintrag nach, mit dem Ergebnis aus der Liste und den Spuren aus der Regel von heute. Das steht dann im Bericht.
+
+Ehrlich dazu:
+
+- **Die Grenze 0,95 ist eine Festlegung.** Gemessen habe ich nur mit künstlichen Kursen: 40 Zufallsreihen mit je 5000 Tagen. Geprüft war jeweils SMA 200 mit nur dieser einen Einstellung, und die andere Regel hatte auch nur eine.
+
+| Andere Regel | Gleichlauf, kleinster bis größter Wert | Dieselbe Wette in |
+|---|---|---|
+| SMA 195 | 0,988 bis 0,998 | 40 von 40 Reihen |
+| SMA 190 | 0,967 bis 0,994 | 40 von 40 |
+| SMA 180 | 0,957 bis 0,986 | 40 von 40 |
+| SMA 220 | 0,956 bis 0,992 | 40 von 40 |
+| SMA 170 | 0,940 bis 0,978 | 36 von 40 |
+| SMA 250 | 0,914 bis 0,972 | 25 von 40 |
+| SMA 160 | 0,917 bis 0,965 | 20 von 40 |
+| SMA 150 | 0,899 bis 0,955 | 8 von 40 |
+| SMA 300 | 0,836 bis 0,953 | 2 von 40 |
+| SMA 100 | 0,779 bis 0,919 | 0 von 40 |
+| SMA 50 | 0,696 bis 0,842 | 0 von 40 |
+| einfach halten | 0,650 bis 0,882 | 0 von 40 |
+
+  Eine kleine Änderung an der Einstellung wird also erkannt. SMA 150 ist aber fast dieselbe Idee wie SMA 200 und bekäme in 32 von 40 Reihen trotzdem einen eigenen Blick, wenn beide Regeln nur diese eine Einstellung haben. Hat die geprüfte Regel die drei Einstellungen 150, 200 und 250 (so ist die Grundregel gebaut), dann gilt eine Regel nur mit SMA 150, nur mit SMA 160 oder nur mit SMA 250 in allen 40 Reihen als dieselbe Wette, SMA 300 in 35 von 40, SMA 100 und SMA 50 in keiner.
+- **Eine Regel mit nur einer Einstellung wird streng behandelt.** Sie gilt schon als dieselbe Wette, wenn sie fast gleich läuft wie **irgendeine** Einstellung einer geprüften Regel, auch wenn damals eine andere geprüft wurde. Sie lässt sich von einem Ausschnitt aus dieser Regel nicht unterscheiden, und im Zweifel bleibt die Tür zu. Von den 22 Regeln haben drei nur eine Einstellung: Trend-Korb, Gold-Paket und Prognosemodell.
+- **Die Sperre fängt Versehen ab, keine Absicht.** Wer eine durchgefallene Regel mit Absicht so umbaut, dass ihre Spuren anders aussehen, bekommt einen neuen Blick. Dagegen hilft nur die Regel am Ende dieses Abschnitts: nach einem Durchfallen nicht drehen.
+- **Mit künstlichen Kursen gilt keine der 22 Regeln als dieselbe Wette wie eine andere.** Der höchste Gleichlauf zwischen zwei verschiedenen Regeln lag bei 0,94, also knapp unter der Grenze. 31 der 231 Paare ließen sich dort aber gar nicht vergleichen: Die künstlichen Kurse der Bereiche decken verschiedene Jahre ab, und das Prognosemodell ist mit ihnen in der Entwicklungszeit nie investiert. Mit echten Kursen kann beides anders aussehen, zum Beispiel rechnen dort alle Gold-Regeln auf demselben Goldkurs.
 
 **Wenn sich eine Datei nicht ersetzen lässt:** Unter Windows kann ein anderes Programm eine Datei kurz festhalten (Virenscanner, OneDrive, ein Editor). Das Programm versucht es dann ein paar Mal. Klappt es nicht, sagt es dir, welche Datei gemeint ist. Schließe sie und starte den Lauf noch einmal. Der Gesamt-Lauf schreibt zuerst die Freigabe-Liste und dann den Bericht. So kann im Bericht nie etwas anderes stehen als in der Liste, die abends gilt.
 
@@ -329,5 +387,7 @@ Die Schlüssel stehen in `schluessel.env` im Ordner `trading_ki` (eine Zeile je 
 Weil am 19.11.2026 keine Regel bestanden hat, handelt **SMA 200 (SPY) auf US500 als Übung** mit Spielgeld. Das ist keine Gewinnerwartung, sondern dient dazu, Orders, Spreads, Stops und die Risiko-Schicht echt kennenzulernen. In der Statuszeile steht dann `[UEBUNG: ...]`. Abschalten: in `regeln.py` die Zeile `UEBUNGSREGELN = {"SMA 200 (SPY)"}` durch `UEBUNGSREGELN = set()` ersetzen.
 
 Die Übungsregel entscheidet nur, solange es für ihren Markt **keine** Regel gibt, die die Prüfung bestanden hat. Sobald eine bestandene Regel für denselben Markt da ist, schweigt die Übungsregel: Sie darf eine geprüfte Regel nie überstimmen und auch kein Unentschieden erzeugen. In der Statuszeile steht dann `[Uebungsregel stimmt nicht mit: ...]`. Bis zum 20.11.2026 zählte ihre Stimme gleich viel wie die einer geprüften Regel.
+
+**Übungsregel und Schlussprüfung:** Besteht die Übungsregel einmal die fünf Prüfungen und fällt dann in der Schlussprüfung durch, zählt sie nicht mehr als geprüfte Regel. Sie handelt aber weiter als Übung, solange ihr Name in `UEBUNGSREGELN` steht. Die Tür sagt das vor der Bestätigung und beim Ergebnis. Bis zum 20.11.2026 stand dort nur „bleibt gesperrt“, und das stimmte für diese eine Regel nicht.
 
 Im Protokoll `regeln_stimmen.csv` steht die Übungsregel mit `freigegeben = 0` und `uebung = 1`, im Schatten-Bericht mit „Uebung“. Bis zum 20.11.2026 stand sie dort als freigegeben und war von einer Regel, die die Prüfung bestanden hat, nicht zu unterscheiden.
