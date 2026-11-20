@@ -236,6 +236,51 @@ class TestPaperTrading(unittest.TestCase):
             rg.QUELLEN.clear()
             rg.QUELLEN.update(alt[1])
 
+    def test_im_holdout_durchgefallene_regel_stimmt_abends_nicht_mit_auch_wenn_die_liste_es_nicht_weiss(self):
+        """Fund der zweiten Gegenpruefung: Bricht die Schlusspruefung zwischen Tresor und Freigabe-Liste ab,
+        stand die durchgefallene Regel weiter als freigegeben in der Liste, und der Abendlauf hat sie
+        gehandelt. Jetzt schaut der Abendlauf selbst in den Tresor."""
+        import contextlib, io, tempfile
+        from pathlib import Path
+
+        import validierung as v
+
+        heute = dt.date.today().isoformat()
+        eintrag = {"freigegeben": True, "ziel": "GLD", "mt5": "XAUUSD", "handelbar": True, "params": {"sma": 200}}
+        alt = rg.freigabe_laden, dict(rg.QUELLEN), rg.ORDNER
+        rg.freigabe_laden = lambda *a, **k: {"geprueft_am": heute + "T10:00", "regeln": {"SMA 200 (GLD)": eintrag}}
+        rg.QUELLEN.clear()
+        rg.QUELLEN["Grundregel"] = lambda demo: rg._grundregel(True)
+        try:
+            with tempfile.TemporaryDirectory() as ordner:
+                rg.ORDNER = Path(ordner)
+
+                def frage():
+                    puffer = io.StringIO()
+                    with contextlib.redirect_stdout(puffer):
+                        entscheidungen, stimmen = pt.regel_entscheidungen(["XAUUSD"])
+                    return entscheidungen["XAUUSD"], stimmen, puffer.getvalue()
+
+                e, stimmen, text = frage()                       # ohne Tresor: die Freigabe zaehlt
+                self.assertTrue(any(z["freigegeben"] for z in stimmen if z["regel"] == "SMA 200 (GLD)"))
+                self.assertNotIn("Holdout", text)
+                v.HoldoutTresor(Path(ordner) / rg.TRESOR).oeffnen("SMA 200 (GLD)", {"sma": 200}, "2024-01-02", {
+                    "tuer": rg.TUER, "am": "2026-11-20 12:00", "sharpe": 0.1, "bestanden": False})
+                e, stimmen, text = frage()
+                self.assertIs(e.investiert, False)
+                self.assertEqual(e.text, "keine freigegebene Regel")
+                self.assertFalse(any(z["freigegeben"] for z in stimmen if z["regel"] == "SMA 200 (GLD)"))
+                self.assertIn("In der Schlusspruefung (Holdout) durchgefallen", text)
+                # Ein beschaedigter Tresor haelt den Abendlauf nicht auf, wird aber gemeldet
+                (Path(ordner) / rg.TRESOR).write_text("{kaputt", encoding="utf-8")
+                e, stimmen, text = frage()
+                self.assertIn("ist nicht lesbar", text)
+                self.assertTrue(any(z["freigegeben"] for z in stimmen if z["regel"] == "SMA 200 (GLD)"))
+        finally:
+            rg.freigabe_laden, rg.ORDNER = alt[0], alt[2]
+            rg.QUELLEN.clear()
+            rg.QUELLEN.update(alt[1])
+
     def _position(self, **k):
         return NS(**{**dict(symbol="US500", magic=pt.MAGIC, volume=0.5, price_open=4000, sl=3800, tp=0,
                             price_current=4100, ticket=7), **k})

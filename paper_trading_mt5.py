@@ -218,6 +218,13 @@ def regel_entscheidungen(symbole: list[str]) -> tuple[dict, list[dict]]:
             print(f"  ACHTUNG: Freigabe verfallen (seit ueber {rg.MAX_TAGE_OHNE_PRUEFUNG} Tagen nicht neu geprueft): "
                   f"{', '.join(verfallen)}")
             print("           Diese Regeln stimmen nicht mehr mit. Neu pruefen:  python regeln_pruefen.py")
+        # Wer in der Schlusspruefung (Holdout) durchgefallen ist, handelt nicht - auch wenn die Liste das
+        # noch nicht weiss, weil die Schlusspruefung vor dem zweiten Speicherschritt abgebrochen ist
+        freigabe, gesperrt = rg.holdout_sperren(freigabe)
+        if gesperrt:
+            print(f"  ACHTUNG: In der Schlusspruefung (Holdout) durchgefallen, stimmt nicht mehr mit: "
+                  f"{', '.join(gesperrt)}")
+            print("           Die Freigabe-Liste wusste das noch nicht. Nachtragen:  python regeln_pruefen.py")
     regeln, hinweise = rg.sammeln()
     for h in hinweise:
         if h.regeln == "alle":                       # ein ganzer Bereich konnte nicht geladen werden

@@ -53,6 +53,9 @@ import validierung as v
 ORDNER = Path(__file__).parent
 FREIGABE_DATEI = ORDNER / "regeln_freigabe.json"
 FREIGABE_DEMO = ORDNER / "regeln_freigabe_demo.json"   # Demo-Laeufe geben NIE echte Freigaben
+TRESOR = "holdout_tresor.json"       # merkt sich jeden Blick in den Holdout (liegt neben der Freigabe-Liste)
+TRESOR_DEMO = "holdout_tresor_demo.json"
+TUER = "regeln_pruefen"              # so sind im Tresor die Blicke markiert, die ueber die eine Tuer gingen
 HYPOTHESEN_DATEI = ORDNER / "HYPOTHESEN.md"            # ohne Eintrag dort wird eine Regel nicht geprueft
 
 # Yahoo-Symbol (womit geprueft wird) -> MT5-Symbol (womit gehandelt wird)
@@ -472,6 +475,52 @@ def freigabe_heute(freigabe: dict, heute: dt.date | None = None) -> tuple[dict, 
         return freigabe, []
     regeln = {n: ({**e, "freigegeben": False} if n in verfallen else e) for n, e in freigabe["regeln"].items()}
     return {**freigabe, "regeln": regeln}, verfallen
+
+
+def _erste_blicke(tresor: Path) -> dict[str, dict]:
+    """Regelname -> ihr ERSTER Eintrag im Tresor, der ueber die eine Tuer ging (ganzer Eintrag)."""
+    erste = {}
+    for eintrag in v.HoldoutTresor(tresor).bisherige_blicke():
+        if eintrag.get("ergebnis", {}).get("tuer") == TUER and eintrag["strategie"] not in erste:
+            erste[eintrag["strategie"]] = eintrag
+    return erste
+
+
+def holdout_blicke(tresor: Path) -> dict[str, dict]:
+    """Regelname -> Ergebnis ihrer Schlusspruefung, gelesen aus dem Tresor.
+    Es zaehlt immer der ERSTE Blick: Nur der ist ein ehrlicher Test. Ein Blick, der nur begonnen wurde
+    (noch kein Ergebnis gespeichert), zaehlt hier nicht mit: siehe holdout_begonnen()."""
+    return {name: {k: w for k, w in eintrag["ergebnis"].items() if k != "tuer"}
+            for name, eintrag in _erste_blicke(tresor).items() if "bestanden" in eintrag["ergebnis"]}
+
+
+def holdout_begonnen(tresor: Path) -> dict[str, dict]:
+    """Regelname -> Tresor-Eintrag eines Blicks, der bestaetigt und vermerkt wurde, dessen Ergebnis aber
+    nie gespeichert (und nie angezeigt) wurde: Das Programm ist beim Rechnen abgebrochen."""
+    return {name: eintrag for name, eintrag in _erste_blicke(tresor).items()
+            if "bestanden" not in eintrag["ergebnis"]}
+
+
+def holdout_sperren(freigabe: dict, tresor: Path | None = None, melde=print) -> tuple[dict, list[str]]:
+    """Die Freigabe-Liste so, wie sie nach dem TRESOR gilt: Wer in der Schlusspruefung durchgefallen ist,
+    zaehlt nicht als freigegeben, auch wenn die Liste das (noch) nicht weiss.
+
+    Wozu: Die Schlusspruefung speichert in zwei Schritten, erst den Tresor, dann die Liste. Bricht sie
+    dazwischen ab (Strom weg, Datei gesperrt), stuende eine durchgefallene Regel weiter als freigegeben
+    in der Liste, und der Abendlauf wuerde sie handeln. Die Datei selbst bleibt unveraendert.
+    Rueckgabe: (Liste, Namen der so gesperrten Regeln)."""
+    tresor = tresor or ORDNER / TRESOR
+    try:
+        durchgefallen = {n for n, h in holdout_blicke(tresor).items() if not h["bestanden"]}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as ex:
+        melde(f"  HINWEIS: {Path(tresor).name} ist nicht lesbar ({type(ex).__name__}). Die Sperren aus der "
+              "Schlusspruefung konnten nicht nachgesehen werden.")
+        return freigabe, []
+    gesperrt = [n for n, e in freigabe.get("regeln", {}).items() if e.get("freigegeben") and n in durchgefallen]
+    if not gesperrt:
+        return freigabe, []
+    regeln = {n: ({**e, "freigegeben": False} if n in gesperrt else e) for n, e in freigabe["regeln"].items()}
+    return {**freigabe, "regeln": regeln}, gesperrt
 
 
 def stimmen_heute(regeln: list[Regel], freigabe: dict, heute: pd.Timestamp | None = None) -> list[dict]:

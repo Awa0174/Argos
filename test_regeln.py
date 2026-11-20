@@ -6,6 +6,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import pandas as pd
 
@@ -1016,6 +1017,102 @@ class TestHoldoutTuer(unittest.TestCase):
         (self.d / rp.TRESOR).unlink()
         self.assertIsNone(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN"))
         self.assertFalse((self.d / rp.TRESOR).exists())
+
+    def nicht_ersetzbar(self, dateiname, wie_oft=1):
+        """Ersatz fuer validierung.schreibe_sicher: Diese eine Datei laesst sich (wie_oft-mal) nicht ersetzen,
+        so wie unter Windows, wenn ein anderes Programm sie gerade festhaelt."""
+        echt, rest = v.schreibe_sicher, [wie_oft]
+
+        def schreiben(pfad, text):
+            if Path(pfad).name == dateiname and rest[0] > 0:
+                rest[0] -= 1
+                raise PermissionError(f"{dateiname} laesst sich nicht ersetzen")
+            return echt(pfad, text)
+        return mock.patch.object(v, "schreibe_sicher", schreiben)
+
+    def test_abbruch_vor_dem_speichern_der_liste_laesst_keine_durchgefallene_regel_handeln(self):
+        """Fund der zweiten Gegenpruefung: Erst wurde der Tresor geschrieben, dann die Freigabe-Liste. Scheiterte
+        der zweite Schritt, blieb eine durchgefallene Regel freigegeben, der Abendlauf handelte sie weiter,
+        und ein zweiter Aufruf sagte nur 'schon geoeffnet' und reparierte nichts."""
+        self.freigabe(sharpe_test=1.4)                           # der Holdout bringt nur etwa 0,50: faellt durch
+        with self.nicht_ersetzbar("f.json"), self.assertRaises(PermissionError):
+            rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")
+        self.assertFalse(rg.holdout_blicke(self.d / rp.TRESOR)[self.NAME]["bestanden"])     # der Tresor weiss es
+        self.assertTrue(self.gespeichert()["freigegeben"])       # die Liste noch nicht
+        self.assertNotIn("ERGEBNIS", "\n".join(rp.bericht))      # und niemand hat das Ergebnis gesehen
+        # Der Abendlauf schaut auch in den Tresor: Die Regel gilt dort nicht mehr als freigegeben
+        liste, gesperrt = rg.holdout_sperren(rg.freigabe_laden(self.d / "f.json"), self.d / rp.TRESOR)
+        self.assertEqual(gesperrt, [self.NAME])
+        self.assertFalse(liste["regeln"][self.NAME]["freigegeben"])
+        self.assertEqual(rg.erwartete_regeln(liste).get("XAUUSD", []), [])
+        # Der zweite Aufruf rechnet nichts und fragt nichts, traegt das Ergebnis aber nach und zeigt es
+        with mock.patch.object(v, "simuliere", side_effect=AssertionError("darf nicht neu rechnen")):
+            h = rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: self.fail("darf nicht noch einmal fragen"))
+        self.assertFalse(h["bestanden"])
+        e = self.gespeichert()
+        self.assertFalse(e["freigegeben"])
+        self.assertIn("Holdout NICHT bestanden", e["urteil"])
+        self.assertEqual(e["holdout"], h)
+        text = "\n".join(rp.bericht)
+        self.assertIn("nachgetragen", text)
+        self.assertIn("NICHT BESTANDEN", text)
+        self.assertEqual(len(v.HoldoutTresor(self.d / rp.TRESOR).bisherige_blicke()), 1)
+        # Danach ist er wie immer zu
+        self.assertIsNone(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN"))
+
+    def test_abbruch_beim_rechnen_wird_beim_naechsten_mal_zu_ende_gebracht(self):
+        """Der Blick steht im Tresor, BEVOR gerechnet wird. Bricht das Rechnen ab, gibt es kein Ergebnis und
+        niemand hat eines gesehen. Der naechste Aufruf rechnet zu Ende, und es bleibt bei EINEM Eintrag."""
+        self.freigabe(sharpe_test=0.6)
+        with mock.patch.object(v, "simuliere", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")
+        tresor = self.d / rp.TRESOR
+        self.assertEqual(list(rg.holdout_begonnen(tresor)), [self.NAME])
+        self.assertEqual(rg.holdout_blicke(tresor), {})          # kein Ergebnis, also auch keine Sperre
+        self.assertEqual(rg.holdout_sperren(rg.freigabe_laden(self.d / "f.json"), tresor)[1], [])
+        self.assertNotIn("holdout", self.gespeichert())
+        h = rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")
+        self.assertTrue(h["bestanden"])
+        self.assertIn("begonnen, aber nicht zu Ende gebracht", "\n".join(rp.bericht))
+        blicke = v.HoldoutTresor(tresor).bisherige_blicke()
+        self.assertEqual(len(blicke), 1)
+        self.assertEqual(blicke[0]["ergebnis"]["sharpe"], h["sharpe"])
+        self.assertEqual(rg.holdout_begonnen(tresor), {})
+        self.assertEqual(self.gespeichert()["holdout"], h)
+
+    def test_laesst_sich_der_tresor_nicht_schreiben_wird_gar_nicht_erst_gerechnet(self):
+        """Sonst gaebe es ein Ergebnis ohne dauerhaften Eintrag, und die Tuer ginge spaeter noch einmal auf."""
+        self.freigabe(sharpe_test=0.6)
+        with self.nicht_ersetzbar(rp.TRESOR), \
+                mock.patch.object(v, "simuliere", side_effect=AssertionError("darf nicht rechnen")):
+            self.assertIsNone(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN"))
+        self.assertFalse((self.d / rp.TRESOR).exists())
+        self.assertNotIn("holdout", self.gespeichert())
+        self.assertIn("Der Holdout bleibt ZU", "\n".join(rp.bericht))
+
+    def test_gesamt_lauf_schreibt_erst_die_liste_und_dann_den_bericht(self):
+        """Fund der zweiten Gegenpruefung: Der Bericht wurde zuerst geschrieben. Liess sich die Liste dann nicht
+        ersetzen, sagte der Bericht 'Freigegeben: KEINE', waehrend die alte Liste mit der alten Freigabe
+        liegen blieb und abends weiter galt."""
+        self.freigabe(sharpe_test=0.6)
+        (self.d / "regeln_bericht.txt").write_text("alter Bericht", encoding="utf-8")
+        with self.nicht_ersetzbar("f.json"), self.assertRaises(SystemExit) as abbruch:
+            rp.main(["--zufall", "10"])
+        self.assertIn("Die alte Freigabe-Liste gilt weiter", str(abbruch.exception))
+        self.assertTrue(self.gespeichert()["freigegeben"])       # die alte Liste, unveraendert
+        self.assertEqual((self.d / "regeln_bericht.txt").read_text(encoding="utf-8"), "alter Bericht")
+        # Umgekehrt: Laesst sich nur der Bericht nicht schreiben, ist die Liste trotzdem neu
+        echt = Path.write_text
+
+        def nur_der_bericht_ist_offen(pfad, *args, **kwargs):
+            if pfad.name.startswith("regeln_bericht"):
+                raise PermissionError("Datei offen")
+            return echt(pfad, *args, **kwargs)
+        with mock.patch.object(Path, "write_text", nur_der_bericht_ist_offen):
+            inhalt = rp.main(["--zufall", "10"])
+        self.assertEqual(self.gespeichert()["punkte"], inhalt["regeln"][self.NAME]["punkte"])
+        self.assertEqual(json.loads((self.d / "f.json").read_text(encoding="utf-8"))["geprueft_am"],
+                         inhalt["geprueft_am"])
 
     def test_ohne_freigabe_bleibt_er_zu_und_es_wird_nichts_geladen(self):
         self.freigabe(sharpe_test=0.6, frei=False)

@@ -36,6 +36,7 @@ import inspect
 import json
 import math
 import os
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from statistics import NormalDist
@@ -340,13 +341,32 @@ def teile_holdout(daten: dict[str, pd.DataFrame], anteil: float = 0.2):
     return entwicklung, start
 
 
+ERSETZEN_VERSUCHE = 5            # so oft wird das Ersetzen einer Datei versucht ...
+ERSETZEN_PAUSE = 0.4             # ... mit so vielen Sekunden Pause dazwischen
+
+
 def schreibe_sicher(pfad: str | Path, text: str) -> None:
     """Datei so schreiben, dass nie eine halbe Datei zurueckbleibt: erst in eine Nachbardatei,
-    dann in einem Schritt umbenennen. Bricht das Programm mittendrin ab, bleibt die alte Datei heil."""
+    dann in einem Schritt umbenennen. Bricht das Programm mittendrin ab, bleibt die alte Datei heil.
+
+    Unter Windows scheitert das Umbenennen, solange ein anderes Programm die Datei festhaelt (Virenscanner,
+    OneDrive, ein Editor). Kurze Sperren gehen von selbst vorbei, deshalb wird es ein paar Mal versucht.
+    Klappt es dann immer noch nicht, kommt eine Meldung, die sagt, was zu tun ist."""
     pfad = Path(pfad)
     neu = pfad.with_name(pfad.name + ".neu")
     neu.write_text(text, encoding="utf-8")
-    os.replace(neu, pfad)
+    for versuch in range(ERSETZEN_VERSUCHE):
+        try:
+            os.replace(neu, pfad)
+            return
+        except PermissionError as fehler:
+            grund = fehler
+            if versuch < ERSETZEN_VERSUCHE - 1:
+                time.sleep(ERSETZEN_PAUSE)
+    raise PermissionError(
+        f"{pfad.name} laesst sich nicht ersetzen. Vermutlich haelt ein anderes Programm die Datei offen "
+        f"(Editor, Excel, Virenscanner, OneDrive). Bitte dort schliessen und den Lauf wiederholen. "
+        f"Die alte Datei ist unveraendert, der neue Inhalt liegt in {neu.name}.") from grund
 
 
 def _fuer_json(wert):
@@ -400,6 +420,24 @@ class HoldoutTresor:
         })
         schreibe_sicher(self.pfad, json.dumps(eintraege, indent=2, ensure_ascii=False))
         return warnungen
+
+    def nachtragen(self, strategie_name: str, ergebnis: dict, tuer: str, params: dict | None = None,
+                   holdout_start=None) -> bool:
+        """Das Ergebnis in den ERSTEN Eintrag dieser Regel schreiben, der ueber diese Tuer ging. So laesst
+        sich ein Blick zuerst als 'begonnen' eintragen und das Ergebnis danach ergaenzen: Dann gibt es nie
+        ein Ergebnis ohne Eintrag. params und holdout_start: womit am Ende wirklich gerechnet wurde.
+        Rueckgabe: ob ein Eintrag gefunden wurde."""
+        eintraege = self._lesen()
+        for e in eintraege:
+            if e["strategie"] == strategie_name and e.get("ergebnis", {}).get("tuer") == tuer:
+                e["ergebnis"] = {k: _fuer_json(w) for k, w in ergebnis.items()}
+                if params is not None:
+                    e["params"] = params
+                if holdout_start is not None:
+                    e["holdout_start"] = str(holdout_start)[:10]
+                schreibe_sicher(self.pfad, json.dumps(eintraege, indent=2, ensure_ascii=False))
+                return True
+        return False
 
 
 HOLDOUT_NUR_EINE_TUER = (

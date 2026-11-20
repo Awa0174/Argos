@@ -70,9 +70,9 @@ MAX_TAGE_OHNE_PRUEFUNG = rg.MAX_TAGE_OHNE_PRUEFUNG   # so lange bleibt eine Frei
 OHNE_MELDUNG = "Regel wurde nicht gefunden, keine Quelle hat einen Ausfall gemeldet"
 
 # --- Schlusspruefung auf dem Holdout (alles hier ist VOR dem ersten Blick festgelegt) ---
-TRESOR = "holdout_tresor.json"       # merkt sich jeden Blick in den Holdout (liegt lokal)
-TRESOR_DEMO = "holdout_tresor_demo.json"
-TUER = "regeln_pruefen"              # so sind im Tresor die Blicke markiert, die ueber diese Tuer gingen
+TRESOR = rg.TRESOR                    # merkt sich jeden Blick in den Holdout (liegt lokal)
+TRESOR_DEMO = rg.TRESOR_DEMO
+TUER = rg.TUER                        # so sind im Tresor die Blicke markiert, die ueber diese Tuer gingen
 HOLDOUT_MIN_TAGE = 252               # ist der Holdout kuerzer, sagt er nichts: dann bleibt er lieber zu
 HOLDOUT_SHARPE_ANTEIL = 0.5          # so viel vom Sharpe der Testjahre muss im Holdout uebrig bleiben
 HOLDOUT_WORT = "OEFFNEN"             # dieses Wort tippt man zur Bestaetigung
@@ -356,14 +356,8 @@ def vergessen(name: str, demo: bool = False) -> dict | None:
 
 
 def holdout_blicke(tresor: Path) -> dict[str, dict]:
-    """Regelname -> Ergebnis ihrer Schlusspruefung, gelesen aus dem Tresor.
-    Es zaehlt immer der ERSTE Blick: Nur der ist ein ehrlicher Test."""
-    blicke = {}
-    for eintrag in v.HoldoutTresor(tresor).bisherige_blicke():
-        e = eintrag.get("ergebnis", {})
-        if e.get("tuer") == TUER and eintrag["strategie"] not in blicke:
-            blicke[eintrag["strategie"]] = {k: w for k, w in e.items() if k != "tuer"}
-    return blicke
+    """Regelname -> Ergebnis ihrer Schlusspruefung, gelesen aus dem Tresor (siehe regeln.holdout_blicke)."""
+    return rg.holdout_blicke(tresor)
 
 
 def holdout_eintragen(e: dict, h: dict) -> None:
@@ -384,6 +378,31 @@ def holdout_eintragen(e: dict, h: dict) -> None:
 def _bleibt_zu(grund: str) -> None:
     sag(f"\n  Der Holdout bleibt ZU: {grund}")
     sag("  Es wurde nichts gerechnet und nichts gespeichert.")
+
+
+def _holdout_zeigen(h: dict, vergleich: str, warnungen: list[str], demo: bool, gespeichert: str) -> None:
+    """Ergebnis einer Schlusspruefung anzeigen und an holdout_bericht.txt anhaengen. Das passiert immer
+    ZULETZT: Erst wenn Tresor und Freigabe-Liste stimmen, bekommt jemand das Ergebnis zu sehen."""
+    sag(f"\n  ERGEBNIS: Sharpe im Holdout {h['sharpe']:.2f} (noetig waren mehr als 0 und mindestens "
+        f"{h['noetig']:.2f})  ->  {'BESTANDEN' if h['bestanden'] else 'NICHT BESTANDEN'}")
+    sag(f"            Rendite pro Jahr {h['cagr']:+.1%}, groesster Rueckgang {h['maxdd']:.1%}.   {vergleich}")
+    if h["bestanden"]:
+        sag("  Die Regel bleibt freigegeben. Das ist KEIN Gewinnversprechen: Es heisst nur, dass sie auch auf")
+        sag("  Daten, die beim Bauen und Pruefen niemand gesehen hat, nicht zusammengebrochen ist.")
+    else:
+        sag("  Die Regel verliert ihre Freigabe und bleibt gesperrt. Im Schattenbetrieb schreibt sie weiter mit.")
+        sag("  Bitte jetzt NICHT an der Regel drehen und noch einmal schauen: Dann waere der Holdout nur noch")
+        sag("  eine weitere Stellschraube. Ehrlich ist ab hier nur noch neue Zeit (python schatten_auswerten.py).")
+    for w in warnungen:
+        sag(f"  Hinweis vom Tresor: {w}")
+    name_bericht = "holdout_bericht_demo.txt" if demo else "holdout_bericht.txt"
+    try:
+        with (rg.ORDNER / name_bericht).open("a", encoding="utf-8") as f:
+            f.write("\n".join(bericht) + "\n")
+        print(f"\nGespeichert: {gespeichert} und {name_bericht}")
+    except OSError as ex:                             # der Bericht ist nur eine Kopie fuer dich zum Nachlesen
+        print(f"\nGespeichert: {gespeichert}. {name_bericht} liess sich nicht schreiben ({type(ex).__name__}), "
+              "das Ergebnis ist trotzdem sicher gespeichert.")
 
 
 def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str] | None = None) -> dict | None:
@@ -415,7 +434,18 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
         return _bleibt_zu(f'Eine Regel mit genau dem Namen "{name}" steht nicht in {datei.name}. '
                           f"Freigegeben sind: {', '.join(frei) if frei else 'keine'}.")
     e = eintraege[name]
-    frueher = holdout_blicke(tresor).get(name) or e.get("holdout")
+    blick = holdout_blicke(tresor).get(name)
+    if blick and not e.get("holdout"):
+        # Der Blick steht im Tresor, fehlt aber in der Liste: Der Lauf damals ist zwischen den zwei
+        # Speicherschritten abgebrochen. Jetzt nachtragen - sonst bliebe eine durchgefallene Regel freigegeben.
+        holdout_eintragen(e, blick)
+        v.schreibe_sicher(datei, json.dumps(freigabe, indent=2, ensure_ascii=False))
+        sag(f"  Der Holdout wurde fuer diese Regel schon am {blick['am']} geoeffnet. Das Ergebnis stand im Tresor,")
+        sag(f"  fehlte aber in {datei.name}: Der Lauf damals ist vor dem zweiten Speichern abgebrochen.")
+        sag("  Es ist jetzt nachgetragen. Gerechnet wurde nichts neu.")
+        _holdout_zeigen(blick, f"Sharpe des Vergleichs: {blick['sharpe_vergleich']:.2f}.", [], demo, datei.name)
+        return blick
+    frueher = blick or e.get("holdout")
     if frueher:
         ausgang = "bestanden" if frueher["bestanden"] else "nicht bestanden"
         return _bleibt_zu(f"Er wurde fuer diese Regel schon am {frueher['am']} geoeffnet (Sharpe "
@@ -448,6 +478,7 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
                           f"Schlusspruefung nichts, und der eine Blick waere verschenkt.")
     params = e.get("params") or regel.standard
     noetig = max(0.0, HOLDOUT_SHARPE_ANTEIL * float(sharpe_test))
+    begonnen = rg.holdout_begonnen(tresor).get(name)     # Blick vermerkt, aber nie ein Ergebnis gespeichert
 
     # ---- 2. Zeigen, was passiert, und bestaetigen lassen ----
     sag(f"  Regel:        {name}   [{regel.bereich}, handelt {', '.join(regel.maerkte)}], Parameter {params}")
@@ -462,8 +493,13 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
     sag("                Auch diese Pruefung kann also eine gute Regel ablehnen oder eine schlechte durchlassen.")
     sag("  Folgen:       Faellt die Regel durch, verliert sie die Freigabe und bleibt gesperrt.")
     sag("                Das geht nur EINMAL. Danach ist der Holdout fuer diese Regel verbraucht.")
+    if begonnen:
+        sag(f"  Hinweis:      Dieser Blick wurde schon am {begonnen['zeit']} begonnen, aber nicht zu Ende gebracht.")
+        sag("                Damals wurde kein Ergebnis gespeichert und keines angezeigt. Er wird jetzt zu Ende")
+        sag("                gerechnet und zaehlt weiter als der eine Blick.")
     for blick in v.HoldoutTresor(tresor).bisherige_blicke()[-3:]:
-        sag(f"  Schon geoeffnet: {blick['zeit']} fuer {blick['strategie']}")
+        if blick is not begonnen and not (begonnen and blick["strategie"] == name):
+            sag(f"  Schon geoeffnet: {blick['zeit']} fuer {blick['strategie']}")
     sag(f"\n  Wenn du sicher bist: Tippe {HOLDOUT_WORT} und druecke Enter. Alles andere bricht ab.")
     try:
         antwort = eingabe("  > ")
@@ -472,7 +508,16 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
     if antwort.strip().upper() not in (HOLDOUT_WORT, "\u00d6FFNEN"):
         return _bleibt_zu("nicht bestaetigt.")
 
-    # ---- 3. Rechnen (Regel mit den freigegebenen Parametern, Kosten wie immer) und sofort speichern ----
+    # ---- 3. Erst den Blick im Tresor vermerken, dann rechnen (Regel mit den freigegebenen Parametern,
+    #         Kosten wie immer), dann das Ergebnis speichern, ZULETZT zeigen. So gibt es nie ein Ergebnis
+    #         ohne Eintrag, und niemand sieht ein Ergebnis, das nicht gespeichert ist. ----
+    tresor_buch, warnungen = v.HoldoutTresor(tresor), []
+    if not begonnen:
+        try:
+            warnungen = tresor_buch.oeffnen(name, params, start, {
+                "tuer": TUER, "status": "begonnen", "am": dt.datetime.now().strftime("%Y-%m-%d %H:%M")})
+        except OSError as ex:                        # Tresor nicht beschreibbar: dann lieber gar nicht schauen
+            return _bleibt_zu(str(ex))
     r = v.simuliere(regel.daten, regel.strategie(regel.daten, params), KOSTEN).renditen.loc[start:]
     if regel.vergleich is not None:
         g_vergleich, vergleich_name = regel.vergleich(regel.daten, regel.standard), regel.vergleich_name or "Vergleich"
@@ -487,28 +532,12 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
          "bis": str(r.index[-1].date()), "tage": len(r), "sharpe": round(sharpe, 3), "noetig": round(noetig, 3),
          "bestanden": bestanden, "cagr": round(float(k["CAGR"]), 4), "maxdd": round(float(k["MaxDD"]), 4),
          "sharpe_vergleich": round(float(kh["Sharpe"]), 3)}
-    warnungen = v.HoldoutTresor(tresor).oeffnen(name, params, start, {"tuer": TUER, **h})   # zuerst der Tresor
+    tresor_buch.nachtragen(name, {"tuer": TUER, **h}, TUER, params, start)     # zuerst der Tresor ...
     freigabe = rg.freigabe_laden(datei)
     holdout_eintragen(freigabe["regeln"][name], h)
-    v.schreibe_sicher(datei, json.dumps(freigabe, indent=2, ensure_ascii=False))
-
-    sag(f"\n  ERGEBNIS: Sharpe im Holdout {sharpe:.2f} (noetig waren mehr als 0 und mindestens {noetig:.2f})  ->  "
-        f"{'BESTANDEN' if bestanden else 'NICHT BESTANDEN'}")
-    sag(f"            Rendite pro Jahr {k['CAGR']:+.1%}, groesster Rueckgang {k['MaxDD']:.1%}.   "
-        f"Zum Vergleich {vergleich_name}: Sharpe {kh['Sharpe']:.2f}, Rendite pro Jahr {kh['CAGR']:+.1%}.")
-    if bestanden:
-        sag("  Die Regel bleibt freigegeben. Das ist KEIN Gewinnversprechen: Es heisst nur, dass sie auch auf")
-        sag("  Daten, die beim Bauen und Pruefen niemand gesehen hat, nicht zusammengebrochen ist.")
-    else:
-        sag("  Die Regel verliert ihre Freigabe und bleibt gesperrt. Im Schattenbetrieb schreibt sie weiter mit.")
-        sag("  Bitte jetzt NICHT an der Regel drehen und noch einmal schauen: Dann waere der Holdout nur noch")
-        sag("  eine weitere Stellschraube. Ehrlich ist ab hier nur noch neue Zeit (python schatten_auswerten.py).")
-    for w in warnungen:
-        sag(f"  Hinweis vom Tresor: {w}")
-    name_bericht = "holdout_bericht_demo.txt" if demo else "holdout_bericht.txt"
-    with (rg.ORDNER / name_bericht).open("a", encoding="utf-8") as f:
-        f.write("\n".join(bericht) + "\n")
-    print(f"\nGespeichert: {tresor.name}, {datei.name} und {name_bericht}")
+    v.schreibe_sicher(datei, json.dumps(freigabe, indent=2, ensure_ascii=False))     # ... dann die Liste
+    _holdout_zeigen(h, f"Zum Vergleich {vergleich_name}: Sharpe {kh['Sharpe']:.2f}, Rendite pro Jahr "
+                       f"{kh['CAGR']:+.1%}.", warnungen, demo, f"{tresor.name}, {datei.name}")
     return h
 
 
@@ -527,7 +556,11 @@ def main(argv=None):
             a.error("--holdout, --vergessen und --nur passen nicht zusammen")
         if args.vergessen is not None:
             return vergessen(args.vergessen, args.demo)
-        return holdout_oeffnen(args.holdout, args.demo)
+        try:
+            return holdout_oeffnen(args.holdout, args.demo)
+        except PermissionError as ex:                # eine Datei liess sich nicht ersetzen (Windows-Sperre)
+            raise SystemExit(f"\nAbbruch: {ex}\nStarte den Befehl danach einfach noch einmal. Es wird nichts "
+                             "doppelt gezaehlt: Was schon im Tresor steht, wird nur nachgetragen.") from ex
     bericht.clear()
 
     sag(f"Regel-Pruefung {dt.datetime.now():%Y-%m-%d %H:%M}, Daten: "
@@ -660,11 +693,22 @@ def main(argv=None):
               "deflated_huerde": round(huerde, 3),
               "regeln": ergebnisse, "hinweise": [h.__dict__ for h in hinweise]}
     name = "regeln_bericht_demo.txt" if args.demo else "regeln_bericht_teil.txt" if teil_lauf else "regeln_bericht.txt"
-    (rg.ORDNER / name).write_text("\n".join(bericht), encoding="utf-8")
+    # Erst die Freigabe-Liste, dann der Bericht: Der Abendlauf liest die Liste. Stuende im Bericht schon
+    # "Freigegeben: KEINE", waehrend die alte Liste liegen bleibt, wuerde der Bericht luegen.
+    if not teil_lauf:
+        try:
+            v.schreibe_sicher(datei, json.dumps(inhalt, indent=2, ensure_ascii=False))
+        except PermissionError as ex:
+            raise SystemExit(f"\nAbbruch: {ex}\nDie alte Freigabe-Liste gilt weiter. {name} wurde NICHT neu "
+                             "geschrieben, damit Bericht und Liste zusammenpassen.") from ex
+    try:
+        (rg.ORDNER / name).write_text("\n".join(bericht), encoding="utf-8")
+    except OSError as ex:                             # der Bericht ist nur zum Nachlesen, die Liste zaehlt
+        print(f"\nHINWEIS: {name} liess sich nicht schreiben ({type(ex).__name__}). Ist die Datei offen?")
+        name = "(Bericht nicht gespeichert)"
     if teil_lauf:
         print(f"\nGespeichert: {name}. {datei.name} bleibt unveraendert (Teil-Lauf).")
     else:
-        v.schreibe_sicher(datei, json.dumps(inhalt, indent=2, ensure_ascii=False))
         print(f"\nGespeichert: {datei.name} und {name}")
     return inhalt
 

@@ -178,6 +178,12 @@ Den Namen schreibst du genau so, wie er im Bericht steht. Das Programm zeigt zue
 - **Der Maßstab steht vorher fest:** Bestanden ist nur, wenn der Sharpe im Holdout über 0 liegt und mindestens halb so hoch ist wie der Sharpe aus den Testjahren. Das ist dieselbe Idee wie bei Prüfung 1.
 - **Durchgefallen heißt gesperrt:** Die Regel verliert die Freigabe und bekommt sie auch in späteren Gesamt-Läufen nicht zurück. Sie schreibt im Schattenbetrieb weiter mit.
 - **Zu kurzer Holdout bleibt zu:** Unter 252 Handelstagen sagt die Schlussprüfung nichts, dann wird gar nicht erst geöffnet.
+- **Ein Abbruch mittendrin richtet keinen Schaden an:** Der Blick wird im Tresor vermerkt, bevor gerechnet wird. Danach kommt das Ergebnis in den Tresor, dann in die Freigabe-Liste, und erst zuletzt siehst du es. Bricht das Programm dazwischen ab (Strom weg, Datei gesperrt), startest du denselben Befehl einfach noch einmal. Er rechnet zu Ende oder trägt nach, was fehlt. Es bleibt bei dem einen Blick.
+- **Der Abendlauf schaut selbst in den Tresor:** Eine Regel, die dort als durchgefallen steht, stimmt abends nicht mehr mit, auch wenn die Freigabe-Liste das wegen eines Abbruchs noch nicht weiß.
+
+Diese zwei Punkte hat die zweite Gegenprüfung am 20.11.2026 gefunden. Vorher konnte ein Abbruch zwischen den beiden Speicherschritten eine durchgefallene Regel freigegeben lassen, und sie hätte abends weiter gehandelt.
+
+**Wenn sich eine Datei nicht ersetzen lässt:** Unter Windows kann ein anderes Programm eine Datei kurz festhalten (Virenscanner, OneDrive, ein Editor). Das Programm versucht es dann ein paar Mal. Klappt es nicht, sagt es dir, welche Datei gemeint ist. Schließe sie und starte den Lauf noch einmal. Der Gesamt-Lauf schreibt zuerst die Freigabe-Liste und dann den Bericht. So kann im Bericht nie etwas anderes stehen als in der Liste, die abends gilt.
 
 Ehrlich dazu: Auch diese Prüfung ist unsicher. Der Holdout ist meist nur etwa vier Jahre lang. In so kurzer Zeit ist ein gemessener Sharpe nur auf etwa plus/minus 1 genau. Eine gute Regel kann also durchfallen und eine schlechte kann bestehen. Die Schlussprüfung fängt grobe Fälle ab, mehr nicht. Und sie verliert an Wert, je mehr Regeln man durch sie schickt.
 

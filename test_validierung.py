@@ -315,6 +315,52 @@ class TestHoldout(unittest.TestCase):         # 16
             self.assertIn("nicht mehr unberuehrt", t.oeffnen("SMA", {"sma": 100}, "2021-01-01", {})[0])
             self.assertEqual(len(t.bisherige_blicke()), 3)
 
+    def test_tresor_traegt_das_ergebnis_in_den_ersten_eintrag_nach(self):
+        """Ein Blick wird zuerst als 'begonnen' vermerkt, das Ergebnis kommt danach in DENSELBEN Eintrag."""
+        with tempfile.TemporaryDirectory() as ordner:
+            t = v.HoldoutTresor(Path(ordner) / "tresor.json")
+            t.oeffnen("SMA", {"sma": 200}, "2021-01-01", {"tuer": "T", "status": "begonnen"})
+            t.oeffnen("Andere", {}, "2021-01-01", {"tuer": "T", "status": "begonnen"})
+            self.assertTrue(t.nachtragen("SMA", {"tuer": "T", "sharpe": 0.5, "bestanden": True}, "T",
+                                         {"sma": 100}, pd.Timestamp("2021-06-01")))
+            self.assertFalse(t.nachtragen("Gibt es nicht", {"tuer": "T"}, "T"))
+            self.assertFalse(t.nachtragen("SMA", {"tuer": "X"}, "andere Tuer"))
+            blicke = t.bisherige_blicke()
+            self.assertEqual(len(blicke), 2)
+            self.assertEqual(blicke[0]["ergebnis"], {"tuer": "T", "sharpe": 0.5, "bestanden": True})
+            self.assertEqual((blicke[0]["params"], blicke[0]["holdout_start"]), ({"sma": 100}, "2021-06-01"))
+            self.assertEqual(blicke[1]["ergebnis"], {"tuer": "T", "status": "begonnen"})
+
+    def test_schreibe_sicher_wartet_kurze_sperren_ab_und_meldet_lange_auf_deutsch(self):
+        """Fund der zweiten Gegenpruefung: Unter Windows scheitert das Ersetzen einer Datei, solange ein
+        anderes Programm sie festhaelt. Das wurde nirgends abgefangen: Es gab nur einen englischen Absturz."""
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as ordner:
+            pfad = Path(ordner) / "liste.json"
+            pfad.write_text("alt", encoding="utf-8")
+            echt, versuche = v.os.replace, []
+
+            def gesperrt(wie_oft):
+                def ersetzen(quelle, ziel):
+                    versuche.append(ziel)
+                    if len(versuche) <= wie_oft:
+                        raise PermissionError(13, "Der Zugriff wurde verweigert")
+                    return echt(quelle, ziel)
+                return ersetzen
+            with mock.patch.object(v.os, "replace", gesperrt(2)), mock.patch.object(v.time, "sleep") as pause:
+                v.schreibe_sicher(pfad, "neu")                   # zwei kurze Sperren, dann klappt es
+            self.assertEqual(pfad.read_text(encoding="utf-8"), "neu")
+            self.assertEqual((len(versuche), pause.call_count), (3, 2))
+            versuche.clear()
+            with mock.patch.object(v.os, "replace", gesperrt(99)), mock.patch.object(v.time, "sleep"), \
+                    self.assertRaises(PermissionError) as fehler:
+                v.schreibe_sicher(pfad, "noch neuer")
+            self.assertEqual(len(versuche), v.ERSETZEN_VERSUCHE)
+            self.assertIn("liste.json laesst sich nicht ersetzen", str(fehler.exception))
+            self.assertIn("Bitte dort schliessen", str(fehler.exception))
+            self.assertEqual(pfad.read_text(encoding="utf-8"), "neu")                # die alte Datei ist heil
+            self.assertEqual((Path(ordner) / "liste.json.neu").read_text(encoding="utf-8"), "noch neuer")
+
 
 class TestBenchmark(unittest.TestCase):       # 15
     def test_tabelle_und_vorteil(self):
