@@ -173,6 +173,7 @@ Nach einer durchgefallenen Schlussprüfung bitte **nicht** an der Regel drehen u
 - „Freigegeben“ heißt **nicht** „macht Gewinn“. Es heißt nur: Die Regel hat die Prüfung bestanden und darf mit Spielgeld zeigen, was sie kann.
 - Wenn keine Regel besteht, handelt das Paper Trading nichts. Das ist ein ehrliches Ergebnis und kein Fehler.
 - `python regeln_pruefen.py --demo` prüft mit künstlichen Kursen, nur als Funktionstest. Diese Freigaben zählen nie.
+- Fällt beim Prüfen eine Datenquelle aus (kein Internet, ein Schlüssel fehlt), wird eine bestehende Freigabe nicht mehr still entzogen. Der alte Eintrag bleibt stehen, im Bericht steht eine Warnung und beim Urteil „nicht neu geprueft seit ...“. Nach 45 Tagen ohne neue Prüfung verfällt die Freigabe trotzdem, denn eine Regel, die sich nicht mehr prüfen lässt, soll nicht ewig handeln dürfen. Regeln, die es im Code nicht mehr gibt, fallen wie bisher weg.
 - Nur einzelne Bereiche anschauen: `python regeln_pruefen.py --nur Grundregel Gold-Signale` (Teil-Lauf, ändert keine Freigabe)
 
 ## Rückgängig machen

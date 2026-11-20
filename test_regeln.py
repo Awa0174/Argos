@@ -282,11 +282,11 @@ class TestPruefen(unittest.TestCase):
             self.assertIn("wf_training", e["werte"])
             self.assertIn("wf_test", e["werte"])
 
-    def _echter_lauf(self, ordner, argv, regeln):
+    def _echter_lauf(self, ordner, argv, regeln, hinweise=()):
         """regeln_pruefen wie mit echten Daten laufen lassen, aber mit Regeln aus kuenstlichen Kursen."""
         alt = rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO, rg.sammeln
         rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO = ordner, ordner / "f.json", ordner / "f_demo.json"
-        rg.sammeln = lambda demo=False, nur=None: (regeln, [])
+        rg.sammeln = lambda demo=False, nur=None: (regeln, list(hinweise))
         try:
             return rp.main(argv + ["--zufall", "10"])
         finally:
@@ -304,6 +304,74 @@ class TestPruefen(unittest.TestCase):
             zweiter = self._echter_lauf(d, [], regeln[:1])
             self.assertEqual(zweiter["versuche_gezaehlt"], 6)
             self.assertEqual(zweiter["deflated_huerde"], erster["deflated_huerde"])
+
+    def test_ausfall_einer_quelle_entzieht_keine_freigabe(self):
+        frei = {"bereich": "Makro", "ziel": "GLD", "mt5": "XAUUSD", "handelbar": True, "freigegeben": True,
+                "punkte": 5, "urteil": "5/5 -> FREIGEGEBEN fuer Paper Trading", "params": {"schwelle": 0.0},
+                "pruefungen": {k: True for k in rp.KURZ}, "werte": {"sharpe_oos": 1.1}}
+        alte_liste = {"geprueft_am": "2026-11-01T10:00", "kuenstlich": False, "versuche_gezaehlt": 0,
+                      "regeln": {"31-35 Makro-Score": frei, "Gibt es nicht mehr": {**frei, "bereich": "Grundregel"},
+                                 "Nie frei": {**frei, "freigegeben": False}}}
+        kein_netz = [rg.Hinweis("Makro", "alle", "Fehler: ConnectionError: kein Netz", "", ausfall="bereich")]
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "f.json").write_text(json.dumps(alte_liste), encoding="utf-8")
+            inhalt = self._echter_lauf(d, [], rg._grundregel(True)[0], kein_netz)
+            e = inhalt["regeln"]["31-35 Makro-Score"]
+            self.assertTrue(e["freigegeben"])                    # der Ausfall hat die Freigabe nicht entzogen
+            heute = str(pd.Timestamp.today().date())
+            self.assertEqual(e["nicht_neu_geprueft_seit"], heute)
+            self.assertIn("nicht neu geprueft", e["urteil"])
+            self.assertIn("NICHT neu geprueft", (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+            # Kein Ausfall gemeldet -> die Regel gibt es nicht mehr -> ihre Freigabe faellt weg wie bisher
+            self.assertNotIn("Gibt es nicht mehr", inhalt["regeln"])
+            self.assertNotIn("Nie frei", inhalt["regeln"])       # war nie freigegeben: nichts zu behalten
+            self.assertIn("SMA 200 (GLD)", inhalt["regeln"])     # die anderen Regeln wurden normal geprueft
+            # Der Holdout bleibt fuer so eine Regel zu, bis sie wieder geprueft werden konnte
+            alt = rg.ORDNER, rg.FREIGABE_DATEI
+            rg.ORDNER, rg.FREIGABE_DATEI = d, d / "f.json"
+            try:
+                self.assertIsNone(rp.holdout_oeffnen("31-35 Makro-Score", eingabe=lambda frage: rp.HOLDOUT_WORT))
+            finally:
+                rg.ORDNER, rg.FREIGABE_DATEI = alt
+            # Noch ein Lauf mit Ausfall: Das Datum des ersten Ausfalls bleibt stehen
+            wieder = self._echter_lauf(d, [], [], kein_netz)
+            self.assertEqual(wieder["regeln"]["31-35 Makro-Score"]["nicht_neu_geprueft_seit"], heute)
+            self.assertEqual(wieder["regeln"]["31-35 Makro-Score"]["urteil"].count("nicht neu geprueft"), 1)
+            # Steht im Tresor ein verlorener Holdout, sperrt er die Regel auch waehrend eines Ausfalls
+            v.HoldoutTresor(d / rp.TRESOR).oeffnen("31-35 Makro-Score", {}, pd.Timestamp("2024-01-02"), {
+                "tuer": rp.TUER, "am": "2026-11-20 12:00", "sharpe": -0.2, "bestanden": False})
+            gesperrt = self._echter_lauf(d, [], [], kein_netz)["regeln"]["31-35 Makro-Score"]
+            self.assertFalse(gesperrt["freigegeben"])
+            self.assertIn("Holdout NICHT bestanden: gesperrt | nicht neu geprueft seit", gesperrt["urteil"])
+
+    def test_freigabe_ohne_neue_pruefung_verfaellt_nach_45_tagen(self):
+        import datetime as dt
+        alt = {"regeln": {
+            "Lange weg": {"bereich": "Makro", "freigegeben": True, "urteil": "5/5 | nicht neu geprueft seit "
+                          "2026-09-01 (kein Netz)", "nicht_neu_geprueft_seit": "2026-09-01"},
+            "Kurz weg": {"bereich": "Makro", "freigegeben": True, "urteil": "5/5",
+                         "nicht_neu_geprueft_seit": "2026-11-01"},
+            "Im Holdout gescheitert": {"bereich": "Makro", "freigegeben": False, "urteil": "5/5 | Holdout NICHT "
+                                       "bestanden: gesperrt", "holdout": {"bestanden": False}},
+            "Nur eine Regel": {"bereich": "Alternative Daten", "freigegeben": True, "urteil": "5/5"},
+            "Andere Regel": {"bereich": "Alternative Daten", "freigegeben": True, "urteil": "5/5"}}}
+        hinweise = [rg.Hinweis("Makro", "31-35", "FRED_API_KEY fehlt", "", ausfall="bereich"),
+                    rg.Hinweis("Alternative Daten", "Nur eine Regel", "Daten fehlen", "", ausfall="regel"),
+                    rg.Hinweis("Alternative Daten", "-", "nur eine Meldung", "")]
+        ergebnisse = {}
+        behalten, verfallen = rp.ausgefallene_uebernehmen(ergebnisse, alt, hinweise, dt.date(2026, 11, 20))
+        self.assertEqual((behalten, verfallen), (["Kurz weg", "Nur eine Regel"], ["Lange weg"]))
+        self.assertFalse(ergebnisse["Lange weg"]["freigegeben"])
+        self.assertIn("Freigabe verfallen", ergebnisse["Lange weg"]["urteil"])
+        self.assertEqual(ergebnisse["Lange weg"]["urteil"].count("nicht neu geprueft"), 1)
+        self.assertTrue(ergebnisse["Kurz weg"]["freigegeben"])
+        self.assertEqual(ergebnisse["Nur eine Regel"]["nicht_neu_geprueft_seit"], "2026-11-20")
+        # Die Sperre nach einem verlorenen Holdout ueberlebt den Ausfall, auch ohne Freigabe
+        self.assertEqual(ergebnisse["Im Holdout gescheitert"]["holdout"], {"bestanden": False})
+        self.assertFalse(ergebnisse["Im Holdout gescheitert"]["freigegeben"])
+        # Der Hinweis galt nur fuer EINE Regel des Bereichs: Die andere gibt es nicht mehr und faellt weg
+        self.assertNotIn("Andere Regel", ergebnisse)
 
     def test_nie_investierte_regel_senkt_die_huerde_nicht(self):
         regeln, _ = rg._grundregel(True)

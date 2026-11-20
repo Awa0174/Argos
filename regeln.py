@@ -110,6 +110,10 @@ class Hinweis:
     regeln: str
     grund: str
     was_tun: str
+    # Konnte etwas nur DIESMAL nicht geladen werden (kein Internet, Schluessel oder Datei fehlt)?
+    #   "bereich" = alle Regeln dieses Bereichs, "regel" = nur die Regel, die in 'regeln' steht, "" = nein.
+    # regeln_pruefen.py braucht das: Ein Ausfall darf eine bestehende Freigabe nicht still entziehen.
+    ausfall: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -162,7 +166,7 @@ def _kombination(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
 def _makro(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
     if not demo and not os.environ.get("FRED_API_KEY", "").strip():
         return [], [Hinweis("Makro", "31-35", "FRED_API_KEY fehlt",
-                            'kostenlos auf fred.stlouisfed.org, dann  setx FRED_API_KEY "..."')]
+                            'kostenlos auf fred.stlouisfed.org, dann  setx FRED_API_KEY "..."', ausfall="bereich")]
     import makro_signale as ms
     import makro_starten as mst_start
     import makro_strategie as mst
@@ -198,7 +202,7 @@ def _konflikt(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
         if not datei.exists():
             return [], [Hinweis("Geopolitik", "56", "gdelt_tage.csv fehlt",
                                 "GDELT-Dateien einlesen: python -m geopolitik.geopolitik_starten --gdelt ... "
-                                "(siehe ANLEITUNG_GEOPOLITIK.md)")]
+                                "(siehe ANLEITUNG_GEOPOLITIK.md)", ausfall="bereich")]
         tage = pd.read_csv(datei, index_col=0, parse_dates=True).asfreq("D")
         for teil in ("material", "verbal", "gewalt"):
             tage[f"anteil_{teil}"] = tage[teil] / tage["meldungen"]
@@ -238,7 +242,7 @@ def _alternativ(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
         daten = alt.daten_fuer(strategie, kurse, quellen)
         if daten is None:
             hinweise.append(Hinweis("Alternative Daten", name, "Daten fehlen",
-                                    "Schluessel oder Datei fehlt, siehe ANLEITUNG_ALTERNATIV.md"))
+                                    "Schluessel oder Datei fehlt, siehe ANLEITUNG_ALTERNATIV.md", ausfall="regel"))
             continue
         regeln.append(Regel(name, "Alternative Daten", strategie.ziel, strategie, gitter, standard,
                             daten, vorlauf=120))
@@ -295,9 +299,9 @@ def sammeln(demo: bool = False, nur: list[str] | None = None) -> tuple[list[Rege
         try:
             r, h = quelle(demo)
         except SystemExit as e:                      # z. B. "Keine Daten erhalten"
-            r, h = [], [Hinweis(bereich, "alle", f"konnte nicht laden: {e}", "Internet pruefen")]
+            r, h = [], [Hinweis(bereich, "alle", f"konnte nicht laden: {e}", "Internet pruefen", ausfall="bereich")]
         except Exception as e:                       # noqa: BLE001 - ein Bereich darf die anderen nicht stoppen
-            r, h = [], [Hinweis(bereich, "alle", f"Fehler: {type(e).__name__}: {e}", "")]
+            r, h = [], [Hinweis(bereich, "alle", f"Fehler: {type(e).__name__}: {e}", "", ausfall="bereich")]
         regeln += r
         hinweise += h
     return regeln, hinweise + NICHT_ANGESCHLOSSEN

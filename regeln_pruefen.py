@@ -28,6 +28,9 @@ Freigegeben wird eine Regel nur, wenn sie ALLE fuenf besteht (MIN_PUNKTE).
 "Freigegeben" heisst NICHT "macht Gewinn", sondern: darf im Paper Trading mit Spielgeld handeln.
 Ergebnis auch in regeln_bericht.txt.
 
+Faellt eine Datenquelle aus (kein Internet, Schluessel fehlt), bleibt eine bestehende Freigabe vorerst
+stehen und wird als "nicht neu geprueft" markiert. Nach 45 Tagen ohne neue Pruefung verfaellt sie.
+
 Das Versuchsbuch (versuchsbuch.json): Jede Variante, die je mit echten Daten gerechnet wurde, wird
 dort eingetragen und zaehlt fuer immer bei Pruefung 5 mit. Deshalb vergibt und entzieht nur der
 Gesamt-Lauf (ohne --nur) Freigaben; ein Teil-Lauf laesst regeln_freigabe.json unveraendert.
@@ -56,6 +59,7 @@ HOLDOUT_ANTEIL = 0.2          # dieselbe Grenze wie in den anderen Pruefprogramm
 MIN_PUNKTE = 5                # so viele der 5 Pruefungen muessen bestanden sein
 ZUFALL_DURCHLAEUFE = 300
 VERSUCHSBUCH = "versuchsbuch.json"   # liegt neben regeln_freigabe.json, entsteht lokal
+MAX_TAGE_OHNE_PRUEFUNG = 45          # so lange bleibt eine Freigabe stehen, wenn ihre Daten nicht zu laden sind
 
 # --- Schlusspruefung auf dem Holdout (alles hier ist VOR dem ersten Blick festgelegt) ---
 TRESOR = "holdout_tresor.json"       # merkt sich jeden Blick in den Holdout (liegt lokal)
@@ -228,17 +232,48 @@ KURZ = {"walk_forward": "1 WF", "doppelte_kosten": "2 Kosten", "besser_als_halte
 
 def gesamt_tabelle(ergebnisse: dict) -> pd.DataFrame:
     """Eine Zeile je Regel: welche der fuenf Pruefungen bestanden sind und wie weit Pruefung 5 weg ist."""
+    def zahl(wert) -> str:                           # uebernommene alte Eintraege haben nicht jede Zahl
+        return "" if wert is None else f"{wert:.2f}"
     zeilen = []
     for name, e in ergebnisse.items():
         z = {"Regel": name, "Urteil": e["urteil"]}
         if "pruefungen" in e:
-            z.update({KURZ[k]: "ja" if ok else "-" for k, ok in e["pruefungen"].items()})
-            z["Sharpe Test"] = f"{e['werte']['sharpe_oos']:.2f}"
-            z["noetig fuer 5"] = f"{e['werte']['sharpe_noetig']:.2f}"
+            z.update({KURZ[k]: "ja" if ok else "-" for k, ok in e["pruefungen"].items() if k in KURZ})
+            z["Sharpe Test"] = zahl(e.get("werte", {}).get("sharpe_oos"))
+            z["noetig fuer 5"] = zahl(e.get("werte", {}).get("sharpe_noetig"))
             z["Idee vorab"] = "ja" if e.get("hypothese_vorab") else "nein"
         zeilen.append(z)
     spalten = ["Regel", *KURZ.values(), "Sharpe Test", "noetig fuer 5", "Idee vorab", "Urteil"]
     return pd.DataFrame(zeilen).reindex(columns=spalten).fillna("")
+
+
+def ausgefallene_uebernehmen(ergebnisse: dict, alt: dict, hinweise: list, heute: dt.date) -> tuple[list, list]:
+    """Ein Ausfall (kein Internet, Schluessel oder Datei fehlt) darf keine Freigabe still entziehen.
+
+    Stand eine Regel bisher als freigegeben in der Liste und konnte in diesem Lauf nicht geladen werden,
+    bleibt ihr alter Eintrag stehen, mit dem Vermerk 'nicht neu geprueft seit ...'. Das gilt hoechstens
+    MAX_TAGE_OHNE_PRUEFUNG Tage. Danach verfaellt die Freigabe: Eine Regel, die sich nicht mehr pruefen
+    laesst, soll nicht ewig handeln duerfen. Regeln, die es im Code nicht mehr gibt, fallen weg wie bisher.
+    Auch das Ergebnis einer Schlusspruefung (Holdout) bleibt so ueber einen Ausfall hinweg erhalten.
+    Traegt die Eintraege in 'ergebnisse' ein. Rueckgabe: (behalten, verfallen), die Namen fuer den Bericht."""
+    behalten, verfallen = [], []
+    for name, e in alt.get("regeln", {}).items():
+        if name in ergebnisse or not (e.get("freigegeben") or e.get("holdout")):
+            continue
+        grund = next((h.grund for h in hinweise if h.bereich == e.get("bereich") and (
+            h.ausfall == "bereich" or (h.ausfall == "regel" and h.regeln == name))), None)
+        if grund is None:                            # kein Ausfall: Die Regel gibt es einfach nicht mehr
+            continue
+        seit = e.get("nicht_neu_geprueft_seit") or str(heute)
+        basis = str(e.get("urteil", "")).split(" | nicht neu geprueft")[0]
+        neu = {**e, "nicht_neu_geprueft_seit": seit, "urteil": f"{basis} | nicht neu geprueft seit {seit} ({grund})"}
+        if e.get("freigegeben") and (heute - dt.date.fromisoformat(seit)).days > MAX_TAGE_OHNE_PRUEFUNG:
+            neu.update(freigegeben=False, urteil=f"{basis} | nicht neu geprueft seit {seit}: Freigabe verfallen")
+            verfallen.append(name)
+        elif e.get("freigegeben"):
+            behalten.append(name)
+        ergebnisse[name] = neu
+    return behalten, verfallen
 
 
 def holdout_blicke(tresor: Path) -> dict[str, dict]:
@@ -256,13 +291,15 @@ def holdout_eintragen(e: dict, h: dict) -> None:
     """Das Ergebnis einer Schlusspruefung in den Eintrag einer Regel schreiben. Wer im Holdout
     durchgefallen ist, verliert die Freigabe und bleibt gesperrt - egal, was die fuenf Pruefungen sagen."""
     e["holdout"] = h
-    basis = str(e.get("urteil", "")).split(" | Holdout")[0]
+    basis, _, vermerk = str(e.get("urteil", "")).partition(" | nicht neu geprueft")
+    basis = basis.split(" | Holdout")[0]
+    vermerk = " | nicht neu geprueft" + vermerk if vermerk else ""      # siehe ausgefallene_uebernehmen()
     if h["bestanden"]:
-        e["urteil"] = f"{basis} | Holdout bestanden"
+        e["urteil"] = f"{basis} | Holdout bestanden{vermerk}"
     else:
         e["freigegeben"] = False
         e["urteil"] = (basis.replace(" -> FREIGEGEBEN fuer Paper Trading", "")
-                       + " | Holdout NICHT bestanden: gesperrt")
+                       + " | Holdout NICHT bestanden: gesperrt" + vermerk)
 
 
 def _bleibt_zu(grund: str) -> None:
@@ -307,6 +344,9 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
     if not e.get("freigegeben"):
         return _bleibt_zu(f"{name} ist nicht freigegeben ({e.get('urteil', 'kein Urteil')}). Geoeffnet wird nur fuer "
                           f"Regeln, die alle fuenf Pruefungen bestanden haben.")
+    if e.get("nicht_neu_geprueft_seit"):
+        return _bleibt_zu(f"{name} konnte im letzten Gesamt-Lauf nicht neu geprueft werden (Daten fehlten seit "
+                          f"{e['nicht_neu_geprueft_seit']}). Erst den Gesamt-Lauf wiederholen:  python regeln_pruefen.py")
     sharpe_test = e.get("werte", {}).get("sharpe_oos")
     if sharpe_test is None:
         return _bleibt_zu(f"In {datei.name} fehlt der Sharpe der Testjahre. Bitte den Gesamt-Lauf neu starten.")
@@ -449,6 +489,9 @@ def main(argv=None):
     buch_vollstaendig = len(buch) >= hoechststand
     ergebnisse = {n: (urteil(e, alle_sharpes, buch_vollstaendig, gruppen) if "_oos" in e else e)
                   for n, e in zwischen.items()}
+    # Bisher freigegeben, diesmal aber nicht ladbar (Ausfall): Der alte Eintrag bleibt vorerst stehen
+    behalten, verfallen = ([], []) if teil_lauf else ausgefallene_uebernehmen(
+        ergebnisse, alt, hinweise, dt.date.today())
     # Fruehere Schlusspruefungen gelten weiter: Wer im Holdout durchgefallen ist, bleibt gesperrt.
     # Zwei Quellen (Tresor und alte Freigabe-Liste), damit eine geloeschte Datei die Sperre nicht aufhebt.
     blicke = holdout_blicke(rg.ORDNER / (TRESOR_DEMO if args.demo else TRESOR))
@@ -456,6 +499,7 @@ def main(argv=None):
         h = blicke.get(n) or alt.get("regeln", {}).get(n, {}).get("holdout")
         if h:
             holdout_eintragen(e, h)
+    behalten = [n for n in behalten if ergebnisse[n]["freigegeben"]]
 
     huerde = v.erwartetes_maximum(alle_sharpes, gruppen)
     ueberschrift(f"Gesamturteil (Pruefung 5 zaehlt {len(alle_sharpes)} Varianten aus dem Versuchsbuch, "
@@ -487,6 +531,15 @@ def main(argv=None):
         ohne_mt5 = [n for n in frei if not ergebnisse[n].get("handelbar", bool(ergebnisse[n]["mt5"]))]
         if ohne_mt5:
             sag(f"  Freigegeben, aber bei MT5 noch nicht handelbar (Symbole fehlen): {', '.join(ohne_mt5)}")
+        if behalten:
+            sag(f"\n  ACHTUNG: Diesmal NICHT neu geprueft, weil die Daten nicht geladen werden konnten: "
+                f"{', '.join(behalten)}")
+            sag(f"  Die Freigabe bleibt vorerst stehen (hoechstens {MAX_TAGE_OHNE_PRUEFUNG} Tage). Bitte Internet, "
+                "Schluessel und Dateien pruefen")
+            sag("  und den Lauf wiederholen. Der Grund steht unten bei 'Was (noch) nicht mitmacht'.")
+        if verfallen:
+            sag(f"\n  ACHTUNG: Freigabe verfallen, weil die Regel seit ueber {MAX_TAGE_OHNE_PRUEFUNG} Tagen nicht "
+                f"mehr geprueft werden konnte: {', '.join(verfallen)}")
 
     ueberschrift("Was (noch) nicht mitmacht")
     for h in hinweise:
