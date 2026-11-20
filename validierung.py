@@ -682,6 +682,43 @@ def _fuer_json(wert):
     return wert
 
 
+def wochen_spur(renditen: pd.Series) -> dict:
+    """Fingerabdruck dessen, was eine Regel TUT: ihre Wochenrenditen, kompakt zum Speichern.
+
+    Rueckgabe zum Beispiel {"ab": "2006-01-06", "wochen": "12,-34,0"}: der erste Freitag und je Woche die
+    Rendite in ganzen Basispunkten (12 = +0,12 %). Zwei Regeln mit fast gleicher Spur sind dieselbe Wette,
+    egal wie sie heissen (siehe gleichlauf). Der Tresor merkt sich die Spur zu jedem Blick in den Holdout."""
+    r = renditen.dropna()
+    if r.empty:
+        return {"ab": None, "wochen": ""}
+    wochen = (1 + r).resample("W-FRI").prod() - 1
+    return {"ab": str(wochen.index[0].date()), "wochen": ",".join(str(int(round(x * 1e4))) for x in wochen)}
+
+
+def _spur_als_reihe(spur: dict | None) -> pd.Series | None:
+    try:
+        werte = [int(x) for x in str(spur["wochen"]).split(",") if x.strip()]
+        return pd.Series(werte, index=pd.date_range(spur["ab"], periods=len(werte), freq="W-FRI"), dtype=float)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def gleichlauf(a: dict | None, b: dict | None, min_wochen: int = 104) -> float | None:
+    """Wie gleich laufen zwei Spuren (wochen_spur)? Korrelation der Wochenrenditen im gemeinsamen Zeitraum:
+    1.0 = dieselbe Wette, 0 = kein Zusammenhang. None = nicht vergleichbar: Eine Spur fehlt oder ist
+    unlesbar, es gibt weniger als min_wochen gemeinsame Wochen, oder eine Spur bewegt sich dort nie."""
+    ra, rb = _spur_als_reihe(a), _spur_als_reihe(b)
+    if ra is None or rb is None:
+        return None
+    gemeinsam = ra.index.intersection(rb.index)
+    if len(gemeinsam) < min_wochen:
+        return None
+    x, y = ra.loc[gemeinsam], rb.loc[gemeinsam]
+    if x.std() == 0 or y.std() == 0:
+        return None
+    return float(x.corr(y))
+
+
 class HoldoutTresor:
     """Merkt sich in einer Datei, wie oft der Holdout schon angeschaut wurde.
 
@@ -700,8 +737,11 @@ class HoldoutTresor:
     def bisherige_blicke(self) -> list[dict]:
         return self._lesen()
 
-    def oeffnen(self, strategie_name: str, params: dict, holdout_start, ergebnis: dict) -> list[str]:
-        """Eintrag schreiben. Rueckgabe: Warnungen (leer = erster, ehrlicher Blick)."""
+    def oeffnen(self, strategie_name: str, params: dict, holdout_start, ergebnis: dict,
+                spur: dict | None = None) -> list[str]:
+        """Eintrag schreiben. Rueckgabe: Warnungen (leer = erster, ehrlicher Blick).
+        spur: was die Regel auf den Entwicklungsdaten tut (wochen_spur). Daran erkennt man spaeter dieselbe
+        Regel unter einem anderen Namen."""
         eintraege = self._lesen()
         fingerabdruck = hashlib.sha256(
             json.dumps([strategie_name, params], sort_keys=True, default=str).encode()).hexdigest()[:12]
@@ -718,6 +758,7 @@ class HoldoutTresor:
             "strategie": strategie_name, "params": params, "fingerabdruck": fingerabdruck,
             "holdout_start": str(holdout_start)[:10],
             "ergebnis": {k: _fuer_json(w) for k, w in ergebnis.items()},
+            **({"spur": spur} if spur is not None else {}),
         })
         schreibe_sicher(self.pfad, json.dumps(eintraege, indent=2, ensure_ascii=False))
         return warnungen

@@ -1584,11 +1584,26 @@ class TestHoldoutTuer(unittest.TestCase):
         # Danach ist er wie immer zu
         self.assertIsNone(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN"))
 
+    def nur_im_holdout(self, fehler):
+        """Ersatz fuer validierung.simuliere: rechnet auf den Entwicklungsdaten normal und wirft 'fehler',
+        sobald die Kurse in den Holdout reichen. Die Tuer rechnet vor der Bestaetigung nur die Spur der Regel
+        auf den Entwicklungsdaten (fuer den Vergleich mit frueheren Blicken), den Holdout selbst erst nach
+        dem Eintrag im Tresor."""
+        echt = v.simuliere
+        _, start = v.teile_holdout(self.kurse, rp.HOLDOUT_ANTEIL)
+
+        def simuliere(daten, *args, **kwargs):
+            if next(iter(daten.values())).index[-1] >= start:
+                raise fehler
+            return echt(daten, *args, **kwargs)
+        return mock.patch.object(v, "simuliere", simuliere)
+
     def test_abbruch_beim_rechnen_wird_beim_naechsten_mal_zu_ende_gebracht(self):
-        """Der Blick steht im Tresor, BEVOR gerechnet wird. Bricht das Rechnen ab, gibt es kein Ergebnis und
-        niemand hat eines gesehen. Der naechste Aufruf rechnet zu Ende, und es bleibt bei EINEM Eintrag."""
+        """Der Blick steht im Tresor, BEVOR im Holdout gerechnet wird. Bricht das Rechnen ab, gibt es kein
+        Ergebnis und niemand hat eines gesehen. Der naechste Aufruf rechnet zu Ende, und es bleibt bei EINEM
+        Eintrag."""
         self.freigabe(sharpe_test=0.6)
-        with mock.patch.object(v, "simuliere", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+        with self.nur_im_holdout(KeyboardInterrupt()), self.assertRaises(KeyboardInterrupt):
             rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")
         tresor = self.d / rp.TRESOR
         self.assertEqual(list(rg.holdout_begonnen(tresor)), [self.NAME])
@@ -1607,8 +1622,7 @@ class TestHoldoutTuer(unittest.TestCase):
     def test_laesst_sich_der_tresor_nicht_schreiben_wird_gar_nicht_erst_gerechnet(self):
         """Sonst gaebe es ein Ergebnis ohne dauerhaften Eintrag, und die Tuer ginge spaeter noch einmal auf."""
         self.freigabe(sharpe_test=0.6)
-        with self.nicht_ersetzbar(rp.TRESOR), \
-                mock.patch.object(v, "simuliere", side_effect=AssertionError("darf nicht rechnen")):
+        with self.nicht_ersetzbar(rp.TRESOR), self.nur_im_holdout(AssertionError("darf nicht rechnen")):
             self.assertIsNone(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN"))
         self.assertFalse((self.d / rp.TRESOR).exists())
         self.assertNotIn("holdout", self.gespeichert())
@@ -1714,6 +1728,80 @@ class TestHoldoutTuer(unittest.TestCase):
         finally:
             rp.MIN_PUNKTE = alt_min
         self.assertFalse(inhalt["regeln"][self.NAME]["freigegeben"])
+
+    def andere_regel(self, name, strategie=v.sma_strategie, params=None):
+        """Auf denselben Kursen eine Regel mit anderem Namen laden lassen und als freigegeben eintragen."""
+        params = params or {"sma": 200}
+        regel = rg.Regel(name, "Grundregel", "GLD", strategie, [params], params, self.kurse)
+        rg.sammeln = lambda demo=False, nur=None: ([regel], [])
+        inhalt = json.loads((self.d / "f.json").read_text(encoding="utf-8"))
+        inhalt["regeln"][name] = {"bereich": "Grundregel", "ziel": "GLD", "mt5": "XAUUSD", "freigegeben": True,
+                                  "punkte": 5, "urteil": "5/5 -> FREIGEGEBEN fuer Paper Trading", "params": params,
+                                  "werte": {"sharpe_oos": 0.6}}
+        (self.d / "f.json").write_text(json.dumps(inhalt), encoding="utf-8")
+
+    def test_dieselbe_regel_unter_anderem_namen_bekommt_keinen_zweiten_blick(self):
+        """Fund der zweiten Gegenpruefung: Die Sperre 'nur einmal' hing nur am Namen. Dieselbe Funktion mit
+        denselben Parametern und Kursen bekam als 'SMA 200 (Gold)' einen zweiten Blick."""
+        oeffnen = dict(eingabe=lambda frage: "OEFFNEN")
+        self.freigabe(sharpe_test=1.4)
+        self.assertFalse(rp.holdout_oeffnen(self.NAME, **oeffnen)["bestanden"])
+        spur = v.HoldoutTresor(self.d / rp.TRESOR).bisherige_blicke()[0]["spur"]
+        self.assertEqual(spur["ab"], "2005-01-07")               # der Tresor merkt sich, was die Regel tut
+        self.assertGreater(len(spur["wochen"].split(",")), 400)
+        self.assertNotIn("spur", self.gespeichert()["holdout"])  # ... die Freigabe-Liste bleibt schlank
+
+        self.andere_regel("SMA 200 (Gold)")
+        self.assertIsNone(rp.holdout_oeffnen("SMA 200 (Gold)", **oeffnen))
+        text = " ".join(rp.bericht)
+        self.assertIn('fuer die Regel "SMA 200 (GLD)" geoeffnet (nicht bestanden)', text)
+        self.assertIn("Gleichlauf der Wochenrenditen 1.00", text)
+        # Auch eine kaum veraenderte Einstellung ist dieselbe Wette
+        self.andere_regel("SMA 190 (GLD)", params={"sma": 190})
+        self.assertIsNone(rp.holdout_oeffnen("SMA 190 (GLD)", **oeffnen))
+        self.assertEqual(len(v.HoldoutTresor(self.d / rp.TRESOR).bisherige_blicke()), 1)
+
+        # Eine wirklich andere Regel auf demselben Markt bekommt ihren eigenen Blick
+        def gegenteil(daten, params):                # investiert, wenn der Kurs UNTER dem Durchschnitt liegt
+            return 1.0 - v.sma_strategie(daten, params)
+        self.andere_regel("Gegenteil (GLD)", strategie=gegenteil)
+        self.assertIsNotNone(rp.holdout_oeffnen("Gegenteil (GLD)", **oeffnen))
+        self.assertEqual([b["strategie"] for b in v.HoldoutTresor(self.d / rp.TRESOR).bisherige_blicke()],
+                         [self.NAME, "Gegenteil (GLD)"])
+
+    def test_gesamt_lauf_sperrt_dieselbe_regel_auch_unter_anderem_namen(self):
+        self.freigabe(sharpe_test=1.4)
+        rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")       # faellt durch
+        regel = rg.Regel("SMA 200 (Gold)", "Grundregel", "GLD", v.sma_strategie, [{"sma": 200}], {"sma": 200},
+                         self.kurse)
+        rg.sammeln = lambda demo=False, nur=None: ([regel], [])
+        alt_min = rp.MIN_PUNKTE
+        rp.MIN_PUNKTE = 0                            # so wuerden die fuenf Pruefungen JEDE Regel freigeben
+        try:
+            e = rp.main(["--zufall", "10"])["regeln"]["SMA 200 (Gold)"]
+            self.assertFalse(e["freigegeben"])
+            self.assertIn('Holdout NICHT bestanden (als "SMA 200 (GLD)"): gesperrt', e["urteil"])
+            self.assertEqual((e["holdout"]["wie"], e["holdout"]["gleichlauf"]), (self.NAME, 1.0))
+            self.assertIsNone(rp.holdout_oeffnen("SMA 200 (Gold)", eingabe=lambda frage: "OEFFNEN"))
+            self.assertIn('fuer die fast gleiche Regel "SMA 200 (GLD)" schon', " ".join(rp.bericht))
+            # Fehlt der Tresor, traegt die Freigabe-Liste die geerbte Sperre weiter
+            (self.d / rp.TRESOR).unlink()
+            e = rp.main(["--zufall", "10"])["regeln"]["SMA 200 (Gold)"]
+            self.assertFalse(e["freigegeben"])
+            self.assertEqual(e["holdout"]["wie"], self.NAME)
+        finally:
+            rp.MIN_PUNKTE = alt_min
+
+    def test_blicke_ohne_spur_aus_der_zeit_davor_zaehlen_nur_ueber_den_namen(self):
+        self.freigabe(sharpe_test=1.4)
+        rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")
+        tresor = self.d / rp.TRESOR
+        eintraege = json.loads(tresor.read_text(encoding="utf-8"))
+        spur = eintraege[0].pop("spur")              # so sah ein Eintrag vor dem 20.11.2026 aus
+        tresor.write_text(json.dumps(eintraege), encoding="utf-8")
+        self.assertIsNone(rg.aehnlicher_blick(tresor, "SMA 200 (Gold)", spur, rp.HOLDOUT_GLEICHLAUF))
+        self.assertIsNone(rg.aehnlicher_blick(tresor, "SMA 200 (Gold)", None, rp.HOLDOUT_GLEICHLAUF))
+        self.assertIn(self.NAME, rp.holdout_blicke(tresor))      # die Sperre ueber den Namen gilt weiter
 
     def test_schalter_in_main(self):
         from unittest import mock

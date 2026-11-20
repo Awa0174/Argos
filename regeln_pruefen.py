@@ -85,6 +85,17 @@ TUER = rg.TUER                        # so sind im Tresor die Blicke markiert, d
 HOLDOUT_MIN_TAGE = 252               # ist der Holdout kuerzer, sagt er nichts: dann bleibt er lieber zu
 HOLDOUT_SHARPE_ANTEIL = 0.5          # so viel vom Sharpe der Testjahre muss im Holdout uebrig bleiben
 HOLDOUT_WORT = "OEFFNEN"             # dieses Wort tippt man zur Bestaetigung
+# Laufen die Wochenrenditen zweier Regeln auf den Entwicklungsdaten so gleich (Korrelation), ist es dieselbe
+# Wette: Dann gilt ein Blick in den Holdout fuer beide, egal wie die zweite heisst.
+HOLDOUT_GLEICHLAUF = 0.95
+# Bei diesen Regeln war der Holdout schon vor dem 20.11.2026 zu sehen: Drei Lern-Programme zeigten SMA 200 mit
+# echten Kursen bis zum letzten Tag (seitdem enden sie an der Holdout-Grenze). Die Tuer sagt das dazu.
+HOLDOUT_SCHON_GESEHEN = {
+    "SMA 200 (SPY)": 'erster_backtest.py und der Reiter "Backtest & Risiko" zeigten genau diese Regel bis zum '
+                     'letzten Tag',
+    "SMA 200 (GLD)": 'backtest_mit_risiko.py und der Reiter "Backtest & Risiko" zeigten GLD mit SMA 200 als Teil '
+                     'eines Korbs aus vier Werten',
+}
 
 bericht: list[str] = []
 
@@ -239,7 +250,8 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int, seed: int 
     else:
         sag(f"     In den Testjahren investiert an {(belegt > 0).mean():.0%} der Tage")
 
-    return {**ergebnis, "params": params, "_oos": oos,
+    # _spur: was die Regel mit dem gewaehlten Parameter auf den Entwicklungsdaten tut (fuer die Holdout-Sperre)
+    return {**ergebnis, "params": params, "_oos": oos, "_spur": v.wochen_spur(bewerte(params)),
             "werte": {"wf_training": round(ueb.training, 3), "wf_test": round(ueb.test, 3),
                       "wf_bestanden": ueb.bestanden, "sharpe_kosten_x2": round(kosten2, 3),
                       "sharpe_oos": round(float(k_oos["Sharpe"]), 3),
@@ -398,12 +410,13 @@ def holdout_eintragen(e: dict, h: dict) -> None:
     basis, _, vermerk = str(e.get("urteil", "")).partition(" | nicht neu geprueft")
     basis = basis.split(" | Holdout")[0]
     vermerk = " | nicht neu geprueft" + vermerk if vermerk else ""      # siehe ausgefallene_uebernehmen()
+    wie = f' (als "{h["wie"]}")' if h.get("wie") else ""                # Sperre von derselben Wette geerbt
     if h["bestanden"]:
-        e["urteil"] = f"{basis} | Holdout bestanden{vermerk}"
+        e["urteil"] = f"{basis} | Holdout bestanden{wie}{vermerk}"
     else:
         e["freigegeben"] = False
         e["urteil"] = (basis.replace(" -> FREIGEGEBEN fuer Paper Trading", "")
-                       + " | Holdout NICHT bestanden: gesperrt" + vermerk)
+                       + f" | Holdout NICHT bestanden{wie}: gesperrt" + vermerk)
 
 
 def _bleibt_zu(grund: str) -> None:
@@ -454,7 +467,8 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
         return _bleibt_zu(str(ex))
     eintraege = freigabe.get("regeln", {})
 
-    # ---- 1. Alles, was den Holdout zu haelt. Bis zur Bestaetigung wird nichts gerechnet. ----
+    # ---- 1. Alles, was den Holdout zu haelt. Bis zur Bestaetigung wird im Holdout nichts gerechnet
+    #         (nur die Spur der Regel auf den Entwicklungsdaten, fuer den Vergleich mit frueheren Blicken). ----
     if not eintraege:
         return _bleibt_zu(f"{datei.name} gibt es noch nicht oder sie ist leer. Erst kommt der Gesamt-Lauf:  "
                           f"python regeln_pruefen.py{' --demo' if demo else ''}")
@@ -479,7 +493,8 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
     frueher = blick or e.get("holdout")
     if frueher:
         ausgang = "bestanden" if frueher["bestanden"] else "nicht bestanden"
-        return _bleibt_zu(f"Er wurde fuer diese Regel schon am {frueher['am']} geoeffnet (Sharpe "
+        wen = f'die fast gleiche Regel "{frueher["wie"]}"' if frueher.get("wie") else "diese Regel"
+        return _bleibt_zu(f"Er wurde fuer {wen} schon am {frueher['am']} geoeffnet (Sharpe "
                           f"{frueher['sharpe']:.2f}, {ausgang}). Ein zweiter Blick waere kein ehrlicher Test mehr.")
     if not e.get("freigegeben"):
         return _bleibt_zu(f"{name} ist nicht freigegeben ({e.get('urteil', 'kein Urteil')}). Geoeffnet wird nur fuer "
@@ -516,6 +531,20 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
     params = e.get("params") or regel.standard
     noetig = max(0.0, HOLDOUT_SHARPE_ANTEIL * float(sharpe_test))
     begonnen = rg.holdout_begonnen(tresor).get(name)     # Blick vermerkt, aber nie ein Ergebnis gespeichert
+    # Dieselbe Wette unter anderem Namen? Verglichen wird, was die Regel VOR dem Holdout tut.
+    entw = {t: df.loc[df.index < start] for t, df in regel.daten.items()}
+    spur = v.wochen_spur(v.simuliere(entw, regel.strategie(entw, params), KOSTEN).renditen)
+    doppelt = rg.aehnlicher_blick(tresor, name, spur, HOLDOUT_GLEICHLAUF)
+    if doppelt:
+        eintrag, g = doppelt
+        erg = eintrag.get("ergebnis", {})
+        ausgang = "noch ohne Ergebnis" if "bestanden" not in erg else (
+            "bestanden" if erg["bestanden"] else "nicht bestanden")
+        return _bleibt_zu(
+            f'Er wurde schon am {eintrag["zeit"]} fuer die Regel "{eintrag["strategie"]}" geoeffnet ({ausgang}). '
+            f"{name} tut auf den Entwicklungsdaten fast dasselbe (Gleichlauf der Wochenrenditen {g:.2f}, ab "
+            f"{HOLDOUT_GLEICHLAUF:.2f} gilt es als dieselbe Wette). Ein zweiter Blick unter anderem Namen waere "
+            f"kein ehrlicher Test mehr.")
 
     # ---- 2. Zeigen, was passiert, und bestaetigen lassen ----
     sag(f"  Regel:        {name}   [{regel.bereich}, handelt {', '.join(regel.maerkte)}], Parameter {params}")
@@ -530,6 +559,9 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
     sag("                Auch diese Pruefung kann also eine gute Regel ablehnen oder eine schlechte durchlassen.")
     sag("  Folgen:       Faellt die Regel durch, verliert sie die Freigabe und bleibt gesperrt.")
     sag("                Das geht nur EINMAL. Danach ist der Holdout fuer diese Regel verbraucht.")
+    if name in HOLDOUT_SCHON_GESEHEN and not demo:
+        sag(f"  Nicht blind:  Vor dem 20.11.2026 war dieser Holdout schon zu sehen: {HOLDOUT_SCHON_GESEHEN[name]}.")
+        sag("                Das Ergebnis zaehlt deshalb weniger als bei einer Regel, deren Holdout niemand kannte.")
     if begonnen:
         sag(f"  Hinweis:      Dieser Blick wurde schon am {begonnen['zeit']} begonnen, aber nicht zu Ende gebracht.")
         sag("                Damals wurde kein Ergebnis gespeichert und keines angezeigt. Er wird jetzt zu Ende")
@@ -552,7 +584,8 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
     if not begonnen:
         try:
             warnungen = tresor_buch.oeffnen(name, params, start, {
-                "tuer": TUER, "status": "begonnen", "am": dt.datetime.now().strftime("%Y-%m-%d %H:%M")})
+                "tuer": TUER, "status": "begonnen", "am": dt.datetime.now().strftime("%Y-%m-%d %H:%M")},
+                spur=spur)
         except OSError as ex:                        # Tresor nicht beschreibbar: dann lieber gar nicht schauen
             return _bleibt_zu(str(ex))
     r = v.simuliere(regel.daten, regel.strategie(regel.daten, params), KOSTEN).renditen.loc[start:]
@@ -679,9 +712,17 @@ def main(argv=None):
         ergebnisse, alt, hinweise, dt.date.today(), nicht_pruefbar)
     # Fruehere Schlusspruefungen gelten weiter: Wer im Holdout durchgefallen ist, bleibt gesperrt.
     # Zwei Quellen (Tresor und alte Freigabe-Liste), damit eine geloeschte Datei die Sperre nicht aufhebt.
-    blicke = holdout_blicke(rg.ORDNER / (TRESOR_DEMO if args.demo else TRESOR))
+    tresor = rg.ORDNER / (TRESOR_DEMO if args.demo else TRESOR)
+    blicke = holdout_blicke(tresor)
     for n, e in ergebnisse.items():
         h = blicke.get(n) or alt.get("regeln", {}).get(n, {}).get("holdout")
+        if not h:
+            # Dieselbe Wette unter anderem Namen: Ist eine Regel, die fast dasselbe tut, im Holdout schon
+            # durchgefallen, gilt ihre Sperre auch hier. Sonst genuegte ein neuer Name fuer einen neuen Versuch.
+            doppelt = rg.aehnlicher_blick(tresor, n, zwischen.get(n, {}).get("_spur"), HOLDOUT_GLEICHLAUF)
+            if doppelt and doppelt[0]["ergebnis"].get("bestanden") is False:
+                h = {**{k: w for k, w in doppelt[0]["ergebnis"].items() if k != "tuer"},
+                     "wie": doppelt[0]["strategie"], "gleichlauf": round(doppelt[1], 3)}
         if h:
             holdout_eintragen(e, h)
     behalten = [n for n in behalten if ergebnisse[n]["freigegeben"]]

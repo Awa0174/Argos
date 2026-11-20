@@ -604,6 +604,24 @@ def holdout_begonnen(tresor: Path) -> dict[str, dict]:
             if "bestanden" not in eintrag["ergebnis"]}
 
 
+def aehnlicher_blick(tresor: Path, name: str, spur: dict | None, schwelle: float) -> tuple[dict, float] | None:
+    """Wurde der Holdout schon fuer eine ANDERE Regel geoeffnet, die fast dasselbe tut?
+
+    Die Sperre "nur einmal" hing frueher nur am Namen: Dieselbe Regel mit leicht anderem Namen bekam einen
+    zweiten Blick. Jetzt merkt sich der Tresor zu jedem Blick, was die Regel auf den Entwicklungsdaten getan
+    hat (validierung.wochen_spur). Laeuft eine Regel damit fast gleich (validierung.gleichlauf ab 'schwelle'),
+    ist es dieselbe Wette. Rueckgabe: (Tresor-Eintrag, Gleichlauf) des aehnlichsten Blicks oder None.
+    Blicke ohne Spur (aus der Zeit davor) lassen sich nicht vergleichen und zaehlen hier nicht."""
+    bester = None
+    for anderer, eintrag in _erste_blicke(tresor).items():
+        if anderer == name:
+            continue
+        g = v.gleichlauf(spur, eintrag.get("spur"))
+        if g is not None and g >= schwelle and (bester is None or g > bester[1]):
+            bester = (eintrag, g)
+    return bester
+
+
 def holdout_sperren(freigabe: dict, tresor: Path | None = None, melde=print) -> tuple[dict, list[str]]:
     """Die Freigabe-Liste so, wie sie nach dem TRESOR gilt: Wer in der Schlusspruefung durchgefallen ist,
     zaehlt nicht als freigegeben, auch wenn die Liste das (noch) nicht weiss.

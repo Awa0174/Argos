@@ -343,6 +343,47 @@ class TestMelder(unittest.TestCase):
                     raise ValueError("Abbruch mittendrin")
             self.assertIs(open, echt)
 
+class TestWochenSpur(unittest.TestCase):
+    """16: Woran der Tresor dieselbe Regel unter einem anderen Namen erkennt."""
+
+    def setUp(self):
+        self.d = kurse(tage=1500, ticker=("A",))
+
+    def spur(self, gewichte):
+        return v.wochen_spur(v.simuliere(self.d, gewichte, v.KostenModell()).renditen)
+
+    def test_spur_ist_kurz_und_laesst_sich_wieder_lesen(self):
+        r = v.simuliere(self.d, v.sma_strategie(self.d, {"sma": 200}), v.KostenModell()).renditen
+        spur = v.wochen_spur(r)
+        self.assertEqual(spur["ab"], "2010-01-01")               # der erste Freitag
+        wochen = [int(x) for x in spur["wochen"].split(",")]
+        self.assertEqual(len(wochen), 301)                       # 1500 Handelstage ab einem Freitag: 301 Wochen
+        erwartet = (1 + r).resample("W-FRI").prod() - 1
+        self.assertEqual(wochen[250], int(round(erwartet.iloc[250] * 1e4)))
+        self.assertLess(len(json.dumps(spur)), 2500)             # eine Zeile im Tresor, keine 1500
+
+    def test_gleichlauf_erkennt_dieselbe_wette(self):
+        basis = self.spur(v.sma_strategie(self.d, {"sma": 200}))
+        self.assertAlmostEqual(v.gleichlauf(basis, basis), 1.0)
+        fast = v.gleichlauf(basis, self.spur(v.sma_strategie(self.d, {"sma": 198})))
+        anders = v.gleichlauf(basis, self.spur(v.sma_strategie(self.d, {"sma": 50})))
+        gegenteil = v.gleichlauf(basis, self.spur(1.0 - v.sma_strategie(self.d, {"sma": 200})))
+        self.assertGreater(fast, 0.95)
+        self.assertLess(anders, 0.95)
+        self.assertLess(gegenteil, 0.3)
+
+    def test_gleichlauf_sagt_ehrlich_wenn_nichts_zu_vergleichen_ist(self):
+        basis = self.spur(v.sma_strategie(self.d, {"sma": 200}))
+        nie = self.spur(v.sma_strategie(self.d, {"sma": 200}) * 0.0)        # immer Cash: bewegt sich nie
+        kurz = v.wochen_spur(v.simuliere(self.d, v.sma_strategie(self.d, {"sma": 200}),
+                                         v.KostenModell()).renditen.iloc[-300:])
+        for name, andere in {"fehlt": None, "leer": v.wochen_spur(pd.Series(dtype=float)), "nie investiert": nie,
+                             "unlesbar": {"ab": "2010-01-01", "wochen": "a,b"}, "ohne Anfang": {"wochen": "1,2"},
+                             "zu wenig gemeinsame Wochen": kurz}.items():
+            self.assertIsNone(v.gleichlauf(basis, andere), name)
+            self.assertIsNone(v.gleichlauf(andere, basis), name)
+
+
 class TestHandelszeitpunkt(unittest.TestCase):          # 11
     def test_handel_erst_am_naechsten_tag(self):
         d = kurse(ticker=("A",))
