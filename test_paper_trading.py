@@ -3,7 +3,9 @@ Tests fuer paper_trading_mt5.py OHNE MetaTrader: ein nachgebautes "Fake-MT5" spi
 Start:  python -m unittest test_paper_trading.py -v
 Prueft die Logik (Demo-Pflicht, Lots, Stops, Risiko-Schicht), nicht die echte Verbindung.
 """
+import contextlib
 import datetime as dt
+import io
 import json
 import os
 import tempfile
@@ -12,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 
 import numpy as np
+import pandas as pd
 
 import paper_trading_mt5 as pt
 import regeln as rg
@@ -351,6 +354,61 @@ class TestPaperTrading(unittest.TestCase):
                 self.assertEqual(len(f.gesendet), 1)
                 self.assertEqual(json.loads(pt.ZUSTAND.read_text(encoding="utf-8"))["offen"], ["US500"])
                 self.assertIn(f"WARNUNG: {kaputt}", text)
+                if kaputt == pt.STIMMEN_DATEI:                   # die Stimmen des Abends sind nicht verloren
+                    nachtrag = rg.nachtrag_datei(pt.ORDNER / kaputt)
+                    self.assertEqual(len(rg.protokoll_zeilen(nachtrag)[1]), 1)
+                    self.assertIn(f"stehen in {nachtrag.name}", text)
+
+    def test_kontostand_wird_angehaengt_und_der_letzte_eintrag_des_tages_zaehlt(self):
+        pt.konto_merken(dt.date(2026, 9, 1), 10000.0)
+        pt.konto_merken(dt.date(2026, 9, 2), 10050.5)
+        reihe = pt.konto_merken(dt.date(2026, 9, 2), 10060.25)            # zweiter Lauf am selben Tag
+        self.assertEqual(reihe.to_dict(), {pd.Timestamp("2026-09-01"): 10000.0, pd.Timestamp("2026-09-02"): 10060.25})
+        text = (pt.ORDNER / pt.KONTO_DATEI).read_text(encoding="utf-8")
+        self.assertEqual(text.splitlines()[:2], ["datum;equity", "2026-09-01;10000.0"])
+        self.assertEqual(len(text.splitlines()), 4)                       # nur angehaengt, nichts umgeschrieben
+
+    def test_in_excel_gespeichertes_konto_wird_richtig_gelesen(self):
+        """Fund der zweiten Gegenpruefung (mittel): '01.09.2026' wurde als Monat.Tag gelesen. Aus dem
+        1. September wurde der 9. Januar, ohne jede Meldung; mit einem Tag nach dem 12. stuerzte das
+        Mitschreiben ab, und der Verfalls-Check fiel jeden Abend aus."""
+        datei = pt.ORDNER / pt.KONTO_DATEI
+        datei.write_bytes("\ufeffdatum;equity\r\n01.09.2026;10000,5\r\n02.09.2026;10.012,37\r\n"
+                          "14.09.2026;10100.0\r\n9/15/2026;10200\r\n16.09.2026;abc\r\n".encode("utf-8"))
+        reihe = pt.konto_lesen()
+        self.assertEqual(reihe.to_dict(), {pd.Timestamp("2026-09-01"): 10000.5, pd.Timestamp("2026-09-02"): 10012.37,
+                                           pd.Timestamp("2026-09-14"): 10100.0})
+        self.assertEqual(reihe.attrs["unlesbar"], 2)                      # nicht geraten, aber gezaehlt
+        aus = io.StringIO()
+        with contextlib.redirect_stdout(aus):
+            neu = pt.konto_merken(dt.date(2026, 9, 17), 10300.0)
+        self.assertEqual(neu.index[-1], pd.Timestamp("2026-09-17"))
+        self.assertIn("2 Zeile(n) von paper_konto.csv lassen sich nicht lesen", aus.getvalue())
+        self.assertIn(b"9/15/2026;10200", datei.read_bytes())             # die alte Zeile bleibt, wie sie ist
+
+    def test_konto_mit_halber_zeile_nach_einem_abbruch(self):
+        datei = pt.ORDNER / pt.KONTO_DATEI
+        datei.write_bytes(b"datum;equity\n2026-09-01;10000.0\n2026-09-0")
+        reihe = pt.konto_merken(dt.date(2026, 9, 3), 10020.0)
+        self.assertEqual(list(reihe.index), [pd.Timestamp("2026-09-01"), pd.Timestamp("2026-09-03")])
+
+    def test_konto_mit_fremder_kopfzeile_gibt_eine_deutsche_meldung(self):
+        (pt.ORDNER / pt.KONTO_DATEI).write_text("Spalte1;Spalte2\nx;y\n", encoding="utf-8")
+        with self.assertRaises(ValueError) as fehler:
+            pt.konto_lesen()
+        self.assertIn("erwartete Kopfzeile", str(fehler.exception))
+
+    def test_handels_protokoll_eine_zeile_je_aktion(self):
+        aktion = {"zeit": "2026-09-01 22:15", "symbol": "US500", "aktion": "KAUF", "lots": 0.1, "kurs": 5000.0,
+                  "stop": 4900.0, "info": "Zeile 1\nZeile 2; mit Semikolon"}
+        pt.protokoll([aktion])
+        pt.protokoll([dict(aktion, aktion="VERKAUF")])
+        kopf, zeilen, kaputt = rg.protokoll_zeilen(pt.ORDNER / "paper_protokoll.csv")
+        self.assertEqual((kopf, kaputt), (pt.PROTOKOLL_SPALTEN, []))
+        self.assertEqual([(z[2], z[6]) for z in zeilen], [("KAUF", "Zeile 1 Zeile 2; mit Semikolon"),
+                                                          ("VERKAUF", "Zeile 1 Zeile 2; mit Semikolon")])
+        with self.assertRaises(ValueError):
+            pt.protokoll([dict(aktion, fremd=1)])
 
     def test_stimmen_werden_beim_handeln_mitgeschrieben(self):
         self.regeln(True)

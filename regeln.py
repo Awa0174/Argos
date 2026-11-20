@@ -644,33 +644,158 @@ def entscheiden(stimmen: list[dict], symbole: list[str],
 
 
 STIMMEN_SPALTEN = ["lauf", "regel", "bereich", "ziel", "mt5", "freigegeben", "gewicht", "datum", "fehler", "uebung"]
+LAUF_FORMAT = "%Y-%m-%d %H:%M:%S"    # mit Sekunden: Zwei Laeufe in derselben Minute bleiben unterscheidbar
+# Nur diese Schreibweisen gelten beim Lesen. So schreibt Argos, und so schreibt ein deutsches Excel beim Speichern.
+DATUM_FORMATE = ("%Y-%m-%d", "%d.%m.%Y")
+ZEIT_FORMATE = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M")
 
 
-def stimmen_protokollieren(stimmen: list[dict], datei: Path) -> None:
+def nachtrag_datei(datei: Path) -> Path:
+    """Die Ausweich-Datei neben einem Protokoll: regeln_stimmen.csv -> regeln_stimmen_nachtrag.csv."""
+    return datei.with_name(f"{datei.stem}_nachtrag{datei.suffix}")
+
+
+def protokoll_text(datei: Path) -> str:
+    """Eine Protokoll-Datei als Text lesen, auch wenn ein anderes Programm (Excel) sie mit einem
+    unsichtbaren Vorspann (BOM) oder als ANSI statt UTF-8 gespeichert hat. Die Kodierung ist nie ein
+    Grund fuer einen Absturz."""
+    roh = Path(datei).read_bytes()
+    for kodierung in ("utf-8-sig", "cp1252"):
+        try:
+            return roh.decode(kodierung)
+        except UnicodeDecodeError:
+            continue
+    return roh.decode("latin-1")
+
+
+def protokoll_zeilen(datei: Path) -> tuple[list[str], list[list[str]], list[int]]:
+    """Eine Protokoll-Datei lesen. Rueckgabe: Kopfzeile, die heilen Zeilen (alle Felder als Text) und die
+    Nummern der kaputten Zeilen (andere Zahl von Feldern als die Kopfzeile; gezaehlt wie im Editor ab 1).
+
+    Gelesen wird Zeile fuer Zeile: Bricht ein Lauf mitten im Schreiben ab, verdirbt die halbe Zeile nur
+    sich selbst und nicht die ganze Datei. (stimmen_protokollieren schreibt jede Stimme in EINE Zeile.)"""
+    import csv
+    kopf, zeilen, kaputt = [], [], []
+    for nummer, zeile in enumerate(protokoll_text(datei).split("\n"), start=1):
+        zeile = zeile.rstrip("\r")
+        if not zeile.strip():
+            continue
+        try:
+            felder = next(csv.reader([zeile], delimiter=";"))
+        except csv.Error:
+            felder = []
+        if not kopf:
+            kopf = [f.strip() for f in felder]
+        elif len(felder) == len(kopf):
+            zeilen.append(felder)
+        else:
+            kaputt.append(nummer)
+    return kopf, zeilen, kaputt
+
+
+def protokoll_zeit(spalte: pd.Series, formate: tuple[str, ...] = DATUM_FORMATE) -> tuple[pd.Series, pd.Series]:
+    """Text -> Zeitpunkt, nur nach den festen Formaten. Nie raten: Was zu keinem passt, bleibt leer (NaT).
+    Ohne festes Format raet pandas aus der ersten Zeile, und '01.09.2026' wird still zum 9. Januar.
+    Rueckgabe: (Zeitpunkte, Marke 'stand im deutschen Format TT.MM.JJJJ')."""
+    text = spalte.fillna("").astype(str).str.strip()
+    zeit = pd.Series(pd.NaT, index=spalte.index, dtype="datetime64[ns]")
+    deutsch = pd.Series(False, index=spalte.index)
+    for f in formate:
+        offen = zeit.isna() & (text != "")
+        if not offen.any():
+            break
+        gelesen = pd.to_datetime(text[offen], format=f, errors="coerce")
+        zeit[offen] = gelesen
+        if f.startswith("%d."):
+            deutsch[gelesen.dropna().index] = True
+    return zeit, deutsch
+
+
+def protokoll_zahl(spalte: pd.Series) -> pd.Series:
+    """Text -> Zahl. Punkt oder Komma als Dezimalzeichen (0.5 und 0,5). Stehen beide da, ist das letzte
+    das Dezimalzeichen (10.012,37 und 10,012.37). Alles andere bleibt leer (NaN) und wird nicht geraten."""
+    text = spalte.fillna("").astype(str).str.strip()
+
+    def eine(t: str) -> str:
+        if "," in t and "." in t:
+            tausender = "." if t.rfind(",") > t.rfind(".") else ","
+            t = t.replace(tausender, "")
+        return t.replace(",", ".")
+
+    return pd.to_numeric(text.map(eine), errors="coerce")
+
+
+def protokoll_anhaengen(datei: Path, zeilen: list[list], kopf: list[str]) -> None:
+    """Zeilen an eine Protokoll-Datei haengen, in EINEM Schreibvorgang. Eine neue Datei bekommt die Kopfzeile.
+    Hoert die Datei nicht mit einem Zeilenende auf (ein frueherer Lauf brach mitten in einer Zeile ab),
+    kommt zuerst eines: Sonst klebt die erste neue Zeile an der halben, und beide sind verloren."""
+    import csv
+    import io
+    puffer = io.StringIO(newline="")
+    schreiber = csv.writer(puffer, delimiter=";", lineterminator="\r\n")
+    if not datei.exists() or datei.stat().st_size == 0:
+        schreiber.writerow(kopf)
+    else:
+        with datei.open("rb") as f:
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                puffer.write("\r\n")
+    schreiber.writerows(zeilen)
+    with datei.open("ab") as f:
+        f.write(puffer.getvalue().encode("utf-8"))
+
+
+def _spalte_uebung_ergaenzen(datei: Path) -> None:
+    """Eine aeltere Datei ohne die Spalte 'uebung' einmal ergaenzen (alte Zeilen: uebung leer)."""
+    import csv
+    import io
+    if not datei.exists() or datei.stat().st_size == 0:
+        return
+    with datei.open("rb") as f:
+        erste = f.readline().decode("utf-8-sig", errors="replace")
+    if "uebung" in [feld.strip() for feld in next(csv.reader([erste.strip()], delimiter=";"), [])]:
+        return
+    alt = list(csv.reader(io.StringIO(protokoll_text(datei), newline=""), delimiter=";"))
+    if not alt or "regel" not in alt[0]:             # keine Stimmen-Datei von Argos: lieber nichts umbauen
+        return
+    puffer = io.StringIO(newline="")
+    csv.writer(puffer, delimiter=";").writerows([alt[0] + ["uebung"]] + [z + [""] for z in alt[1:] if z])
+    zwischen = datei.with_name(datei.name + ".neu")
+    zwischen.write_bytes(puffer.getvalue().encode("utf-8"))
+    os.replace(zwischen, datei)
+
+
+def stimmen_protokollieren(stimmen: list[dict], datei: Path) -> Path:
     """Alle Stimmen (auch die nicht freigegebenen) mitschreiben: so siehst du spaeter, ob eine
     Regel im Schatten gut gelegen haette.
 
     Spalte 'freigegeben': 1 nur, wenn die Regel die Pruefung BESTANDEN hat. Eine Uebungsregel handelt
     zwar mit Spielgeld, hat aber nicht bestanden: Sie steht mit freigegeben = 0 und uebung = 1 da.
-    Eine aeltere Datei ohne die Spalte 'uebung' wird einmal ergaenzt (alte Zeilen: uebung leer)."""
-    import csv
-    if datei.exists():
-        with datei.open(newline="", encoding="utf-8") as f:
-            alt = list(csv.reader(f, delimiter=";"))
-        if alt and "uebung" not in alt[0]:
-            zwischen = datei.with_name(datei.name + ".neu")
-            with zwischen.open("w", newline="", encoding="utf-8") as f:
-                csv.writer(f, delimiter=";").writerows([alt[0] + ["uebung"]] + [z + [""] for z in alt[1:]])
-            os.replace(zwischen, datei)
-    neu = not datei.exists() or datei.stat().st_size == 0
-    with datei.open("a", newline="", encoding="utf-8") as f:
-        w = csv.writer(f, delimiter=";")
-        if neu:
-            w.writerow(STIMMEN_SPALTEN)
-        lauf = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M")
-        for z in stimmen:
-            uebung = bool(z.get("uebung"))
-            geprueft = bool(z.get("geprueft", z["freigegeben"] and not uebung))
-            w.writerow([lauf, z["regel"], z["bereich"], z["ziel"], z["mt5"] or "", int(geprueft),
-                        "" if z["gewicht"] is None else z["gewicht"],
-                        "" if z["datum"] is None else z["datum"].date(), z["fehler"], int(uebung)])
+    Eine aeltere Datei ohne die Spalte 'uebung' wird einmal ergaenzt (alte Zeilen: uebung leer).
+
+    Laesst sich die Datei nicht schreiben (z. B. gerade in Excel offen), gehen die Stimmen des Abends
+    nicht verloren: Sie kommen in die Nachbardatei ..._nachtrag.csv und werden beim naechsten Lauf, der
+    wieder schreiben kann, VOR den neuen Stimmen einsortiert. Die Auswertung liest beide Dateien.
+    Rueckgabe: die Datei, in die geschrieben wurde."""
+    lauf = pd.Timestamp.now().strftime(LAUF_FORMAT)
+    zeilen = []
+    for z in stimmen:
+        uebung = bool(z.get("uebung"))
+        geprueft = bool(z.get("geprueft", z["freigegeben"] and not uebung))
+        zeilen.append([lauf, z["regel"], z["bereich"], z["ziel"], z["mt5"] or "", int(geprueft),
+                       "" if z["gewicht"] is None else z["gewicht"],
+                       "" if z["datum"] is None else f"{z['datum']:%Y-%m-%d}",
+                       " ".join(str(z["fehler"] or "").split()),     # immer EINE Zeile je Stimme
+                       int(uebung)])
+    nachtrag = nachtrag_datei(datei)
+    try:
+        _spalte_uebung_ergaenzen(datei)
+        if nachtrag.exists():
+            _, wartend, _ = protokoll_zeilen(nachtrag)
+            protokoll_anhaengen(datei, wartend, STIMMEN_SPALTEN)
+            nachtrag.unlink()
+        protokoll_anhaengen(datei, zeilen, STIMMEN_SPALTEN)
+        return datei
+    except OSError:
+        protokoll_anhaengen(nachtrag, zeilen, STIMMEN_SPALTEN)
+        return nachtrag

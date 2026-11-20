@@ -72,9 +72,19 @@ Stop. Dann kauft es dieses Symbol erst wieder, nachdem die Regeln einmal „raus
 selbst (weil die Regeln „raus“ sagen), ist das kein Stop: Sagen die Regeln am nächsten Abend wieder „investiert“,
 wird gekauft. Bis zum 20.11.2026 wurde ein eigener Verkauf fälschlich wie ein Stop behandelt.
 
+**CSV-Dateien nur ansehen, nie speichern:** Ein Doppelklick öffnet eine CSV-Datei in Excel. Ansehen ist in Ordnung.
+Bitte nie speichern: Excel schreibt beim Speichern das Datum um (aus `2026-09-01` wird `01.09.2026`) und kann auch
+Zahlen verändern. Seit dem 20.11.2026 liest Argos die deutsche Schreibweise richtig. Zeilen, die es nicht sicher lesen
+kann, lässt es weg und nennt ihre Zahl, statt zu raten. Vorher wurde aus dem 1. September still der 9. Januar.
+Veränderte Zahlen kann aber kein Programm sicher erkennen. Am besten zum Ansehen eine Kopie öffnen.
+
 **Dateien nicht offen lassen:** Ist eine der CSV-Dateien abends in einem anderen Programm offen (zum Beispiel in
 Excel), kann das Programm sie nicht schreiben. Es handelt trotzdem, speichert seinen Zustand und meldet eine WARNUNG.
-Die Zeilen dieses Abends fehlen dann in der betroffenen Datei. Am besten zum Ansehen eine Kopie öffnen.
+Die Stimmen der Regeln gehen dabei nicht verloren: Sie landen in `regeln_stimmen_nachtrag.csv` und werden beim
+nächsten Lauf an ihren Platz einsortiert. Bei `paper_protokoll.csv` und `paper_konto.csv` fehlt die Zeile dieses Abends.
+
+**Nach einem Abbruch:** Bricht ein Lauf mitten im Schreiben ab, bleibt eine halbe Zeile in der Datei. Der nächste Lauf
+beginnt eine neue Zeile, und alle Programme überspringen die halbe. Du musst nichts von Hand reparieren.
 
 ## Was im Vergleich zum Backtest anders ist
 
@@ -86,7 +96,7 @@ Die Zeilen dieses Abends fehlen dann in der betroffenen Datei. Am besten zum Ans
 ## Testen ohne MetaTrader
 
 ```powershell
-python -m unittest test_paper_trading.py -v   # 7 Tests mit einem nachgebauten MT5, am Ende "OK"
+python -m unittest test_paper_trading.py -v   # 23 Tests mit einem nachgebauten MT5, am Ende "OK"
 ```
 
 Die Tests prüfen: Ein Echtgeldkonto wird abgelehnt, der Trockenlauf sendet nichts, der Stop liegt unter dem Kurs, das Risiko bleibt höchstens 1 %, die Datei `NOTAUS.txt` blockiert, und fremde Positionen bleiben unberührt.

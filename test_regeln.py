@@ -2,6 +2,7 @@
 Tests fuer die Regel-Zentrale (regeln.py) und die Pruefung (regeln_pruefen.py), ohne Internet.
 Start:  python -m unittest test_regeln.py -v
 """
+import contextlib
 import json
 import tempfile
 import unittest
@@ -161,6 +162,111 @@ class TestStimmen(unittest.TestCase):
             rg.stimmen_protokollieren(st, datei)
             rg.stimmen_protokollieren(st, datei)
             self.assertEqual(len(datei.read_text(encoding="utf-8").strip().splitlines()), 3)
+
+
+@contextlib.contextmanager
+def gesperrt(datei: Path):
+    """Wie eine Datei, die gerade in Excel offen ist: Lesen geht, Schreiben gibt PermissionError."""
+    echt = Path.open
+
+    def oeffnen(pfad, mode="r", *args, **kwargs):
+        if Path(pfad) == datei and any(z in mode for z in "wa+"):
+            raise PermissionError(13, "Permission denied", str(pfad))
+        return echt(pfad, mode, *args, **kwargs)
+
+    with mock.patch.object(Path, "open", oeffnen):
+        yield
+
+
+class TestStimmenProtokoll(unittest.TestCase):
+    """Funde der zweiten Gegenpruefung rund um regeln_stimmen.csv: Datei gesperrt, halbe Zeile nach einem
+    Abbruch, Datei von Excel anders gespeichert. Das Mitschreiben darf daran nie scheitern oder die
+    Datei unlesbar machen."""
+
+    def setUp(self):
+        self.ordner = tempfile.TemporaryDirectory()
+        self.addCleanup(self.ordner.cleanup)
+        self.datei = Path(self.ordner.name) / "regeln_stimmen.csv"
+        self.nachtrag = Path(self.ordner.name) / "regeln_stimmen_nachtrag.csv"
+
+    @staticmethod
+    def stimme(regel: str, tag: str, fehler: str = "", gewicht=1.0) -> dict:
+        return {"regel": regel, "bereich": "Test", "ziel": "GLD", "mt5": "XAUUSD", "freigegeben": False,
+                "gewicht": gewicht, "datum": pd.Timestamp(tag), "fehler": fehler}
+
+    def regeln_in_der_datei(self, datei=None) -> list[str]:
+        kopf, zeilen, kaputt = rg.protokoll_zeilen(datei or self.datei)
+        self.assertEqual((kopf, kaputt), (rg.STIMMEN_SPALTEN, []))
+        return [z[1] for z in zeilen]
+
+    def test_gesperrte_datei_die_stimmen_kommen_in_den_nachtrag_und_spaeter_an_ihren_platz(self):
+        self.assertEqual(rg.stimmen_protokollieren([self.stimme("Abend 1", "2026-09-01")], self.datei), self.datei)
+        with gesperrt(self.datei):
+            ziel = rg.stimmen_protokollieren([self.stimme("Abend 2", "2026-09-02")], self.datei)
+        self.assertEqual(ziel, self.nachtrag)                                # nichts verloren
+        self.assertEqual(self.regeln_in_der_datei(), ["Abend 1"])
+        self.assertEqual(self.regeln_in_der_datei(self.nachtrag), ["Abend 2"])
+        self.assertEqual(rg.stimmen_protokollieren([self.stimme("Abend 3", "2026-09-03")], self.datei), self.datei)
+        self.assertEqual(self.regeln_in_der_datei(), ["Abend 1", "Abend 2", "Abend 3"])   # in der Zeitfolge
+        self.assertFalse(self.nachtrag.exists())
+
+    def test_mehrere_abende_gesperrt(self):
+        rg.stimmen_protokollieren([self.stimme("Abend 1", "2026-09-01")], self.datei)
+        with gesperrt(self.datei):
+            rg.stimmen_protokollieren([self.stimme("Abend 2", "2026-09-02")], self.datei)
+            rg.stimmen_protokollieren([self.stimme("Abend 3", "2026-09-03")], self.datei)
+        rg.stimmen_protokollieren([self.stimme("Abend 4", "2026-09-04")], self.datei)
+        self.assertEqual(self.regeln_in_der_datei(), ["Abend 1", "Abend 2", "Abend 3", "Abend 4"])
+
+    def test_sind_beide_dateien_gesperrt_gibt_es_einen_fehler(self):
+        """Dann kann nichts geschrieben werden. Der Abendlauf faengt das ab und druckt eine Warnung."""
+        (self.datei).mkdir()
+        (self.nachtrag).mkdir()
+        with self.assertRaises(OSError):
+            rg.stimmen_protokollieren([self.stimme("A", "2026-09-01")], self.datei)
+
+    def test_nach_einer_halben_zeile_beginnt_die_naechste_stimme_in_einer_neuen_zeile(self):
+        rg.stimmen_protokollieren([self.stimme("Abend 1", "2026-09-01")], self.datei)
+        with self.datei.open("ab") as f:
+            f.write(b"2026-09-02 22:15:00;Halb;Test;GLD;XAUUSD")              # Abbruch mitten im Schreiben
+        rg.stimmen_protokollieren([self.stimme("Abend 3", "2026-09-03")], self.datei)
+        kopf, zeilen, kaputt = rg.protokoll_zeilen(self.datei)
+        self.assertEqual([z[1] for z in zeilen], ["Abend 1", "Abend 3"])      # frueher klebte Abend 3 an 'Halb'
+        self.assertEqual(kaputt, [3])
+
+    def test_jede_stimme_steht_in_genau_einer_zeile(self):
+        rg.stimmen_protokollieren([self.stimme("A", "2026-09-01", fehler="Zeile 1\nZeile 2; mit Semikolon\r\n"),
+                                   self.stimme("B", "2026-09-01")], self.datei)
+        text = self.datei.read_bytes().decode("utf-8")
+        self.assertEqual(text.count("\n"), 3)                                # Kopf und zwei Stimmen
+        _, zeilen, _ = rg.protokoll_zeilen(self.datei)
+        self.assertEqual(zeilen[0][8], "Zeile 1 Zeile 2; mit Semikolon")
+
+    def test_von_excel_gespeicherte_datei_wird_weitergeschrieben(self):
+        """BOM oder ANSI statt UTF-8: Frueher brach das Mitschreiben mit UnicodeDecodeError ab, jeden Abend."""
+        for kodierung in ("utf-8-sig", "cp1252"):
+            with self.subTest(kodierung=kodierung):
+                kopf = ";".join(rg.STIMMEN_SPALTEN)
+                alt = "01.09.2026 22:15;Alt;Test;GLD;XAUUSD;0;1.0;01.09.2026;Fehler mit \u00fc;0"
+                self.datei.write_bytes(f"{kopf}\r\n{alt}\r\n".encode(kodierung))
+                rg.stimmen_protokollieren([self.stimme("Neu", "2026-09-02")], self.datei)
+                self.assertEqual(self.regeln_in_der_datei(), ["Alt", "Neu"])
+                self.assertEqual(rg.protokoll_text(self.datei).count("Fehler mit \u00fc"), 1)
+
+    def test_aeltere_ansi_datei_ohne_spalte_uebung_wird_ergaenzt(self):
+        kopf = ";".join(rg.STIMMEN_SPALTEN[:-1])
+        self.datei.write_bytes(f"{kopf}\r\n2026-09-01 22:15;Alt;Test;GLD;XAUUSD;1;1.0;2026-09-01;\u00fc\r\n"
+                               .encode("cp1252"))
+        rg.stimmen_protokollieren([self.stimme("Neu", "2026-09-02")], self.datei)
+        _, zeilen, _ = rg.protokoll_zeilen(self.datei)
+        self.assertEqual([(z[1], z[8], z[9]) for z in zeilen], [("Alt", "\u00fc", ""), ("Neu", "", "0")])
+
+    def test_fremde_datei_wird_nicht_umgebaut(self):
+        """Steht unter dem Namen etwas ganz anderes, haengt das Programm an, baut aber nichts um. Die
+        Auswertung meldet dann die fehlende Kopfzeile."""
+        self.datei.write_bytes(b"Spalte1;Spalte2\r\nx;y\r\n")
+        rg.stimmen_protokollieren([self.stimme("Neu", "2026-09-02")], self.datei)
+        self.assertTrue(self.datei.read_bytes().startswith(b"Spalte1;Spalte2\r\nx;y\r\n"))
 
 
 class TestUebungUndBestandeneRegel(unittest.TestCase):

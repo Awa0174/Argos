@@ -27,7 +27,6 @@ Sicherheit: Liegt eine Datei NOTAUS.txt im Ordner, wird nichts Neues eroeffnet (
 """
 from __future__ import annotations
 
-import csv
 import datetime as dt
 import json
 import math
@@ -160,25 +159,62 @@ def zustand_speichern(risiko: RisikoManager, offen: list[str], ausgestoppt: list
     }, indent=2))
 
 
+PROTOKOLL_SPALTEN = ["zeit", "symbol", "aktion", "lots", "kurs", "stop", "info"]
+KONTO_DATEI = "paper_konto.csv"
+KONTO_SPALTEN = ["datum", "equity"]
+
+
 def protokoll(zeilen: list[dict]):
-    datei = ORDNER / "paper_protokoll.csv"
-    neu = not datei.exists()
-    with open(datei, "a", encoding="utf-8", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=["zeit", "symbol", "aktion", "lots", "kurs", "stop", "info"],
-                           delimiter=";")
-        if neu:
-            w.writeheader()
-        w.writerows(zeilen)
+    """Die Aktionen des Abends an paper_protokoll.csv haengen (eine Zeile je Aktion)."""
+    fremd = sorted({k for z in zeilen for k in z} - set(PROTOKOLL_SPALTEN))
+    if fremd:
+        raise ValueError(f"Unbekannte Spalte(n) fuer paper_protokoll.csv: {', '.join(fremd)}")
+    rg.protokoll_anhaengen(ORDNER / "paper_protokoll.csv",
+                           [[" ".join(str(z.get(s_, "")).split()) if s_ == "info" else z.get(s_, "")
+                             for s_ in PROTOKOLL_SPALTEN] for z in zeilen], PROTOKOLL_SPALTEN)
 
 
-def konto_merken(datum: dt.date, equity: float):
-    datei = ORDNER / "paper_konto.csv"
-    alt = pd.read_csv(datei, sep=";", parse_dates=["datum"]) if datei.exists() else \
-        pd.DataFrame(columns=["datum", "equity"])
-    alt = alt[alt["datum"].astype(str).str[:10] != str(datum)]
-    neu = pd.concat([alt, pd.DataFrame([{"datum": pd.Timestamp(datum), "equity": equity}])])
-    neu.to_csv(datei, sep=";", index=False)
-    return neu.set_index("datum")["equity"]
+def konto_lesen(datei: Path | None = None) -> pd.Series:
+    """paper_konto.csv als Reihe: Tag -> Kontostand, nach Tagen geordnet. Steht ein Tag mehrfach da,
+    zaehlt die letzte Zeile.
+
+    Gelesen werden nur die festen Schreibweisen JJJJ-MM-TT und TT.MM.JJJJ (so schreibt ein deutsches
+    Excel beim Speichern). Geraten wird nie: pandas wuerde '01.09.2026' sonst still als 9. Januar lesen.
+    Zeilen, die sich nicht lesen lassen, fallen weg; wie viele, steht in  .attrs["unlesbar"]."""
+    datei = Path(datei) if datei is not None else ORDNER / KONTO_DATEI
+    leer = pd.Series([], index=pd.DatetimeIndex([], name="datum"), name="equity", dtype=float)
+    leer.attrs["unlesbar"] = 0
+    if not datei.exists():
+        return leer
+    kopf, zeilen, kaputt = rg.protokoll_zeilen(datei)
+    if not kopf:
+        return leer
+    fehlt = [s_ for s_ in KONTO_SPALTEN if s_ not in kopf]
+    if fehlt:
+        raise ValueError(f"{datei.name} hat nicht mehr die erwartete Kopfzeile (es fehlt: {', '.join(fehlt)}). "
+                         "Wurde die Datei in einem anderen Programm veraendert und gespeichert (z. B. Excel)?")
+    roh = pd.DataFrame(zeilen, columns=kopf, dtype=object)
+    tag, _ = rg.protokoll_zeit(roh["datum"], rg.DATUM_FORMATE + rg.ZEIT_FORMATE)
+    stand = rg.protokoll_zahl(roh["equity"])
+    gut = tag.notna() & stand.notna()
+    reihe = pd.Series(stand[gut].to_numpy(dtype=float), index=pd.DatetimeIndex(tag[gut].dt.normalize(), name="datum"),
+                      name="equity")
+    reihe = reihe[~reihe.index.duplicated(keep="last")].sort_index()
+    reihe.attrs["unlesbar"] = len(kaputt) + int((~gut).sum())
+    return reihe
+
+
+def konto_merken(datum: dt.date, equity: float) -> pd.Series:
+    """Den Kontostand des Abends an paper_konto.csv haengen. Es wird nur angehaengt, nie die ganze Datei
+    neu geschrieben: Ein Abbruch oder eine veraenderte alte Zeile kostet so nie die bisherigen Tage.
+    Rueckgabe: die ganze Reihe (siehe konto_lesen)."""
+    datei = ORDNER / KONTO_DATEI
+    rg.protokoll_anhaengen(datei, [[f"{pd.Timestamp(datum):%Y-%m-%d}", repr(float(equity))]], KONTO_SPALTEN)
+    reihe = konto_lesen(datei)
+    if reihe.attrs.get("unlesbar"):
+        print(f"\n  HINWEIS: {reihe.attrs['unlesbar']} Zeile(n) von {KONTO_DATEI} lassen sich nicht lesen und "
+              "zaehlen nicht mit. Wurde die Datei in Excel gespeichert? Bitte nur ansehen, nie speichern.")
+    return reihe
 
 
 # ---- Order senden -------------------------------------------------------------
@@ -420,8 +456,13 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
 
         mitschreiben("paper_protokoll.csv", lambda: protokoll(aktionen))
         if stimmen:
-            mitschreiben(STIMMEN_DATEI, lambda: rg.stimmen_protokollieren(stimmen, ORDNER / STIMMEN_DATEI))
-        equity = mitschreiben("paper_konto.csv", lambda: konto_merken(heute, mt5.account_info().equity))
+            ziel = mitschreiben(STIMMEN_DATEI, lambda: rg.stimmen_protokollieren(stimmen, ORDNER / STIMMEN_DATEI))
+            if ziel is not None and ziel.name != STIMMEN_DATEI:
+                print(f"\n  WARNUNG: {STIMMEN_DATEI} konnte nicht geschrieben werden. Ist die Datei in einem anderen "
+                      "Programm offen (z. B. Excel)? Bitte schliessen.")
+                print(f"           Die Stimmen von heute stehen in {ziel.name} und werden beim naechsten Lauf "
+                      "einsortiert. Nichts ist verloren.")
+        equity = mitschreiben(KONTO_DATEI, lambda: konto_merken(heute, mt5.account_info().equity))
         neu = gedaechtnis.auswerten({s: k["Close"] for s, k in kerzen.items()})
         if neu:
             print(f"\n18: {neu} Vorhersage(n) ausgewertet: {gedaechtnis.statistik()}")

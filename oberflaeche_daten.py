@@ -276,12 +276,15 @@ def abschnitt_paper() -> dict:
     ergebnis = {"notaus": (ORDNER / "NOTAUS.txt").exists(), "konto": [], "protokoll": [], "zustand": None}
     konto = ORDNER / "paper_konto.csv"
     if konto.exists():
-        df = pd.read_csv(konto, sep=";", parse_dates=["datum"]).set_index("datum")["equity"]
-        ergebnis["konto"] = kurve({"Equity": df, "Drawdown": drawdown(df)})
+        from paper_trading_mt5 import konto_lesen    # feste Datumsformate, vertraegt eine in Excel gespeicherte Datei
+        df = konto_lesen(konto)
+        if len(df):
+            ergebnis["konto"] = kurve({"Equity": df, "Drawdown": drawdown(df)})
     protokoll = ORDNER / "paper_protokoll.csv"
     if protokoll.exists():
-        df = pd.read_csv(protokoll, sep=";").tail(100)
-        ergebnis["protokoll"] = json.loads(df.to_json(orient="records", force_ascii=False))
+        import regeln as rg
+        kopf, zeilen, _ = rg.protokoll_zeilen(protokoll)         # halbe Zeilen (Abbruch) werden uebersprungen
+        ergebnis["protokoll"] = [dict(zip(kopf, z)) for z in zeilen[-100:]]
     zustand = ORDNER / "paper_zustand.json"
     if zustand.exists():
         ergebnis["zustand"] = json.loads(zustand.read_text(encoding="utf-8"))
