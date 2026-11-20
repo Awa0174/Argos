@@ -59,12 +59,24 @@ def ueberschrift(text: str):
     sag("=" * 78)
 
 
+def leeres_ergebnis(regel: rg.Regel) -> dict:
+    """Der Teil des Ergebnisses, der schon vor jeder Rechnung feststeht."""
+    e = {"bereich": regel.bereich, "ziel": regel.ziel, "mt5": regel.mt5_symbol,
+         "handelbar": regel.handelbar, "freigegeben": False, "punkte": 0}
+    if regel.ziele:
+        e["maerkte"] = regel.maerkte
+    return e
+
+
 def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int) -> dict:
     """Eine Regel pruefen. Rueckgabe: Zwischenergebnis (Deflated Sharpe kommt am Ende dazu).
     Jede gerechnete Variante wird ins Versuchsbuch eingetragen."""
-    ueberschrift(f"{regel.name}   [{regel.bereich}, handelt {regel.ziel} -> MT5 {regel.mt5_symbol or 'keins'}]")
-    ergebnis = {"bereich": regel.bereich, "ziel": regel.ziel, "mt5": regel.mt5_symbol,
-                "freigegeben": False, "punkte": 0}
+    if regel.ziele:                                  # Korb-Regel: viele Maerkte, ein Portfolio
+        ueberschrift(f"{regel.name}   [{regel.bereich}, handelt {len(regel.maerkte)} Maerkte als ein Portfolio: "
+                     f"{', '.join(regel.maerkte)}]")
+    else:
+        ueberschrift(f"{regel.name}   [{regel.bereich}, handelt {regel.ziel} -> MT5 {regel.mt5_symbol or 'keins'}]")
+    ergebnis = leeres_ergebnis(regel)
     entw, _ = v.teile_holdout(regel.daten, HOLDOUT_ANTEIL)
     index = entw[regel.ziel].index
     jahre = len(index) / 252
@@ -72,7 +84,7 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int) -> dict:
         sag(f"  zu wenig Entwicklungsdaten ({jahre:.1f} Jahre) - nicht pruefbar")
         return {**ergebnis, "urteil": "zu wenig Daten"}
 
-    fehler = v.pruefe_lookahead(regel.strategie, entw, regel.standard)
+    fehler = v.pruefe_lookahead(regel.strategie, entw, regel.standard, stichproben=regel.lookahead_stichproben)
     if fehler:
         sag("  11 FEHLER Blick in die Zukunft:\n    " + "\n    ".join(fehler[:3]))
         return {**ergebnis, "urteil": "durchgefallen: Blick in die Zukunft"}
@@ -98,16 +110,27 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int) -> dict:
     kosten2 = float(stress.loc["Kosten x2", "Sharpe"])
     sag(f"  14 Sharpe bei normalen / doppelten Kosten: {stress.loc['Kosten x1', 'Sharpe']:.2f} / {kosten2:.2f}")
 
-    halten = v.simuliere(entw, v.halten_strategie({regel.ziel: entw[regel.ziel]}), KOSTEN).renditen.loc[von:bis]
+    # Vergleich fuer Pruefung 3: normal "den Wert einfach halten", bei Korb-Regeln ihr eigener Vergleich
+    # (derselbe Korb mit denselben festen Gewichten, nur ohne die Regel)
+    if regel.vergleich is not None:
+        g_vergleich, vergleich_name = regel.vergleich(entw, regel.standard), regel.vergleich_name or "Vergleich"
+    else:
+        g_vergleich, vergleich_name = v.halten_strategie({regel.ziel: entw[regel.ziel]}), f"{regel.ziel} halten"
+    halten = v.simuliere(entw, g_vergleich, KOSTEN).renditen.loc[von:bis]
     k_oos, k_halten = v.kennzahlen(oos), v.kennzahlen(halten)
     sag(f"  15 Regel: Sharpe {k_oos['Sharpe']:.2f}, CAGR {k_oos['CAGR']:.1%}, MaxDD {k_oos['MaxDD']:.1%}   |   "
-        f"{regel.ziel} halten: Sharpe {k_halten['Sharpe']:.2f}, CAGR {k_halten['CAGR']:.1%}, "
+        f"{vergleich_name}: Sharpe {k_halten['Sharpe']:.2f}, CAGR {k_halten['CAGR']:.1%}, "
         f"MaxDD {k_halten['MaxDD']:.1%}")
 
     g_std = regel.strategie(entw, regel.standard)
     zufall = v.zufallstest(entw, g_std, KOSTEN, durchlaeufe=zufall_laeufe)
     sag(f"  19 Timing besser als Zufall? p = {zufall.p_wert:.3f} ({zufall.beschreibung})")
-    sag(f"     Investiert an {(g_std[regel.ziel] > 0).mean():.0%} der Tage")
+    belegt = g_std[regel.maerkte].abs().sum(axis=1)
+    if regel.ziele:
+        sag(f"     Mindestens ein Markt belegt an {(belegt > 0).mean():.0%} der Tage, "
+            f"im Mittel {belegt.mean():.0%} des Kontos investiert")
+    else:
+        sag(f"     Investiert an {(belegt > 0).mean():.0%} der Tage")
 
     return {**ergebnis, "params": params, "_oos": oos,
             "werte": {"wf_training": round(ueb.training, 3), "wf_test": round(ueb.test, 3),
@@ -187,7 +210,7 @@ def main(argv=None):
     hypothesen = rg.hypothesen_laden()
     zwischen = {}
     for r in regeln:
-        leer = {"bereich": r.bereich, "ziel": r.ziel, "mt5": r.mt5_symbol, "freigegeben": False, "punkte": 0}
+        leer = leeres_ergebnis(r)
         eintrag = rg.hypothese_fuer(r.name, hypothesen)
         if eintrag is None or not hypothesen[eintrag]["vollstaendig"]:
             # Erst die Idee aufschreiben, dann testen: ohne Eintrag sieht die Regel keine Kurse
@@ -226,9 +249,9 @@ def main(argv=None):
         sag("  Freigaben vergibt und entzieht nur der Gesamt-Lauf:  python regeln_pruefen.py")
     else:
         sag(f"\n  Freigegeben: {', '.join(frei) if frei else 'KEINE - dann eroeffnet das Paper Trading nichts Neues.'}")
-        ohne_mt5 = [n for n in frei if not ergebnisse[n]["mt5"]]
+        ohne_mt5 = [n for n in frei if not ergebnisse[n].get("handelbar", bool(ergebnisse[n]["mt5"]))]
         if ohne_mt5:
-            sag(f"  Freigegeben, aber ohne MT5-Symbol (noch nicht handelbar): {', '.join(ohne_mt5)}")
+            sag(f"  Freigegeben, aber bei MT5 noch nicht handelbar (Symbole fehlen): {', '.join(ohne_mt5)}")
 
     ueberschrift("Was (noch) nicht mitmacht")
     for h in hinweise:

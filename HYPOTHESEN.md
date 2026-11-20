@@ -38,6 +38,17 @@ Die Einträge der ersten 15 Regeln sind nachträglich entstanden. Diese Regeln w
 - **Aufgeschrieben am:** 2026-11-20
 - **Vor dem ersten Test mit echten Kursen festgelegt:** nein (nachträglich, erster Test am 19.11.2026)
 
+## Trend-Korb
+- **Bereich:** Trend-Korb (zehn Märkte als ein Portfolio, siehe `trendkorb.py`)
+- **Idee:** Trends halten in vielen Märkten länger an, als es der Zufall erwarten lässt. Auf einem einzelnen Markt ist dieser Vorteil klein und sehr unsicher. Verteilt auf zehn verschiedene Märkte (Aktien, Anleihen, Gold, Rohstoffe) mittelt sich das Pech einzelner Märkte heraus. Jeder Markt hat einen festen Platz von einem Zehntel des Kontos. Am ersten Handelstag jedes Monats wird der Platz belegt, wenn der Schlusskurs über dem Durchschnitt der letzten 200 Handelstage liegt, sonst bleibt er Cash.
+- **Wer verliert das Geld, und warum hört er nicht auf:** Anleger, die neue Nachrichten nur langsam in die Kurse einarbeiten, und Anleger, die Verluste aussitzen und Gewinne zu früh mitnehmen. Dazu kommen Marktteilnehmer, die gar nicht auf Gewinn handeln (Notenbanken, Firmen, die sich absichern). Sie hören nicht auf, weil ihr Verhalten andere Gründe hat als den Kurs: Vorschriften, Absicherung, menschliche Gewohnheit.
+- **Was die Idee widerlegt:** In den Testjahren ist der Korb mit Trendregel nach Kosten nicht besser als derselbe Korb ohne Trendregel (Prüfung 3), oder sein Timing ist nicht besser als zufällig verschobenes Timing (Prüfung 4).
+- **Vorwissen:** Die Idee ist seit 2007 veröffentlicht und oft nachgerechnet worden (Faber 2007, Moskowitz, Ooi und Pedersen 2012). Der grobe Verlauf der Märkte bis 2026 ist bekannt. Bekannt war auch der Test vom 19.11.2026: SMA 200 allein auf Gold bekam 1 von 5 Punkten, allein auf US-Aktien 2 von 5, und ein Korb aus vier Märkten war in den Testjahren schlechter als Halten (Sharpe 0,86 gegen 1,29). Die zehn Märkte, die 200 Tage und der Monatsrhythmus wurden festgelegt, ohne diesen Korb je mit echten Kursen zu rechnen. Die Märkte wurden nach einer festen Vorgabe gewählt: große, breit gestreute US-Fonds, die es seit spätestens Februar 2006 gibt, keine Fonds auf einzelne Rohstoffe.
+- **Erwartung vor dem Test:** Wahrscheinlich besteht der Korb nicht alle fünf Prüfungen. Halten war von 2011 bis 2022 sehr stark, und Prüfung 5 verlangt bei rund elf Testjahren einen Sharpe von etwa 1.
+- **Varianten (fest):** genau eine: 200 Tage, zehn Märkte, je ein Zehntel, Entscheidung am ersten Handelstag des Monats
+- **Aufgeschrieben am:** 2026-11-20
+- **Vor dem ersten Test mit echten Kursen festgelegt:** ja
+
 ## 21 Multi-Timeframe
 - **Bereich:** Gold-Signale
 - **Idee:** In Gold nur, wenn kurzer, mittlerer und langer Trend gleichzeitig aufwärts zeigen. Mehrere Zeitfenster sollen Fehlsignale eines einzelnen Fensters aussieben.

@@ -13,6 +13,8 @@ Entschieden wird mit dem Schlusskurs, gehandelt am naechsten Morgen.
 
 Woher die Regeln kommen (Nummern wie in deiner Liste):
   Grundregel     SMA 200 fuer Gold (GLD) und US-Aktien (SPY)       nur Yahoo
+  Trend-Korb     dieselbe Trend-Idee ueber zehn Maerkte als EIN     nur Yahoo
+                 Portfolio (trendkorb.py)
   21-30          Gold-Signale aus signale.py                       nur Yahoo
   31-35          Makro-Score fuer Gold aus makro_strategie.py      braucht FRED_API_KEY
   56             Konflikt-Index fuer Gold (geopolitik)             braucht geopolitik_daten/gdelt_tage.csv
@@ -53,6 +55,9 @@ MT5_SYMBOL = {
 }
 
 
+MIN_ANTEIL_HANDELBAR = 0.8       # so viele Maerkte einer Korb-Regel brauchen ein MT5-Symbol
+
+
 @dataclass
 class Regel:
     name: str                    # z. B. "25 Mean Reversion"
@@ -63,10 +68,29 @@ class Regel:
     standard: dict               # Standard-Parameter
     daten: dict = field(repr=False, default_factory=dict)   # Ziel-Kurse ZUERST, dann Zusatzdaten
     vorlauf: int = 260           # so viele Tage braucht die Regel, bevor sie rechnen kann
+    # --- nur fuer Regeln, die MEHRERE Maerkte als ein Portfolio handeln (Korb-Regeln) ---
+    ziele: tuple = ()            # alle gehandelten Yahoo-Symbole; leer = nur 'ziel'
+    voll: float = 1.0            # dieses Gewicht je Markt heisst "ganz investiert" (Korb: 1/Anzahl)
+    vergleich: Callable | None = None   # Vergleich fuer Pruefung 3; None = 'ziel' einfach halten
+    vergleich_name: str = ""     # z. B. "Korb halten" (fuer den Bericht)
+    lookahead_stichproben: int = 15     # teure Regeln (Modelle) duerfen weniger Stichproben nehmen
 
     @property
     def mt5_symbol(self) -> str | None:
         return MT5_SYMBOL.get(self.ziel)
+
+    @property
+    def maerkte(self) -> list[str]:
+        """Alle Maerkte, die die Regel handelt (bei einer normalen Regel genau einer)."""
+        return list(self.ziele) or [self.ziel]
+
+    @property
+    def handelbar(self) -> bool:
+        """Kann das Paper Trading die Regel so handeln, wie sie geprueft wurde? Ein Korb ist nur
+        als Ganzes geprueft: Er gilt als handelbar, wenn mindestens 80 % seiner Maerkte ein
+        MT5-Symbol haben. Zwei von zehn Maerkten zu handeln waere eine andere, ungepruefte Regel."""
+        mit_symbol = sum(m in MT5_SYMBOL for m in self.maerkte)
+        return mit_symbol / len(self.maerkte) >= MIN_ANTEIL_HANDELBAR
 
 
 @dataclass
@@ -167,8 +191,20 @@ def _alternativ(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
     return regeln, hinweise
 
 
+def _trendkorb(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
+    """Eine Trendregel ueber zehn Maerkte, geprueft als EIN Portfolio (siehe trendkorb.py)."""
+    import trendkorb as tk
+    daten = tk.lade(demo)
+    leit = next(iter(tk.MAERKTE))                    # erster Markt gibt den Kalender vor
+    regel = Regel(tk.NAME, "Trend-Korb", leit, tk.strategie, tk.GITTER, tk.STANDARD, daten,
+                  vorlauf=tk.VORLAUF, ziele=tuple(tk.MAERKTE), voll=tk.PLATZ,
+                  vergleich=tk.korb_halten, vergleich_name="Korb halten")
+    return [regel], []
+
+
 QUELLEN = {
     "Grundregel": _grundregel,
+    "Trend-Korb": _trendkorb,
     "Gold-Signale": _gold_signale,
     "Makro": _makro,
     "Geopolitik": _konflikt,
@@ -287,25 +323,39 @@ def stimmen_heute(regeln: list[Regel], freigabe: dict, heute: pd.Timestamp | Non
         uebung = r.name in UEBUNGSREGELN and not geprueft
         frei = geprueft or uebung
         params = e.get("params") if geprueft and e.get("params") else r.standard
-        zeile = {"regel": r.name, "bereich": r.bereich, "ziel": r.ziel, "mt5": r.mt5_symbol,
-                 "freigegeben": frei, "uebung": uebung, "params": params, "gewicht": None, "datum": None, "fehler": ""}
         try:
-            g = r.strategie(r.daten, params)[r.ziel].dropna()
-            zeile["gewicht"], zeile["datum"] = float(g.iloc[-1]), g.index[-1]
-            if (heute - g.index[-1]).days > MAX_DATEN_ALTER_TAGE:
-                zeile["fehler"] = f"Daten veraltet (letzter Tag {g.index[-1].date()})"
+            gewichte, fehler = r.strategie(r.daten, params), ""
         except Exception as ex:                      # noqa: BLE001
-            zeile["fehler"] = f"{type(ex).__name__}: {ex}"
-        stimmen.append(zeile)
+            gewichte, fehler = None, f"{type(ex).__name__}: {ex}"
+        for markt in r.maerkte:                      # Korb-Regel: eine Zeile je Markt
+            zeile = {"regel": r.name, "bereich": r.bereich, "ziel": markt, "mt5": MT5_SYMBOL.get(markt),
+                     "freigegeben": frei, "uebung": uebung, "handelbar": r.handelbar, "params": params,
+                     "gewicht": None, "anteil": None, "datum": None, "fehler": fehler}
+            if gewichte is not None:
+                try:
+                    g = gewichte[markt].dropna()
+                    zeile["gewicht"], zeile["datum"] = float(g.iloc[-1]), g.index[-1]
+                    zeile["anteil"] = zeile["gewicht"] / r.voll      # 1.0 = dieser Markt ist ganz belegt
+                    if (heute - g.index[-1]).days > MAX_DATEN_ALTER_TAGE:
+                        zeile["fehler"] = f"Daten veraltet (letzter Tag {g.index[-1].date()})"
+                except Exception as ex:              # noqa: BLE001
+                    zeile["fehler"] = f"{type(ex).__name__}: {ex}"
+            stimmen.append(zeile)
     return stimmen
+
+
+def _anteil(z: dict) -> float:
+    """Wie stark die Stimme 'investiert' sagt: 1.0 = ganz. Bei Korb-Regeln Gewicht / Platz je Markt."""
+    return z["anteil"] if z.get("anteil") is not None else z["gewicht"]
 
 
 def entscheiden(stimmen: list[dict], symbole: list[str]) -> dict[str, Entscheidung]:
     """Abstimmung je MT5-Symbol: Nur FREIGEGEBENE Regeln zaehlen. Ihr mittleres Gewicht >= 0,5
-    heisst investiert. Ohne freigegebene Regel: nicht investiert (so hast du es gewaehlt)."""
+    heisst investiert. Ohne freigegebene Regel: nicht investiert (so hast du es gewaehlt).
+    Korb-Regeln stimmen nur mit, wenn sie als Ganzes handelbar sind (siehe Regel.handelbar)."""
     ergebnis = {}
     for sym in symbole:
-        frei = [z for z in stimmen if z["mt5"] == sym and z["freigegeben"]]
+        frei = [z for z in stimmen if z["mt5"] == sym and z["freigegeben"] and z.get("handelbar", True)]
         if not frei:
             ergebnis[sym] = Entscheidung(sym, False, "keine freigegebene Regel")
             continue
@@ -314,8 +364,8 @@ def entscheiden(stimmen: list[dict], symbole: list[str]) -> dict[str, Entscheidu
             ergebnis[sym] = Entscheidung(sym, None, "Regel ohne aktuelle Daten: " + "; ".join(
                 f"{z['regel']} ({z['fehler']})" for z in kaputt), [z["regel"] for z in frei])
             continue
-        mittel = sum(z["gewicht"] for z in frei) / len(frei)
-        ja = sum(z["gewicht"] >= 0.5 for z in frei)
+        mittel = sum(_anteil(z) for z in frei) / len(frei)
+        ja = sum(_anteil(z) >= 0.5 for z in frei)
         uebung = " [UEBUNG: " + ", ".join(z["regel"] for z in frei if z.get("uebung")) + "]" \
             if any(z.get("uebung") for z in frei) else ""
         ergebnis[sym] = Entscheidung(sym, mittel >= 0.5, f"{ja} von {len(frei)} freigegebenen Regeln "

@@ -9,6 +9,7 @@ Jetzt gibt es eine **Regel-Zentrale** (`regeln.py`). Sie sammelt alle Regeln, di
 | Bereich | Regeln | Braucht |
 |---|---|---|
 | Grundregel | SMA 200 für Gold und US-Aktien | nur Internet (Yahoo) |
+| Trend-Korb | eine Trendregel über zehn Märkte als ein Portfolio | nur Internet (Yahoo) |
 | Gold-Signale | 21, 22, 24, 25, 26, 27, 30 | nur Internet (Yahoo) |
 | Makro | 31-35 als Makro-Score für Gold | `FRED_API_KEY` |
 | Geopolitik | 56 Konflikt-Index für Gold | `geopolitik_daten/gdelt_tage.csv` |
@@ -29,6 +30,21 @@ Jetzt gibt es eine **Regel-Zentrale** (`regeln.py`). Sie sammelt alle Regeln, di
    - Alle anderen Regeln rechnen trotzdem mit und landen in `regeln_stimmen.csv` (Schattenbetrieb). So siehst du später, ob eine Regel gut gelegen hätte.
 
 Gehandelt werden kann nur, was ein MT5-Symbol hat: Gold-Regeln (GLD) als `XAUUSD`, US-Aktien-Regeln (SPY) als `US500`. Regeln für Öl, Erdgas, Mais oder Fracht werden geprüft, aber noch nicht gehandelt. Neue Zuordnungen kommen in `MT5_SYMBOL` in `regeln.py`.
+
+## Trend-Korb: eine Regel über viele Märkte
+
+Eine Trendregel auf einem einzelnen Markt hat einen kleinen und sehr unsicheren Vorteil. Der **Trend-Korb** (`trendkorb.py`) verteilt dieselbe einfache Regel auf zehn Märkte und wird als **ein** Portfolio geprüft:
+
+- Zehn große US-Fonds: Aktien (SPY, IWM, EFA, EEM, VNQ), Anleihen (IEF, TLT, LQD), Gold (GLD) und ein Rohstoff-Korb (DBC).
+- Jeder Markt hat einen festen Platz von einem Zehntel des Kontos.
+- Am ersten Handelstag jedes Monats wird nachgesehen: Liegt der Schlusskurs über dem Durchschnitt der letzten 200 Handelstage, wird der Platz belegt. Sonst bleibt er Cash.
+- Es gibt mit Absicht nur diese eine Variante. So gibt es nichts zu optimieren.
+
+Prüfung 3 vergleicht den Korb mit „denselben Korb einfach halten“. So zeigt sich nur, was die Trendregel bringt.
+
+Ansehen, welche Plätze heute belegt wären: `python trendkorb.py`
+
+Ehrlich dazu: Der Korb besteht wahrscheinlich nicht alle fünf Prüfungen. Halten war in den Testjahren sehr stark, und Prüfung 5 verlangt bei rund elf Testjahren einen Sharpe von etwa 1. Gehandelt wird der Korb auch bei einer Freigabe noch nicht, weil bei MT5 für die meisten der zehn Märkte die Symbole fehlen. Eine Korb-Regel gilt erst als handelbar, wenn mindestens 80 % ihrer Märkte ein MT5-Symbol haben. Bis dahin läuft sie im Schattenbetrieb mit.
 
 ## Erst die Idee, dann der Test (Hypothesen-Buch)
 
@@ -86,7 +102,7 @@ Die alte Version liegt als `paper_trading_mt5_vorher.py` im Ordner. Umbenennen g
 
 ## Tests
 
-`python -m unittest test_regeln.py test_paper_trading.py -v`
+`python -m unittest test_regeln.py test_trendkorb.py test_paper_trading.py -v`
 
 ## Schlüssel
 

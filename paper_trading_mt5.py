@@ -355,7 +355,7 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
     schatten = [z for z in stimmen if not z["freigegeben"] and z["gewicht"] is not None]
     if schatten:
         print(f"\nSchattenregeln (nicht freigegeben, handeln NICHT, nur mitgeschrieben): "
-              f"{sum(z['gewicht'] >= 0.5 for z in schatten)} von {len(schatten)} wuerden heute investieren")
+              f"{sum(rg._anteil(z) >= 0.5 for z in schatten)} von {len(schatten)} wuerden heute investieren")
     print()
     for a_ in aktionen:
         print(f"  {a_['symbol']:<10} {a_['aktion']:<16} Lots {a_['lots']:<8} Kurs {a_['kurs']:<10} "
