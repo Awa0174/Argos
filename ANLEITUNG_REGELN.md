@@ -125,23 +125,47 @@ Ehrlich dazu: Der Bau-Check findet Rechenfehler mit Tagen. Er findet nicht, wenn
 
 Jetzt fragt der Melder umgekehrt. Er sucht nicht mehr nach bekannten Sorten von Daten. Er fragt: Ist das, was die Regel mitbringt, sicher nur eine Einstellung?
 
-- **Das geht durch:** einzelne Zahlen, Texte und Tage, kurze Listen davon (bis 20 Zahlen, bis 3 Tage) und Listen aus reinem Text, zum Beispiel Ticker.
-- **Das wird gemeldet:** Tabellen, längere Zahlenreihen, Listen von Tagen, Objekte aus Bibliotheken (zum Beispiel ein gelerntes Modell), Zwischenspeicher und Erzeuger (ein Stück Programm, das Werte nach und nach liefert).
-- **Er schaut weiter als bisher.** Er sieht auch in die Variablen der Datei, die eine Regel benutzt, und folgt dabei den eigenen Hilfsfunktionen.
+- **Das geht durch:** einzelne Zahlen, Texte und Tage und kurze Listen davon. Kurz heißt: bis 20 Zahlen, bis 20 Ja/Nein-Werte, bis 3 Tage und bis 250 Texte (zum Beispiel Ticker).
+- **Das wird gemeldet:** Tabellen, längere Reihen von Zahlen, von Ja/Nein-Werten oder von Texten, Listen von Tagen (auch wenn die Tage als Text geschrieben sind), lange Texte über 1000 Zeichen, Objekte aus Bibliotheken (zum Beispiel ein gelerntes Modell), Zwischenspeicher und Erzeuger (ein Stück Programm, das Werte nach und nach liefert).
+- **Er schaut weiter als bisher.** Er sieht auch in die Variablen der Datei, die eine Regel benutzt, und folgt dabei den eigenen Hilfsfunktionen, auch in Dateien in Unterordnern.
 - **Er fragt erst nach dem Check,** also nachdem die Regel gerechnet hat. Dann sieht er auch, was sie sich beim Rechnen gemerkt hat.
-- **Dateien zählen auch.** Liest eine Regel beim Rechnen eine Datei (zum Beispiel eine CSV-Datei mit einem fertigen Merkmal), wird das bemerkt und genauso behandelt.
+- **Dateien zählen auch.** Liest eine Regel beim Rechnen eine Datei (zum Beispiel eine CSV-Datei mit einem fertigen Merkmal), wird das bemerkt und genauso behandelt. Bemerkt wird, was die Regel selbst öffnet oder über die üblichen Leser liest: pandas, numpy, json, pickle, csv, joblib, scipy und SQLite-Datenbanken.
 
 Eine gemeldete Regel wird nicht geprüft, bis sie einen Bau-Check hat. Im Bericht steht die Fundstelle, zum Beispiel: `Strategie > Variable 'mitgebracht': set mit 300 Eintraegen, darin 300 Zeitpunkte (mehr als 3: Eine Liste von Tagen ist keine Einstellung)`.
 
+**Die kleine Kontrolle am Abend des 20.11.2026 hat am Melder noch einmal Lücken gefunden.** Ich habe jede nachgestellt, alle sind zu:
+
+- **Ja/Nein-Werte und Texte zählten gar nicht.** Ein Signal je Tag als Liste von 3000 Mal „ja“ oder „nein“ galt als Einstellung, genauso eine Liste von Wörtern wie „kaufen“ und „raus“. Jetzt gelten die Grenzen von oben.
+- **Tage wurden nur in einer Schreibweise erkannt** (2020-03-09). Dieselbe Liste als 09.03.2020 oder „9. März 2020“ zählte als Text. Jetzt erkennt der Melder die üblichen deutschen und englischen Schreibweisen, auch Quartale (2020Q1) und Wochen (2020-W11).
+- **Eine vorab geholte Methode verdeckte ihr Objekt.** Schreibt jemand `nachschlagen = merkmal.get`, sah der Melder nur „eine Funktion von Python“ und nicht das Wörterbuch dahinter. Jetzt schaut er auf das Objekt, an dem die Methode hängt.
+- **Ein Merkmal in einer Datei im Unterordner blieb unsichtbar,** ebenso eines, das erst in der Funktion importiert wird.
+- **Der Beobachter für Dateien sah nur einen Weg.** `np.loadtxt`, `np.genfromtxt`, `np.memmap`, `os.open` und `joblib.load` gingen an ihm vorbei. Jetzt hängt er an einer Stelle von Python, an der jedes Öffnen einer Datei vorbeikommt.
+- **Ein langer Text in einer Liste oder einem Wörterbuch** wurde nicht angeschaut (eine eingepackte Tabelle). Das habe ich beim Nachprüfen selbst gefunden.
+
+Alle Beispiele aus der Kontrolle werden jetzt gemeldet. Bei den 22 Regeln gibt es mit künstlichen Kursen weiter keinen Fehlalarm: Gemeldet werden nur die beiden Regeln, die einen Bau-Check haben.
+
 **Zwischenspeicher:** Manche Regeln rechnen lange und merken sich deshalb ihr Ergebnis. Das ist nur mit `validierung.Gedaechtnis` erlaubt. Es merkt sich ein Ergebnis je Datenstand, also je genauem Inhalt der Kurse. Kürzt der Check die Kurse, ist das ein anderer Datenstand, und es wird neu gerechnet. Ein selbst gebauter Zwischenspeicher kann nach etwas anderem sortiert sein, zum Beispiel nur nach dem Ticker. Dann bekäme der Check für gekürzte Kurse das Ergebnis aus allen Kursen und sähe keinen Unterschied. Das Prognosemodell (81 bis 90) benutzt jetzt dieses Gedächtnis.
+
+Auch am Gedächtnis hat die kleine Kontrolle zwei Fehler gefunden, beide sind behoben. Erstens: Der Schlüssel für die Einstellungen kam aus ihrem gedruckten Text, und den kürzt Python bei langen Reihen mit Punkten ab. Zwei lange Reihen, die sich nur in der Mitte unterschieden, bekamen dasselbe Ergebnis. Jetzt wird der Schlüssel aus dem ganzen Inhalt gerechnet. Zweitens: Zurück kam das gemerkte Ergebnis selbst. Änderte eine Regel es danach, war auch das Gemerkte geändert. Jetzt kommt immer eine Kopie zurück.
 
 Ehrlich dazu, was der Melder nicht sieht:
 
-- Ein kleines gelerntes Modell aus wenigen Zahlen. Fünf gelernte Zahlen sehen genauso aus wie fünf Gewichte, die jemand eingestellt hat.
-- Was eine Regel erst beim Rechnen aus einer Datenbank oder dem Internet holt.
+- Ein kleines gelerntes Modell aus wenigen Zahlen. Fünf gelernte Zahlen sehen genauso aus wie fünf Gewichte, die jemand eingestellt hat. Das gilt auch für zwei gelernte Zahlen je Markt.
+- Kurze Reihen unter den Grenzen. Ein Monatssignal über 20 Jahre sind 240 Wörter, das ginge als Text durch.
+- Was eine Regel erst beim Rechnen aus dem Internet oder aus einer anderen Datenbank als SQLite holt. Auch Dateien, die an Python vorbei gelesen werden (parquet über pyarrow, HDF5), sieht der Beobachter nicht.
+- Ein fertig gerechnetes Merkmal, das als eigene Tabelle in `daten` liegt (siehe die Faustregel unten).
 - Was jemand mit Absicht versteckt. Das Netz ist für Versehen gebaut.
 
-Die Faustregel für neue Regeln: Alles, was sich mit der Zeit ändert, gehört in `daten` hinein. Dann wird es beim Check mit gekürzt. Was nicht in `daten` passt, braucht einen Bau-Check.
+Einen Fehlalarm kann es auch geben: Der Melder unterscheidet nicht zwischen `x.index` und einer Variablen, die in derselben Datei `index` heißt. Trägt so eine Variable Daten, meldet er sie, auch wenn die Regel sie gar nicht benutzt. Die Fundstelle nennt dann den Namen der Variablen.
+
+**Die Faustregel für neue Regeln:** In `daten` gehören **Rohdaten**, also Zahlen so, wie sie veröffentlicht wurden. Gerechnet wird in der Regel selbst. Dann kürzt der Check die Rohdaten, die Regel rechnet neu, und ein Fehler fällt auf.
+
+Ein schon fertig gerechnetes Merkmal gehört **nicht** als Tabelle in `daten`. Die frühere Fassung dieser Faustregel („alles, was sich mit der Zeit ändert, gehört in `daten`“) war an dieser Stelle falsch, das hat die kleine Kontrolle gefunden. Der Check schneidet so eine Tabelle nur am Stichtag ab, er baut sie nicht nach. Der Wert für den Tag bleibt derselbe, auch wenn er beim Bauen die Zukunft gesehen hat (um einen Tag verschoben, über die ganze Historie normiert). Ich habe es nachgestellt: Eine Regel mit einem Merkmal, das die nächsten drei Tage kannte, lief als Tabelle in `daten` durch alle Schritte, mit künstlichen Kursen und einem Sharpe von 4,63 in den Testjahren. Wer ein fertiges Merkmal braucht, gibt der Regel einen Bau-Check.
+
+Erkennen kann das Programm diesen Fall nicht. Es sagt aber seit dem 20.11.2026 zwei Dinge dazu:
+
+- Unter Schritt 11 steht ein **Hinweis**, wenn eine Regel neben Kursen noch andere Tabellen liest, mit deren Namen. Bei den Regeln aus den alternativen Daten (Öl-Lager, Wetter, Fracht, Suchinteresse) ist das so gewollt: Dort liegen Rohdaten, und die Regel rechnet selbst.
+- Unter Schritt 15 steht eine **Warnung**, wenn der Sharpe in den Testjahren über 3 liegt. So ein Wert ist bei Regeln auf Tageskursen fast immer ein Fehler und kein Fund. Die Warnung ändert das Urteil nicht. Sie heißt: erst die Daten und ihren Bau prüfen, dann dem Ergebnis glauben.
 
 ### Prüfung 1 wurde am 20.11.2026 repariert
 
