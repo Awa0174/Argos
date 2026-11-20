@@ -13,7 +13,7 @@ Die Bausteine (Nummern wie in deiner Liste, Kategorie B):
   15 Strategy Benchmarking           -> benchmark_tabelle(), vorteil_gegen()
   16 Out-of-Sample Testing           -> teile_holdout(), HoldoutTresor
   18 Prediction Memory               -> eigene Datei vorhersagen.py
-  19 Statistical Significance        -> sharpe_test(), deflated_sharpe(), zufallstest()
+  19 Statistical Significance        -> sharpe_test(), deflated_sharpe(), zufallstest(), Versuchsbuch
   20 Strategy Decay Detector         -> verfall_pruefen()
   (17 Paper Trading kommt separat.)
 
@@ -256,6 +256,51 @@ class HoldoutTresor:
         return warnungen
 
 
+class Versuchsbuch:
+    """Merkt sich JEDE jemals getestete Variante (Regel + Parameter) mit ihrem Jahres-Sharpe.
+
+    Wozu: Die Deflated Sharpe (19) hebt die Huerde mit der Zahl ALLER Versuche. Zaehlt man nur
+    die Varianten des aktuellen Laufs, laesst sich die Huerde senken: einfach nur einen Teil
+    pruefen oder alte Versuche vergessen. Das Buch vergisst nichts - auch nicht Varianten von
+    Regeln, die es inzwischen nicht mehr gibt. Bitte nie loeschen.
+    pfad=None: Buch nur im Speicher (fuer Demo-Laeufe und Tests, es wird nichts geschrieben)."""
+
+    def __init__(self, pfad: str | Path | None = None):
+        self.pfad = Path(pfad) if pfad else None
+        self.varianten: dict[str, dict] = {}
+        if self.pfad and self.pfad.exists():
+            try:
+                self.varianten = json.loads(self.pfad.read_text(encoding="utf-8"))["varianten"]
+            except (ValueError, KeyError, TypeError) as e:
+                raise ValueError(
+                    f"{self.pfad.name} ist beschaedigt ({type(e).__name__}). Ohne das Buch waere die "
+                    f"Huerde von Pruefung 5 zu niedrig, deshalb wird nicht weitergerechnet. Die Datei "
+                    f"umbenennen (nicht loeschen) und den Gesamt-Lauf neu starten.") from e
+
+    @staticmethod
+    def schluessel(regel: str, params: dict) -> str:
+        return f"{regel} | {json.dumps(params, sort_keys=True, default=str)}"
+
+    def eintragen(self, regel: str, params: dict, sharpe_jahr: float) -> None:
+        """Variante neu aufnehmen oder ihren Sharpe auf den neuesten Stand bringen."""
+        heute = dt.date.today().isoformat()
+        k = self.schluessel(regel, params)
+        alt = self.varianten.get(k, {})
+        self.varianten[k] = {"sharpe": round(float(sharpe_jahr), 4),
+                             "erstmals": alt.get("erstmals", heute), "zuletzt": heute}
+
+    def sharpes(self) -> list[float]:
+        return [e["sharpe"] for e in self.varianten.values()]
+
+    def __len__(self) -> int:
+        return len(self.varianten)
+
+    def speichern(self) -> None:
+        if self.pfad:
+            self.pfad.write_text(json.dumps({"varianten": self.varianten}, indent=1, ensure_ascii=False),
+                                 encoding="utf-8")
+
+
 # ===========================================================================
 # 12  Walk-Forward Optimization
 # ===========================================================================
@@ -448,14 +493,39 @@ def deflated_sharpe(renditen: pd.Series, sharpes_aller_versuche: list[float]) ->
     n = len(sharpes_aller_versuche)
     if n <= 1:
         return sharpe_test(renditen)
+    huerde = erwartetes_maximum(sharpes_aller_versuche)
+    ergebnis = sharpe_test(renditen, huerde)
+    ergebnis.beschreibung += f", Huerde wegen {n} Versuchen: Sharpe {huerde:.2f}"
+    return ergebnis
+
+
+def erwartetes_maximum(sharpes_aller_versuche: list[float]) -> float:
+    """Die Huerde der Deflated Sharpe als Jahres-Sharpe: So gut ist der BESTE von N Versuchen
+    im Schnitt, wenn KEINER einen echten Vorteil hat. Haengt ab von der Zahl der Versuche und
+    davon, wie weit ihre Sharpes auseinanderliegen. Bei 0 oder 1 Versuch: 0."""
+    n = len(sharpes_aller_versuche)
+    if n <= 1:
+        return 0.0
     var = float(np.var(np.array(sharpes_aller_versuche) / math.sqrt(TAGE_PRO_JAHR), ddof=1))
     gamma = 0.5772156649                                      # Euler-Mascheroni-Konstante
-    erwartetes_maximum = math.sqrt(var) * ((1 - gamma) * _N.inv_cdf(1 - 1 / n)
-                                           + gamma * _N.inv_cdf(1 - 1 / (n * math.e)))
-    ergebnis = sharpe_test(renditen, erwartetes_maximum * math.sqrt(TAGE_PRO_JAHR))
-    ergebnis.beschreibung += (f", Huerde wegen {n} Versuchen: Sharpe "
-                              f"{erwartetes_maximum * math.sqrt(TAGE_PRO_JAHR):.2f}")
-    return ergebnis
+    pro_tag = math.sqrt(var) * ((1 - gamma) * _N.inv_cdf(1 - 1 / n)
+                                + gamma * _N.inv_cdf(1 - 1 / (n * math.e)))
+    return pro_tag * math.sqrt(TAGE_PRO_JAHR)
+
+
+def mindest_sharpe(renditen: pd.Series, huerde_jahr: float, p: float = 0.05) -> float:
+    """Umkehrung von sharpe_test: Welchen Jahres-Sharpe braeuchten Renditen mit dieser Laenge,
+    Schiefe und diesen Ausreissern mindestens, damit der p-Wert gegen die Huerde unter p faellt?
+    Nur zur Information ('wie weit ist die Regel von Pruefung 5 entfernt?')."""
+    r = renditen.dropna().values
+    if len(r) < 3:
+        return float("nan")
+    sr0 = huerde_jahr / math.sqrt(TAGE_PRO_JAHR)
+    z = _N.inv_cdf(1 - p)
+    sr = sr0
+    for _ in range(50):                    # Fixpunkt: der Standardfehler haengt selbst leicht von sr ab
+        sr = sr0 + z * _sharpe_standardfehler(r, sr)
+    return sr * math.sqrt(TAGE_PRO_JAHR)
 
 
 def zufallstest(daten: dict[str, pd.DataFrame], gewichte: pd.DataFrame,

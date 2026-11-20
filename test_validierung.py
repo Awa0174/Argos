@@ -225,6 +225,41 @@ class TestSignifikanz(unittest.TestCase):     # 19
         viele = v.deflated_sharpe(r, list(np.random.default_rng(9).normal(0, 0.5, 100)))
         self.assertGreater(viele.p_wert, einer.p_wert)
 
+    def test_huerde_und_mindest_sharpe_passen_zusammen(self):
+        rng = np.random.default_rng(2)
+        r = pd.Series(rng.normal(0.0004, 0.01, 2520))
+        sharpes = list(rng.normal(0, 0.4, 40))
+        huerde = v.erwartetes_maximum(sharpes)
+        self.assertIn(f"{huerde:.2f}", v.deflated_sharpe(r, sharpes).beschreibung)
+        self.assertEqual(v.erwartetes_maximum([0.7]), 0.0)                 # ein Versuch: keine Huerde
+        # Genau beim Mindest-Sharpe liegt der p-Wert auf der Grenze 0,05
+        noetig = v.mindest_sharpe(r, huerde)
+        self.assertGreater(noetig, huerde)
+        r2 = r - r.mean() + noetig / np.sqrt(252) * r.std()
+        self.assertAlmostEqual(v.sharpe_test(r2, huerde).p_wert, 0.05, places=3)
+
+    def test_versuchsbuch_vergisst_nichts(self):
+        with tempfile.TemporaryDirectory() as ordner:
+            pfad = Path(ordner) / "buch.json"
+            b = v.Versuchsbuch(pfad)
+            b.eintragen("Regel A", {"x": 1, "y": 2}, 0.5)
+            b.eintragen("Regel A", {"y": 2, "x": 1}, 0.6)                # dieselbe Variante, neuer Wert
+            b.eintragen("Regel B", {}, -0.1)
+            self.assertEqual(len(b), 2)
+            b.speichern()
+            wieder = v.Versuchsbuch(pfad)
+            self.assertEqual(sorted(wieder.sharpes()), [-0.1, 0.6])
+            # Ein beschaedigtes Buch darf die Huerde nicht still senken: lieber anhalten
+            pfad.write_text("{kaputt", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                v.Versuchsbuch(pfad)
+
+    def test_versuchsbuch_im_speicher_schreibt_nichts(self):
+        b = v.Versuchsbuch()
+        b.eintragen("Regel A", {"x": 1}, 0.5)
+        b.speichern()                                                    # ohne Pfad: tut nichts
+        self.assertEqual(len(b), 1)
+
     def test_zufallstest_erkennt_gutes_timing(self):
         d = kurse(ticker=("A",), seed=4)
         # "Hellseher" (nur fuer den Test): weiss, ob morgen tagsueber steigt

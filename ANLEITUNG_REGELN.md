@@ -55,12 +55,22 @@ Jetzt zählt: Der Trainings-Sharpe muss mindestens 0,25 sein. Und der Sharpe üb
 
 Ehrlich dazu: Die neue Rechnung wurde festgelegt, bevor die neuen Werte der 15 Regeln bekannt waren. Sie kann einzelne Punkte in beide Richtungen verschieben. In einer Simulation mit 2000 künstlichen Regeln je Fall lässt sie weniger Zufallsregeln durch (5,5 % statt 15,4 % bei einer Regel ohne Parameter-Auswahl) und erkennt echte Vorteile öfter (66,6 % statt 57,3 % bei wahrem Sharpe 0,5 und sechs Varianten). Sie ist nicht in jedem Fall strenger: Bei neun Varianten kommen etwas mehr Zufallsregeln durch (7,0 % statt 5,2 %), bei Regeln, die nur an 1 % der Tage investiert sind, ebenfalls (6,2 % statt 1,6 %). Gegen solche Zufallstreffer gibt es die Prüfungen 4 und 5.
 
+### Das Versuchsbuch (für Prüfung 5)
+
+Wer viele Varianten ausprobiert, findet immer eine, die gut aussieht, auch bei reinem Zufall. Prüfung 5 verlangt deshalb umso mehr, je mehr Varianten getestet wurden. Damit dabei nichts vergessen wird, gibt es das **Versuchsbuch** (`versuchsbuch.json`, liegt nur auf deinem Rechner):
+
+- Jede Variante, die je mit echten Kursen gerechnet wurde, wird eingetragen und zählt für immer mit. Das gilt auch für Regeln, die es später nicht mehr gibt.
+- Die Datei bitte nie löschen. Fehlen Einträge, wird im nächsten Lauf nichts freigegeben und im Bericht steht eine Warnung.
+- Ein **Teil-Lauf** (`--nur ...`) ist nur zum Anschauen. Er schreibt `regeln_bericht_teil.txt` und trägt seine Varianten ins Versuchsbuch ein, ändert aber die Freigabe-Liste nicht. Freigaben vergibt und entzieht nur der Gesamt-Lauf `python regeln_pruefen.py`.
+
+Im Gesamturteil steht je Regel, welche Prüfungen bestanden sind. Die Spalte „noetig fuer 5“ zeigt, wie hoch der Sharpe in den Testjahren für Prüfung 5 hätte sein müssen. So siehst du, wie weit eine Regel davon entfernt ist.
+
 ## Wichtig
 
 - „Freigegeben“ heißt **nicht** „macht Gewinn“. Es heißt nur: Die Regel hat die Prüfung bestanden und darf mit Spielgeld zeigen, was sie kann.
 - Wenn keine Regel besteht, handelt das Paper Trading nichts. Das ist ein ehrliches Ergebnis und kein Fehler.
 - `python regeln_pruefen.py --demo` prüft mit künstlichen Kursen, nur als Funktionstest. Diese Freigaben zählen nie.
-- Nur einzelne Bereiche prüfen: `python regeln_pruefen.py --nur Grundregel Gold-Signale`
+- Nur einzelne Bereiche anschauen: `python regeln_pruefen.py --nur Grundregel Gold-Signale` (Teil-Lauf, ändert keine Freigabe)
 
 ## Rückgängig machen
 

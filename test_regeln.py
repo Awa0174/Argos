@@ -172,6 +172,66 @@ class TestPruefen(unittest.TestCase):
             self.assertIn("wf_training", e["werte"])
             self.assertIn("wf_test", e["werte"])
 
+    def _echter_lauf(self, ordner, argv, regeln):
+        """regeln_pruefen wie mit echten Daten laufen lassen, aber mit Regeln aus kuenstlichen Kursen."""
+        alt = rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO, rg.sammeln
+        rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO = ordner, ordner / "f.json", ordner / "f_demo.json"
+        rg.sammeln = lambda demo=False, nur=None: (regeln, [])
+        try:
+            return rp.main(argv + ["--zufall", "10"])
+        finally:
+            rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO, rg.sammeln = alt
+
+    def test_versuchsbuch_zaehlt_ueber_laeufe_hinweg(self):
+        regeln, _ = rg._grundregel(True)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            erster = self._echter_lauf(d, [], regeln)
+            self.assertEqual(erster["versuche_gezaehlt"], 6)              # 2 Regeln x 3 Varianten
+            self.assertTrue((d / rp.VERSUCHSBUCH).exists())
+            self.assertTrue((d / "f.json").exists())
+            # Zweiter Gesamt-Lauf nur mit EINER Regel: Die drei Varianten der anderen zaehlen weiter mit
+            zweiter = self._echter_lauf(d, [], regeln[:1])
+            self.assertEqual(zweiter["versuche_gezaehlt"], 6)
+            self.assertEqual(zweiter["deflated_huerde"], erster["deflated_huerde"])
+
+    def test_teil_lauf_aendert_die_freigabe_nicht(self):
+        regeln, _ = rg._grundregel(True)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            self._echter_lauf(d, [], regeln)
+            vorher = (d / "f.json").read_text(encoding="utf-8")
+            (d / "f.json").write_text(vorher.replace('"kuenstlich": false', '"kuenstlich": false, "marke": 1'),
+                                      encoding="utf-8")
+            self._echter_lauf(d, ["--nur", "Grundregel"], regeln)
+            self.assertIn('"marke": 1', (d / "f.json").read_text(encoding="utf-8"))   # nicht ueberschrieben
+            self.assertTrue((d / "regeln_bericht_teil.txt").exists())
+
+    def test_geschrumpftes_versuchsbuch_gibt_nichts_frei(self):
+        regeln, _ = rg._grundregel(True)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            self._echter_lauf(d, [], regeln)
+            (d / rp.VERSUCHSBUCH).unlink()                                # jemand loescht das Buch
+            self._echter_lauf(d, [], regeln[:1])                          # jetzt nur noch 3 statt 6 Varianten
+            self.assertIn("ACHTUNG: Das Versuchsbuch", (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+
+    def test_urteil_ohne_vollstaendiges_buch_keine_freigabe(self):
+        import numpy as np
+        index = pd.bdate_range("2012-01-02", periods=252 * 8)
+        oos = pd.Series(np.random.default_rng(3).normal(0.002, 0.01, len(index)), index=index)   # Sharpe um 3
+        e = {"bereich": "Test", "ziel": "X", "mt5": None, "_oos": oos,
+             "werte": {"wf_bestanden": True, "sharpe_kosten_x2": 1.0, "sharpe_oos": 3.0, "sharpe_halten": 0.5,
+                       "zufall_p": 0.01}}
+        sharpes = [0.1, -0.2, 0.3, 0.0]
+        frei = rp.urteil({**e, "werte": dict(e["werte"])}, sharpes)
+        self.assertTrue(frei["freigegeben"])
+        self.assertLess(frei["werte"]["sharpe_noetig"], 3.0)
+        gesperrt = rp.urteil({**e, "werte": dict(e["werte"])}, sharpes, freigabe_erlaubt=False)
+        self.assertEqual(gesperrt["punkte"], 5)
+        self.assertFalse(gesperrt["freigegeben"])
+        self.assertIn("Versuchsbuch", gesperrt["urteil"])
+
     def test_blick_in_die_zukunft_faellt_durch(self):
         kurse = demo_daten(["GLD"], "2005-01-03", tage=3000, seed=4)
 
@@ -179,7 +239,7 @@ class TestPruefen(unittest.TestCase):
             c = daten["GLD"]["Close"]
             return pd.DataFrame({"GLD": (c.shift(-1) > c).astype(float)}, index=c.index)
         r = rg.Regel("Betrug", "Test", "GLD", betrug, [{}], {}, kurse)
-        e = rp.pruefe(r, [], 10)
+        e = rp.pruefe(r, v.Versuchsbuch(), 10)
         self.assertFalse(e["freigegeben"])
         self.assertIn("Zukunft", e["urteil"])
 

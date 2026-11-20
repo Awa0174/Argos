@@ -5,7 +5,8 @@ ALLE Regeln mit denselben Massstaeben pruefen und die Freigabe-Liste schreiben.
 Start (aus trading_ki, mit aktivierter .venv):
   python regeln_pruefen.py               echte Daten (Yahoo + deine Schluessel), schreibt regeln_freigabe.json
   python regeln_pruefen.py --demo        kuenstliche Daten, nur Funktionstest (schreibt regeln_freigabe_demo.json)
-  python regeln_pruefen.py --nur Gold-Signale Grundregel     nur diese Bereiche (Namen siehe regeln.QUELLEN)
+  python regeln_pruefen.py --nur Gold-Signale Grundregel     Teil-Lauf: nur diese Bereiche, nur zum Anschauen
+                                                             (Namen siehe regeln.QUELLEN)
 
 Fuer JEDE Regel dieselben fuenf Pruefungen (nur auf den Entwicklungsdaten, der Holdout bleibt zu):
   1  Walk-Forward haelt                       (12: Vorteil im Training UND in den Testjahren bleibt
@@ -19,6 +20,10 @@ Vorher: Blick-in-die-Zukunft-Check (11). Wer da durchfaellt, ist sofort raus.
 Freigegeben wird eine Regel nur, wenn sie ALLE fuenf besteht (MIN_PUNKTE).
 "Freigegeben" heisst NICHT "macht Gewinn", sondern: darf im Paper Trading mit Spielgeld handeln.
 Ergebnis auch in regeln_bericht.txt.
+
+Das Versuchsbuch (versuchsbuch.json): Jede Variante, die je mit echten Daten gerechnet wurde, wird
+dort eingetragen und zaehlt fuer immer bei Pruefung 5 mit. Deshalb vergibt und entzieht nur der
+Gesamt-Lauf (ohne --nur) Freigaben; ein Teil-Lauf laesst regeln_freigabe.json unveraendert.
 """
 from __future__ import annotations
 
@@ -36,6 +41,7 @@ KOSTEN = v.KostenModell()
 HOLDOUT_ANTEIL = 0.2          # dieselbe Grenze wie in den anderen Pruefprogrammen
 MIN_PUNKTE = 5                # so viele der 5 Pruefungen muessen bestanden sein
 ZUFALL_DURCHLAEUFE = 300
+VERSUCHSBUCH = "versuchsbuch.json"   # liegt neben regeln_freigabe.json, entsteht lokal
 
 bericht: list[str] = []
 
@@ -52,8 +58,9 @@ def ueberschrift(text: str):
     sag("=" * 78)
 
 
-def pruefe(regel: rg.Regel, alle_sharpes: list[float], zufall_laeufe: int) -> dict:
-    """Eine Regel pruefen. Rueckgabe: Zwischenergebnis (Deflated Sharpe kommt am Ende dazu)."""
+def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int) -> dict:
+    """Eine Regel pruefen. Rueckgabe: Zwischenergebnis (Deflated Sharpe kommt am Ende dazu).
+    Jede gerechnete Variante wird ins Versuchsbuch eingetragen."""
     ueberschrift(f"{regel.name}   [{regel.bereich}, handelt {regel.ziel} -> MT5 {regel.mt5_symbol or 'keins'}]")
     ergebnis = {"bereich": regel.bereich, "ziel": regel.ziel, "mt5": regel.mt5_symbol,
                 "freigegeben": False, "punkte": 0}
@@ -77,7 +84,8 @@ def pruefe(regel: rg.Regel, alle_sharpes: list[float], zufall_laeufe: int) -> di
     wf = v.walk_forward(bewerte, regel.gitter, index, training_jahre=training, test_jahre=1,
                         vorlauf_tage=regel.vorlauf)
     oos = wf.oos_renditen
-    alle_sharpes.extend(v.sharpe(r.loc[index[regel.vorlauf]:]) for r in wf.renditen_je_param.values())
+    for schluessel, r in wf.renditen_je_param.items():
+        buch.eintragen(regel.name, json.loads(schluessel), v.sharpe(r.loc[index[regel.vorlauf]:]))
     von, bis = oos.index[0], oos.index[-1]
     params = json.loads(wf.tabelle["bester_Param"].iloc[-1])
     ueb = wf.uebertragung()
@@ -109,11 +117,14 @@ def pruefe(regel: rg.Regel, alle_sharpes: list[float], zufall_laeufe: int) -> di
                       "zufall_p": round(float(zufall.p_wert), 4)}}
 
 
-def urteil(e: dict, alle_sharpes: list[float]) -> dict:
-    """Die fuenf Pruefungen auswerten (braucht die Sharpes ALLER Varianten fuer die Deflated Sharpe)."""
+def urteil(e: dict, alle_sharpes: list[float], freigabe_erlaubt: bool = True) -> dict:
+    """Die fuenf Pruefungen auswerten (braucht die Sharpes ALLER Varianten fuer die Deflated Sharpe).
+    freigabe_erlaubt=False: Punkte werden gezaehlt, aber es gibt keine Freigabe (Versuchsbuch unvollstaendig)."""
     w = e["werte"]
     dsr = v.deflated_sharpe(e["_oos"], alle_sharpes)
     w["deflated_p"] = round(float(dsr.p_wert), 4)
+    # Nur zur Einordnung: so viel Sharpe haette die Regel in ihren Testjahren fuer Pruefung 5 gebraucht
+    w["sharpe_noetig"] = round(float(v.mindest_sharpe(e["_oos"], v.erwartetes_maximum(alle_sharpes))), 3)
     pruefungen = {
         "walk_forward": bool(w["wf_bestanden"]),
         "doppelte_kosten": bool(w["sharpe_kosten_x2"] > 0),
@@ -122,10 +133,33 @@ def urteil(e: dict, alle_sharpes: list[float]) -> dict:
         "deflated_sharpe": bool(dsr.signifikant),
     }
     punkte = sum(pruefungen.values())
-    frei = punkte >= MIN_PUNKTE
+    bestanden = punkte >= MIN_PUNKTE
+    frei = bestanden and freigabe_erlaubt
+    text = f"{punkte}/5"
+    if frei:
+        text += " -> FREIGEGEBEN fuer Paper Trading"
+    elif bestanden:
+        text += " (keine Freigabe: Versuchsbuch unvollstaendig)"
     return {**{k: x for k, x in e.items() if not k.startswith("_")}, "pruefungen": pruefungen,
-            "punkte": punkte, "freigegeben": frei,
-            "urteil": f"{punkte}/5" + (" -> FREIGEGEBEN fuer Paper Trading" if frei else "")}
+            "punkte": punkte, "freigegeben": frei, "urteil": text}
+
+
+KURZ = {"walk_forward": "1 WF", "doppelte_kosten": "2 Kosten", "besser_als_halten": "3 Halten",
+        "timing_kein_zufall": "4 Timing", "deflated_sharpe": "5 Deflated"}
+
+
+def gesamt_tabelle(ergebnisse: dict) -> pd.DataFrame:
+    """Eine Zeile je Regel: welche der fuenf Pruefungen bestanden sind und wie weit Pruefung 5 weg ist."""
+    zeilen = []
+    for name, e in ergebnisse.items():
+        z = {"Regel": name, "Urteil": e["urteil"]}
+        if "pruefungen" in e:
+            z.update({KURZ[k]: "ja" if ok else "-" for k, ok in e["pruefungen"].items()})
+            z["Sharpe Test"] = f"{e['werte']['sharpe_oos']:.2f}"
+            z["noetig fuer 5"] = f"{e['werte']['sharpe_noetig']:.2f}"
+        zeilen.append(z)
+    spalten = ["Regel", *KURZ.values(), "Sharpe Test", "noetig fuer 5", "Urteil"]
+    return pd.DataFrame(zeilen).reindex(columns=spalten).fillna("")
 
 
 def main(argv=None):
@@ -138,29 +172,51 @@ def main(argv=None):
 
     sag(f"Regel-Pruefung {dt.datetime.now():%Y-%m-%d %H:%M}, Daten: "
         f"{'KUENSTLICH (nur Funktionstest)' if args.demo else 'echt (Yahoo und deine Quellen)'}")
+    teil_lauf = bool(args.nur) and not args.demo
     regeln, hinweise = rg.sammeln(demo=args.demo, nur=args.nur)
     sag(f"{len(regeln)} Regeln geladen.")
 
-    zwischen, alle_sharpes = {}, []
+    # Demo-Laeufe rechnen mit einem Buch im Speicher: kuenstliche Versuche gehoeren nicht ins echte Buch
+    buch = v.Versuchsbuch(None if args.demo else rg.ORDNER / VERSUCHSBUCH)
+    vorher = len(buch)
+    datei = rg.FREIGABE_DEMO if args.demo else rg.FREIGABE_DATEI
+    alt = rg.freigabe_laden(datei)
+
+    zwischen = {}
     for r in regeln:
         try:
-            zwischen[r.name] = pruefe(r, alle_sharpes, args.zufall)
+            zwischen[r.name] = pruefe(r, buch, args.zufall)
         except Exception as ex:                      # noqa: BLE001 - eine kaputte Regel stoppt nicht alle
             sag(f"  Fehler: {type(ex).__name__}: {ex}")
             zwischen[r.name] = {"bereich": r.bereich, "ziel": r.ziel, "mt5": r.mt5_symbol,
                                 "freigegeben": False, "punkte": 0, "urteil": f"Fehler: {ex}"}
 
-    ergebnisse = {n: (urteil(e, alle_sharpes) if "_oos" in e else e) for n, e in zwischen.items()}
+    buch.speichern()
+    alle_sharpes = buch.sharpes()
+    # Ist das Buch kleiner als beim letzten Gesamt-Lauf, fehlen Versuche (Datei geloescht?): dann
+    # waere die Huerde von Pruefung 5 zu niedrig. Lieber nichts freigeben als zu leicht freigeben.
+    buch_vollstaendig = len(buch) >= alt.get("versuche_gezaehlt", 0)
+    ergebnisse = {n: (urteil(e, alle_sharpes, buch_vollstaendig) if "_oos" in e else e)
+                  for n, e in zwischen.items()}
 
-    ueberschrift(f"Gesamturteil (Huerde der Deflated Sharpe wegen {len(alle_sharpes)} getesteter Varianten)")
-    tab = pd.DataFrame([{"Regel": n, "Bereich": e["bereich"], "MT5": e["mt5"] or "-", "Urteil": e["urteil"]}
-                        for n, e in ergebnisse.items()])
-    sag(tab.to_string(index=False) if len(tab) else "  keine Regel geprueft")
+    huerde = v.erwartetes_maximum(alle_sharpes)
+    ueberschrift(f"Gesamturteil (Pruefung 5 zaehlt {len(alle_sharpes)} Varianten aus dem Versuchsbuch, "
+                 f"davon {len(alle_sharpes) - vorher} neu; Huerde: Sharpe {huerde:.2f})")
+    sag(gesamt_tabelle(ergebnisse).to_string(index=False) if ergebnisse else "  keine Regel geprueft")
+    sag("\n  Lesehilfe: 'Sharpe Test' = Sharpe der Regel in den Testjahren. 'noetig fuer 5' = so hoch "
+        "haette er fuer Pruefung 5 sein muessen.")
+    if not buch_vollstaendig:
+        sag(f"\n  ACHTUNG: Das Versuchsbuch enthaelt nur {len(buch)} Varianten, beim letzten Gesamt-Lauf waren "
+            f"es {alt['versuche_gezaehlt']}. Wurde {VERSUCHSBUCH} geloescht? In diesem Lauf wird nichts freigegeben.")
     frei = [n for n, e in ergebnisse.items() if e["freigegeben"]]
-    sag(f"\n  Freigegeben: {', '.join(frei) if frei else 'KEINE - dann eroeffnet das Paper Trading nichts Neues.'}")
-    ohne_mt5 = [n for n in frei if not ergebnisse[n]["mt5"]]
-    if ohne_mt5:
-        sag(f"  Freigegeben, aber ohne MT5-Symbol (noch nicht handelbar): {', '.join(ohne_mt5)}")
+    if teil_lauf:
+        sag(f"\n  TEIL-LAUF (--nur): nur zum Anschauen. 5 von 5 haetten: {', '.join(frei) if frei else 'keine'}.")
+        sag("  Freigaben vergibt und entzieht nur der Gesamt-Lauf:  python regeln_pruefen.py")
+    else:
+        sag(f"\n  Freigegeben: {', '.join(frei) if frei else 'KEINE - dann eroeffnet das Paper Trading nichts Neues.'}")
+        ohne_mt5 = [n for n in frei if not ergebnisse[n]["mt5"]]
+        if ohne_mt5:
+            sag(f"  Freigegeben, aber ohne MT5-Symbol (noch nicht handelbar): {', '.join(ohne_mt5)}")
 
     ueberschrift("Was (noch) nicht mitmacht")
     for h in hinweise:
@@ -168,17 +224,16 @@ def main(argv=None):
     if args.demo:
         sag("\n  ACHTUNG: Kuenstliche Kurse. Die Freigaben aus diesem Lauf zaehlen NICHT fuers Paper Trading.")
 
-    datei = rg.FREIGABE_DEMO if args.demo else rg.FREIGABE_DATEI
-    alt = rg.freigabe_laden(datei)
-    if args.nur and alt.get("regeln"):              # Teil-Lauf: alte Ergebnisse der anderen Bereiche behalten
-        ergebnisse = {**alt["regeln"], **ergebnisse}
     inhalt = {"geprueft_am": dt.datetime.now().isoformat(timespec="minutes"), "kuenstlich": args.demo,
-              "min_punkte": MIN_PUNKTE, "regeln": ergebnisse,
-              "hinweise": [h.__dict__ for h in hinweise]}
-    datei.write_text(json.dumps(inhalt, indent=2, ensure_ascii=False), encoding="utf-8")
-    (rg.ORDNER / ("regeln_bericht_demo.txt" if args.demo else "regeln_bericht.txt")).write_text(
-        "\n".join(bericht), encoding="utf-8")
-    print(f"\nGespeichert: {datei.name} und Bericht")
+              "min_punkte": MIN_PUNKTE, "versuche_gezaehlt": len(buch), "deflated_huerde": round(huerde, 3),
+              "regeln": ergebnisse, "hinweise": [h.__dict__ for h in hinweise]}
+    name = "regeln_bericht_demo.txt" if args.demo else "regeln_bericht_teil.txt" if teil_lauf else "regeln_bericht.txt"
+    (rg.ORDNER / name).write_text("\n".join(bericht), encoding="utf-8")
+    if teil_lauf:
+        print(f"\nGespeichert: {name}. {datei.name} bleibt unveraendert (Teil-Lauf).")
+    else:
+        datei.write_text(json.dumps(inhalt, indent=2, ensure_ascii=False), encoding="utf-8")
+        print(f"\nGespeichert: {datei.name} und {name}")
     return inhalt
 
 
