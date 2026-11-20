@@ -204,6 +204,41 @@ class TestPaperTrading(unittest.TestCase):
             rg.QUELLEN.clear()
             rg.QUELLEN.update(alt[1])
 
+    def test_alte_zusatzdaten_werden_abends_gemeldet_und_die_position_bleibt(self):
+        """Fund (mittel): Eine Regel mit Zusatzdaten stimmte abends mit beliebig alten Zusatzdaten ab.
+        Jetzt gibt sie keine Stimme ab, der Lauf sagt warum, und eine offene Position wird gehalten."""
+        def quelle(demo):
+            regeln, hinweise = rg._grundregel(True)
+            for r in regeln:
+                r.staende = [rg.DatenStand("Makro-Zahlen von FRED", pd.Timestamp.today() - pd.Timedelta(days=30),
+                                           rg.MAX_DATEN_ALTER_TAGE, "python makro_starten.py --neu-laden")]
+            return regeln, hinweise
+        eintrag = {"freigegeben": True, "ziel": "SPY", "mt5": "US500", "handelbar": True, "params": {"sma": 200}}
+        alt = rg.freigabe_laden, dict(rg.QUELLEN)
+        rg.freigabe_laden = lambda *a, **k: {"geprueft_am": "2026-11-19T10:00", "regeln": {"SMA 200 (SPY)": eintrag}}
+        rg.QUELLEN.clear()
+        rg.QUELLEN["Grundregel"] = quelle
+        try:
+            puffer = io.StringIO()
+            with contextlib.redirect_stdout(puffer):
+                entscheidungen, stimmen = pt.regel_entscheidungen(["US500"])
+            text = puffer.getvalue()
+            self.assertIn("2 Zusatzquelle(n) sind zu alt", text)
+            self.assertIn("SMA 200 (SPY): Makro-Zahlen von FRED: Stand", text)
+            self.assertIn("Erneuern: python makro_starten.py --neu-laden", text)
+            self.assertTrue(all(z["gewicht"] is None and z["fehler"].startswith(rg.VERALTET) for z in stimmen))
+            self.assertIsNone(entscheidungen["US500"].investiert)
+            pos = NS(symbol="US500", magic=pt.MAGIC, volume=0.5, price_open=4000, sl=3800, tp=0,
+                     price_current=4100, ticket=7)
+            pt.mt5 = f = FakeMT5(trend=-1, positionen=[pos])
+            with contextlib.redirect_stdout(io.StringIO()):
+                pt.tageslauf(handeln=True, heute=dt.date.today())
+            self.assertEqual([o for o in f.gesendet if o.get("type") in (f.ORDER_TYPE_SELL, f.ORDER_TYPE_BUY)], [])
+        finally:
+            rg.freigabe_laden = alt[0]
+            rg.QUELLEN.clear()
+            rg.QUELLEN.update(alt[1])
+
     def test_verfallene_freigabe_stimmt_abends_nicht_mehr_mit(self):
         """Der Abendlauf laesst eine Freigabe selbst verfallen, auch wenn kein Gesamt-Lauf mehr laeuft."""
         import contextlib, io

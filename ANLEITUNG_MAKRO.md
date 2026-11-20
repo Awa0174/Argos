@@ -47,9 +47,11 @@ Es werden keine neuen Pakete gebraucht. Alles läuft mit dem, was schon in `requ
 ```powershell
 python makro_starten.py --texte-laden     # beim ersten Mal: holt die Fed-Statements (dauert einige Minuten)
 python makro_starten.py                   # danach: nutzt makro_cache/, geht schnell
-python makro_starten.py --neu-laden       # neueste FRED-Daten holen (z. B. einmal pro Monat)
+python makro_starten.py --neu-laden       # neueste FRED-Daten holen
 python makro_starten.py --termine         # schreibt termine_makro.csv mit CPI- und Arbeitsmarkt-Terminen
 ```
+
+**Wie alt dürfen die Daten sein?** `python makro_starten.py` allein nimmt immer die Dateien aus `makro_cache/`, egal wie alt sie sind. Das ist gut zum Nachrechnen, aber nicht zum Handeln. Deshalb erneuern der Abendlauf (`paper_trading_mt5.py`) und der Gesamt-Lauf (`regeln_pruefen.py`) die FRED-Daten seit dem 20.11.2026 selbst, sobald sie älter als 20 Stunden sind. Klappt das fünf Tage lang nicht (kein Internet, FRED gestört), stimmt die Makro-Regel abends nicht mehr mit, bis wieder frische Daten da sind. Die Fed-Texte holst du weiter von Hand mit `--texte-laden`, am besten nach jeder Fed-Sitzung. Sind sie älter als 70 Tage, stimmt die Makro-Regel ebenfalls nicht mit. Die ganze Tabelle steht in `ANLEITUNG_REGELN.md` im Abschnitt „Zusatzdaten müssen frisch sein“.
 
 Ehrlicher Hinweis: Das Laden von FRED und von federalreserve.gov konnte ich nicht live testen, weil beide aus meiner Cloud-Umgebung nicht erreichbar sind. Getestet ist das Verarbeiten der Antworten mit nachgebauten Daten. Wenn beim ersten echten Lauf eine Fehlermeldung kommt, schick mir den Text der Meldung.
 

@@ -164,6 +164,161 @@ class TestStimmen(unittest.TestCase):
             self.assertEqual(len(datei.read_text(encoding="utf-8").strip().splitlines()), 3)
 
 
+class TestZusatzdaten(unittest.TestCase):
+    """Fund (mittel): Regeln mit Zusatzdaten (Makro-Zahlen, Konflikt-Index, Suchdaten) stimmten abends
+    mit beliebig alten Zusatzdaten ab. Der Alters-Check sah nur den letzten KURStag, und der war frisch."""
+
+    def setUp(self):
+        self.kurse = demo_daten(["GLD"], "2015-01-01", tage=800, seed=2)
+        self.heute = self.kurse["GLD"].index[-1]
+
+    def regel(self, staende):
+        return rg.Regel("31-35 Makro-Score", "Makro", "GLD", v.sma_strategie, [{"sma": 200}], {"sma": 200},
+                        self.kurse, staende=staende)
+
+    def test_makro_mit_eingefrorenem_stand_sagt_etwas_anderes_und_niemand_merkt_es(self):
+        """Nachgestellt wie im Fund: Die Makro-Daten enden 400 Tage vor dem letzten Kurstag. Ohne Stand
+        stimmt die Regel ohne jede Warnung ab, mit Stand gibt sie keine Stimme mehr ab."""
+        import io
+
+        import makro_daten as md
+        import makro_signale as ms
+        import makro_starten as mst_start
+        import makro_strategie as mst
+        with contextlib.redirect_stdout(io.StringIO()):
+            quellen, kurse = mst_start.lade(True, neu_laden=False)
+        tage = kurse[mst_start.TICKER].index
+        stand = tage[-1] - pd.Timedelta(days=400)
+        konsens = ms.lade_konsens(rg.ORDNER / "konsens.csv")
+        params = {"signal": "alle", "schwelle": 0.0}
+
+        def regel_mit(q, staende):
+            strategie = mst.baue_gold_strategie(mst.baue_merkmale(q, tage, konsens), mst_start.TICKER)
+            return rg.Regel("31-35 Makro-Score", "Makro", mst_start.TICKER, strategie, mst_start.GITTER, params,
+                            kurse, vorlauf=252, staende=staende)
+        alt_q = {n: md.archiv_bis(q, stand) for n, q in quellen.items()}
+        frisch, eingefroren = regel_mit(quellen, []), regel_mit(alt_q, [])
+        seit = pd.DataFrame({"frisch": frisch.strategie(kurse, params)["GLD"],
+                             "alt": eingefroren.strategie(kurse, params)["GLD"]}).loc[stand:]
+        self.assertGreater(int((seit["frisch"] != seit["alt"]).sum()), 20)       # die Stimme waere oft anders
+        z = rg.stimmen_heute([eingefroren], {}, heute=tage[-1])[0]
+        self.assertEqual(z["fehler"], "")                                        # so war es: keine Warnung
+        mit_stand = regel_mit(alt_q, [rg.DatenStand("Makro-Zahlen von FRED", stand, rg.MAX_DATEN_ALTER_TAGE)])
+        z = rg.stimmen_heute([mit_stand], {}, heute=tage[-1])[0]
+        self.assertIsNone(z["gewicht"])
+        self.assertTrue(z["fehler"].startswith(rg.VERALTET))
+        self.assertIn(f"Makro-Zahlen von FRED: Stand {stand:%d.%m.%Y}", z["fehler"])
+
+    def test_grenze_des_alters_und_unbekannter_stand(self):
+        for tage, erwartet_stimme in ((0, True), (5, True), (6, False)):
+            q = rg.DatenStand("Quelle", self.heute - pd.Timedelta(days=tage), 5)
+            z = rg.stimmen_heute([self.regel([q])], {}, heute=self.heute)[0]
+            self.assertEqual(z["gewicht"] is not None, erwartet_stimme, tage)
+            self.assertEqual(z["fehler"] == "", erwartet_stimme, tage)
+        z = rg.stimmen_heute([self.regel([rg.DatenStand("Quelle", None, 5)])], {}, heute=self.heute)[0]
+        self.assertIn("Quelle: Stand unbekannt", z["fehler"])                    # unbekannt zaehlt als zu alt
+        # zwei Quellen, eine zu alt: Die Meldung nennt nur die alte
+        staende = [rg.DatenStand("Frisch", self.heute, 5), rg.DatenStand("Alt", self.heute - pd.Timedelta(days=90), 70)]
+        z = rg.stimmen_heute([self.regel(staende)], {}, heute=self.heute)[0]
+        self.assertIn("Alt: Stand", z["fehler"])
+        self.assertNotIn("Frisch", z["fehler"])
+        zeilen = rg.veraltet_melden([self.regel([rg.DatenStand("Alt", self.heute - pd.Timedelta(days=9), 5,
+                                                              "python makro_starten.py --neu-laden")])], self.heute)
+        self.assertEqual(len(zeilen), 1)
+        self.assertIn("erlaubt sind 5 Tage. Erneuern: python makro_starten.py --neu-laden", zeilen[0])
+
+    def test_freigegebene_regel_mit_alten_zusatzdaten_heisst_unklar_nicht_verkaufen(self):
+        alt = self.regel([rg.DatenStand("Makro-Zahlen von FRED", self.heute - pd.Timedelta(days=30), 5)])
+        freigabe = {"regeln": {alt.name: {"freigegeben": True, "bereich": "Makro", "ziel": "GLD", "mt5": "XAUUSD",
+                                          "handelbar": True, "params": {"sma": 200}}}}
+        stimmen = rg.stimmen_heute([alt], freigabe, heute=self.heute)
+        e = rg.entscheiden(stimmen, ["XAUUSD"], rg.erwartete_regeln(freigabe))["XAUUSD"]
+        self.assertIsNone(e.investiert)                                          # halten, der Stop bleibt
+        self.assertIn(rg.VERALTET, e.text)
+
+    def test_stimme_ohne_frische_daten_steht_nicht_als_eintrag_im_schatten(self):
+        import schatten_auswerten as sa
+        alt = self.regel([rg.DatenStand("Makro-Zahlen von FRED", self.heute - pd.Timedelta(days=30), 5)])
+        frisch = rg.Regel("SMA 200 (GLD)", "Grundregel", "GLD", v.sma_strategie, [{"sma": 200}], {"sma": 200},
+                          self.kurse)
+        with tempfile.TemporaryDirectory() as d:
+            datei = Path(d) / "regeln_stimmen.csv"
+            rg.stimmen_protokollieren(rg.stimmen_heute([alt, frisch], {}, heute=self.heute), datei)
+            self.assertIn(rg.VERALTET, datei.read_text(encoding="utf-8"))        # der Grund steht in der Datei
+            gelesen = sa.stimmen_lesen(datei)
+        self.assertEqual(sorted(gelesen["regel"]), ["SMA 200 (GLD)"])           # aber nicht als Entscheidung
+
+    def test_makro_quelle_holt_frische_daten_und_bringt_den_stand_mit(self):
+        import makro_daten as md
+        import makro_demo
+        import makro_starten as mst_start
+        gerufen = {}
+
+        def lade(demo, neu_laden, max_alter_stunden=None, gescheitert=None):
+            gerufen.update(frist=max_alter_stunden)
+            if gerufen.get("ohne_netz"):
+                gescheitert["PAYEMS"] = "Keine Verbindung zu FRED: timed out"
+            quellen = makro_demo.demo_makro()
+            quellen["texte"] = makro_demo.demo_texte()
+            return quellen, demo_daten([mst_start.TICKER], "2005-01-03", tage=1500, seed=11)
+        stand = pd.Timestamp("2026-11-01 08:00")
+        with mock.patch.dict("os.environ", {"FRED_API_KEY": "x"}), mock.patch.object(mst_start, "lade", lade), \
+                mock.patch.object(md, "aeltester_abruf", return_value=stand):
+            regeln, hinweise = rg._makro(False)
+            self.assertEqual(gerufen["frist"], rg.CACHE_STUNDEN)                 # der Lauf erneuert den Cache
+            namen = [q.quelle for q in regeln[0].staende]
+            self.assertEqual(namen, ["Makro-Zahlen von FRED", "Fed-Texte"])
+            self.assertEqual(regeln[0].staende[0].stand, stand)
+            self.assertEqual(regeln[0].staende[1].stand, makro_demo.demo_texte()["datum"].max())
+            self.assertEqual(hinweise, [])
+            gerufen["ohne_netz"] = True
+            _, hinweise = rg._makro(False)
+            self.assertIn("FRED-Daten nicht erneuert (PAYEMS: Keine Verbindung", hinweise[0].grund)
+            self.assertIn("Stand 01.11.2026", hinweise[0].grund)
+            self.assertEqual(hinweise[0].ausfall, "")                            # kein Ausfall: Die Regel ist da
+        self.assertEqual(rg._makro(True)[0][0].staende, [])                      # Demo: nichts zu erneuern
+
+    def test_konflikt_quelle_bringt_den_letzten_tag_der_datei_mit(self):
+        from geopolitik import konflikt
+        tage = konflikt.demo_tageswerte(tage=900, start="2022-01-01")
+        kurse = demo_daten(["GLD"], "2022-01-03", tage=760, seed=11)             # Kurse laufen weiter als die Datei
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(rg, "ORDNER", Path(d)), \
+                mock.patch("alternativ.basis.lade_kurse", return_value=kurse):
+            (Path(d) / "geopolitik_daten").mkdir()
+            tage[["meldungen", "material", "gewalt", "verbal", "goldstein", "ton"]].to_csv(
+                Path(d) / "geopolitik_daten" / "gdelt_tage.csv")
+            regel = rg._konflikt(False)[0][0]
+        letzter_kurstag = kurse["GLD"].index[-1]
+        self.assertEqual(regel.staende[0].stand, tage.index[-1])
+        self.assertGreater((letzter_kurstag - tage.index[-1]).days, 100)         # die Datei ist Monate alt
+        g = regel.strategie(regel.daten, regel.standard)["GLD"]
+        self.assertEqual(g.index[-1], letzter_kurstag)                           # die Regel rechnet trotzdem weiter
+        z = rg.stimmen_heute([regel], {}, heute=letzter_kurstag)[0]
+        self.assertIsNone(z["gewicht"])
+        self.assertIn("GDELT-Tageswerte (gdelt_tage.csv): Stand", z["fehler"])
+
+    def test_alternative_daten_stand_fuer_fracht_und_suchdaten(self):
+        import makro_daten as md
+        from alternativ import fracht, suchinteresse
+        stand = pd.Timestamp("2026-10-01 09:00")
+        with mock.patch.object(md, "abruf_stand", return_value=stand) as abruf:
+            q = rg._alternativ_staende(fracht.QUELLE_CASS, {})
+            abruf.assert_called_once_with(fracht.CASS_SENDUNGEN)
+        self.assertEqual((q[0].stand, q[0].max_alter_tage), (stand, rg.MAX_DATEN_ALTER_TAGE))
+        handelstage = pd.bdate_range("2024-01-01", "2026-11-13")
+        woche = pd.Series(50.0, index=pd.date_range("2024-01-07", "2026-09-06", freq="W-SUN"))
+        monat = pd.Series(50.0, index=pd.date_range("2024-01-01", "2026-08-01", freq="MS"))
+        for reihe, erlaubt in ((woche, 14), (monat, 40)):
+            tab = suchinteresse.als_quelle(reihe, handelstage)
+            q = rg._alternativ_staende("alt:trends:GLD_gold", {"alt:trends:GLD_gold": tab})[0]
+            self.assertEqual((q.stand, q.max_alter_tage), (tab.index.max(), erlaubt))
+            self.assertIn("GLD_gold.csv", q.quelle)
+            self.assertTrue(q.veraltet(handelstage[-1]))                         # seit Wochen nichts Neues
+            self.assertFalse(q.veraltet(tab.index.max() + pd.Timedelta(days=erlaubt)))
+        self.assertEqual(rg._alternativ_staende("alt:eia:oel", {}), [])           # holt sich selbst frische Daten
+        self.assertEqual(rg._alternativ_staende(None, {}), [])
+
+
 @contextlib.contextmanager
 def gesperrt(datei: Path):
     """Wie eine Datei, die gerade in Excel offen ist: Lesen geht, Schreiben gibt PermissionError."""
@@ -885,6 +1040,35 @@ class TestPruefen(unittest.TestCase):
             self.assertEqual(len(staende), 4)                             # frueher: 1
             self.assertEqual(len(set(buch.regeln())), 2 + 4)              # jeder Stand zaehlt als eigene Regel
 
+    def test_gesamt_lauf_mit_alten_zusatzdaten(self):
+        """Zusatzdaten, die nach dem Holdout-Beginn enden, stoeren die fuenf Pruefungen nicht: Die Regel wird
+        geprueft, der Bericht sagt aber, dass sie abends so nicht mitstimmt. Enden sie VOR dem Ende der
+        Entwicklungsdaten, wird nicht geprueft, und eine bestehende Freigabe bleibt vorerst stehen."""
+        regeln, _ = rg._grundregel(True)
+        gld = next(r for r in regeln if r.ziel == "GLD")
+        ende = gld.daten["GLD"].index[-1]
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            gld.staende = [rg.DatenStand("Makro-Zahlen von FRED", ende - pd.Timedelta(days=60), 5,
+                                         "python makro_starten.py --neu-laden")]
+            inhalt = self._echter_lauf(d, [], [gld])
+            bericht = (d / "regeln_bericht.txt").read_text(encoding="utf-8")
+            self.assertIn("pruefungen", inhalt["regeln"][gld.name])               # wirklich geprueft
+            self.assertIn("HINWEIS: Zusatzdaten nicht aktuell (Makro-Zahlen von FRED: Stand", bericht)
+            self.assertIn("Erneuern: python makro_starten.py --neu-laden", bericht)
+            # Jetzt enden sie zehn Jahre frueher, und die Regel war bisher freigegeben
+            liste = json.loads((d / "f.json").read_text(encoding="utf-8"))
+            liste["regeln"][gld.name].update(freigegeben=True, punkte=5, urteil="5/5 -> FREIGEGEBEN fuer Paper Trading")
+            (d / "f.json").write_text(json.dumps(liste), encoding="utf-8")
+            gld.staende = [rg.DatenStand("Makro-Zahlen von FRED", ende - pd.Timedelta(days=3650), 5, "neu laden")]
+            inhalt = self._echter_lauf(d, [], [gld])
+            e = inhalt["regeln"][gld.name]
+            self.assertTrue(e["freigegeben"])                                     # nicht still entzogen
+            self.assertIn("nicht neu geprueft seit", e["urteil"])
+            self.assertIn("Zusatzdaten zu alt", e["urteil"])
+            self.assertIn("enden vor dem Ende der Entwicklungsdaten",
+                          (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+
     def test_neue_versuche_senken_die_huerde_nicht(self):
         """Fund (mittel): Die Huerde konnte sinken, und im selben Lauf wurde mit der niedrigeren Huerde
         freigegeben. Jetzt gilt ihr bisheriger Hoechstwert, auch im Teil-Lauf."""
@@ -1170,7 +1354,7 @@ class TestPruefen(unittest.TestCase):
         import makro_signale as ms
         import makro_starten as mst_start
 
-        def kleines_archiv(demo, neu_laden):         # sechs Jahre reichen und rechnen schnell
+        def kleines_archiv(demo, neu_laden, **mehr):   # sechs Jahre reichen und rechnen schnell
             return (makro_demo.demo_makro(start="2015-01-01", ende="2020-12-01"),
                     demo_daten([mst_start.TICKER], "2015-06-01", tage=1400, seed=11))
         alt, echt = mst_start.lade, ms.revisions_signal
@@ -1390,6 +1574,21 @@ class TestHoldoutTuer(unittest.TestCase):
             self.assertIsNone(rp.holdout_oeffnen(self.NAME, eingabe=eingabe))
         self.assertFalse((self.d / rp.TRESOR).exists())
         self.assertEqual((self.d / "f.json").read_text(encoding="utf-8"), vorher)
+
+    def test_alte_zusatzdaten_lassen_den_holdout_zu(self):
+        """Sonst rechnete die Regel im letzten Teil des Holdout mit eingefrorenen Zusatzdaten, und der
+        eine Blick waere fuer eine Regel verbraucht, die es so gar nicht gibt."""
+        self.freigabe(sharpe_test=0.6)
+        regel = rg.sammeln()[0][0]
+        regel.staende = [rg.DatenStand("Makro-Zahlen von FRED", pd.Timestamp.today() - pd.Timedelta(days=40), 5,
+                                       "python makro_starten.py --neu-laden")]
+
+        def darf_nicht_fragen(frage):
+            self.fail("Die Bestaetigung darf gar nicht erst kommen")
+        self.assertIsNone(rp.holdout_oeffnen(self.NAME, eingabe=darf_nicht_fragen))
+        self.assertFalse((self.d / rp.TRESOR).exists())
+        regel.staende = [rg.DatenStand("Makro-Zahlen von FRED", pd.Timestamp.today(), 5)]
+        self.assertIsNotNone(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN"))   # frisch: geht auf
 
     def test_zu_kurzer_holdout_bleibt_zu(self):
         self.regeln_setzen(seed=4, tage=1000)                    # 20 % davon sind nur 200 Handelstage

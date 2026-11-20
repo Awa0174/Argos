@@ -74,6 +74,20 @@ def als_quelle(s: pd.Series, handelstage: pd.DatetimeIndex) -> pd.DataFrame:
     return b.verfuegbarkeits_tabelle(s.to_frame("suche"), veroeffentlicht(s), handelstage, None)
 
 
+MAX_ALTER_TAGE = {"tag": 5, "woche": 14, "monat": 40}    # so alt darf der letzte nutzbare Wert sein
+
+
+def stand(tab: pd.DataFrame) -> tuple[pd.Timestamp | None, int]:
+    """Wie frisch ist die Datei? Rueckgabe: (Tag, ab dem ihr letzter Wert nutzbar war; erlaubtes Alter in
+    Tagen). Die Dateien werden von Hand heruntergeladen. Ist der letzte Wert aelter als erlaubt, fehlt
+    mindestens ein neuerer: Dann rechnet die Regel mit einem Stand, den es im Backtest so nie gab."""
+    if tab is None or len(tab) == 0:
+        return None, MAX_ALTER_TAGE["woche"]
+    abstand = pd.Series(pd.DatetimeIndex(tab["periode"]).unique()).sort_values().diff().dt.days.median()
+    art = "tag" if abstand <= 1.5 else ("woche" if abstand <= 8 else "monat")
+    return pd.Timestamp(tab.index.max()), MAX_ALTER_TAGE[art]
+
+
 # ===========================================================================
 # Merkmale
 # ===========================================================================

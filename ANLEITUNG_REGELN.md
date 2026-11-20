@@ -29,6 +29,7 @@ Jetzt gibt es eine **Regel-Zentrale** (`regeln.py`). Sie sammelt alle Regeln, di
    - Nur **freigegebene** Regeln stimmen ab. Sagt die Mehrheit „investiert“, wird gekauft oder gehalten. Bei Gleichstand wird nicht investiert. Eine Regel sagt „investiert“, wenn ihr Platz mindestens zur Hälfte belegt ist (beim Gold-Paket also ab vier von sieben Signalen). Bis zum 20.11.2026 zählte stattdessen das Mittel der Gewichte. Das passte nicht zu diesem Satz und wurde angeglichen.
    - Gibt es für ein Symbol keine freigegebene Regel, wird dort nichts gekauft und eine eigene offene Position geschlossen.
    - Fehlen aktuelle Daten, passiert lieber nichts: kein Kauf, kein Verkauf, der Stop bleibt. Das gilt seit dem 20.11.2026 auch, wenn eine ganze Datenquelle ausfällt (zum Beispiel kein Internet). Vorher sah das aus wie „keine freigegebene Regel“, und eine offene Position wäre verkauft worden. In der Statuszeile steht dann „Regel konnte nicht geladen werden“ mit dem Namen der Regel.
+   - Dasselbe gilt, wenn die **Zusatzdaten** einer Regel zu alt sind (Makro-Zahlen, Fracht-Index, Konflikt-Index, Suchdaten). Die Regel gibt an so einem Abend keine Stimme ab, und der Lauf sagt, welche Quelle zu alt ist und wie du sie erneuerst. Mehr dazu im Abschnitt „Zusatzdaten müssen frisch sein“.
    - Alle anderen Regeln rechnen trotzdem mit und landen in `regeln_stimmen.csv` (Schattenbetrieb). So siehst du später, ob eine Regel gut gelegen hätte.
 
 Gehandelt werden kann nur, was ein MT5-Symbol hat: Gold-Regeln (GLD) als `XAUUSD`, US-Aktien-Regeln (SPY) als `US500`. Regeln für Öl, Erdgas, Mais oder Fracht werden geprüft, aber noch nicht gehandelt. Neue Zuordnungen kommen in `MT5_SYMBOL` in `regeln.py`.
@@ -185,6 +186,30 @@ Alle Rückrechnungen haben eine Schwäche: Die Vergangenheit war beim Bauen der 
 - Die Unsicherheit war bis zum 20.11.2026 falsch gerechnet: Bei einem großen gemessenen Sharpe war der Bereich bis zu dreimal zu breit. Jetzt stimmt die Formel mit einer Simulation überein. Sie nimmt an, dass die Tage voneinander unabhängig sind. Bei echten Kursen ist der Bereich eher noch etwas breiter.
 - `regeln_stimmen.csv` bitte in Excel nur ansehen, nie speichern (siehe `ANLEITUNG_PAPER_TRADING.md`). Zeilen, die das Programm nicht sicher lesen kann, lässt es weg und nennt ihre Zahl oben im Bericht. Es rät nie.
 - Gab es an einem Tag mehrere Läufe, zählt der letzte. Der Bericht vergleicht mit ETF-Kursen zur nächsten Eröffnung und mit Modell-Kosten. Der Handel mit Spielgeld läuft dagegen abends über MT5 mit Risiko-Schicht und Stops. Die beiden Ergebnisse sind deshalb nicht gleich.
+
+## Zusatzdaten müssen frisch sein
+
+Manche Regeln brauchen mehr als Kurse: Wirtschaftszahlen, einen Fracht-Index, einen Konflikt-Index oder Suchdaten. Diese Zusatzdaten liegen in eigenen Dateien auf deinem Rechner. Werden sie nicht erneuert, rechnet die Regel mit dem letzten bekannten Wert einfach weiter. Die Kurse sind dann von heute, die Zusatzdaten vielleicht ein Jahr alt, und am Ergebnis sieht man das nicht.
+
+Die zweite Gegenprüfung hat am 20.11.2026 genau das gefunden: Die Makro-Daten wurden nie von selbst erneuert, und die Makro-Regel hätte mit jedem noch so alten Stand abgestimmt. In einem Nachbau mit künstlichen Daten, die 400 Tage alt waren, wäre die Stimme an 88 von 287 Tagen anders gewesen. Jetzt gilt:
+
+| Zusatzdaten | Regel | Wer erneuert sie? | Zu alt nach |
+|---|---|---|---|
+| Wirtschaftszahlen von FRED | 31-35 Makro-Score | das Programm selbst, bei jedem Abendlauf und Gesamt-Lauf, wenn sie älter als 20 Stunden sind | 5 Tagen ohne gelungenen Abruf |
+| Fed-Texte | 31-35 Makro-Score | du: `python makro_starten.py --texte-laden` | 70 Tagen seit dem letzten Text |
+| Cass-Frachtindex von FRED | 75 Fracht | das Programm selbst, wie oben | 5 Tagen ohne gelungenen Abruf |
+| GDELT-Tageswerte | 56 Konflikt-Index | du: neue GDELT-Dateien einlesen (siehe `geopolitik/ANLEITUNG_GEOPOLITIK.md`) | 5 Tagen seit dem letzten Tag in der Datei |
+| Suchdaten von Google Trends | 79 Suchinteresse | du: Datei neu herunterladen | 14 Tagen (Wochenwerte) oder 40 Tagen (Monatswerte) seit dem letzten nutzbaren Wert |
+
+Energie-Daten (EIA) und Wetter holen sich schon immer bei jedem Lauf selbst frische Daten. Klappt das nicht, fehlt die Regel an dem Abend ganz, und ihr Markt ist „unklar“.
+
+Was passiert, wenn Zusatzdaten zu alt sind:
+
+- **Abends** gibt die Regel keine Stimme ab. Ist sie freigegeben, heißt das für ihren Markt: halten, nichts kaufen und nichts verkaufen, der Stop bleibt. Im Schattenbetrieb bleibt der Tag ohne Eintrag. Der Lauf nennt die Quelle, ihren Stand und den Befehl zum Erneuern.
+- **Im Gesamt-Lauf** wird die Regel trotzdem geprüft, solange die Zusatzdaten bis zum Ende der Entwicklungsdaten reichen. Die fünf Prüfungen sehen die letzten 20 % der Zeit ohnehin nicht. Im Bericht steht ein Hinweis. Enden die Zusatzdaten früher, wird die Regel nicht geprüft, und eine bestehende Freigabe bleibt wie bei jedem Ausfall vorerst stehen.
+- **Die Schlussprüfung** bleibt für so eine Regel zu. Sonst würde sie im letzten Teil des Holdout mit eingefrorenen Daten rechnen, und der eine Blick wäre verschenkt.
+
+Ehrlich dazu: „Frisch“ heißt bei den FRED-Daten nur „vor Kurzem geholt“. Ob eine Behörde eine Zahl verspätet veröffentlicht, sieht das Programm nicht. Und die Grenzen (5, 14, 40, 70 Tage) sind vernünftige Schätzungen, nichts Gemessenes.
 
 ## Die Schlussprüfung: der Holdout, einmal und nur über eine Tür
 

@@ -265,6 +265,14 @@ def regel_entscheidungen(symbole: list[str]) -> tuple[dict, list[dict]]:
     for h in hinweise:
         if h.regeln == "alle":                       # ein ganzer Bereich konnte nicht geladen werden
             print(f"  HINWEIS: Bereich {h.bereich} konnte nicht geladen werden ({h.grund})")
+    # Regeln mit zu alten Zusatzdaten (Makro-Zahlen, Konflikt-Index, Suchdaten) stimmen heute nicht mit und
+    # schreiben nichts mit: Eine Stimme mit eingefrorenen Daten saehe sonst aus wie eine von heute.
+    zu_alt = rg.veraltet_melden(regeln)
+    if zu_alt:
+        print(f"  HINWEIS: {len(zu_alt)} Zusatzquelle(n) sind zu alt. Die Regel stimmt heute nicht mit und "
+              "schreibt nichts mit:")
+        for zeile in zu_alt:
+            print(f"           {zeile}")
     stimmen = rg.stimmen_heute(regeln, freigabe)
     # Fehlt eine Regel, die abstimmen muesste (Quelle ausgefallen), wird ihr Symbol "unklar" statt "raus"
     return rg.entscheiden(stimmen, symbole, rg.erwartete_regeln(freigabe)), stimmen

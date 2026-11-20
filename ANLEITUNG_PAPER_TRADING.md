@@ -86,6 +86,13 @@ nächsten Lauf an ihren Platz einsortiert. Bei `paper_protokoll.csv` und `paper_
 **Nach einem Abbruch:** Bricht ein Lauf mitten im Schreiben ab, bleibt eine halbe Zeile in der Datei. Der nächste Lauf
 beginnt eine neue Zeile, und alle Programme überspringen die halbe. Du musst nichts von Hand reparieren.
 
+**Zusatzdaten zu alt:** Manche Regeln brauchen neben den Kursen eigene Daten (Wirtschaftszahlen, Konflikt-Index,
+Suchdaten). Die Wirtschaftszahlen von FRED holt der Abendlauf seit dem 20.11.2026 selbst neu, sobald sie älter als
+20 Stunden sind. Das dauert etwa eine Minute. Sind Zusatzdaten trotzdem zu alt, meldet der Lauf zum Beispiel
+`HINWEIS: 1 Zusatzquelle(n) sind zu alt` mit dem Namen der Regel, dem Stand und dem Befehl zum Erneuern. Die Regel
+stimmt an dem Abend nicht mit und schreibt nichts mit. Vorher hätte sie still mit den alten Daten abgestimmt.
+Die Tabelle dazu steht in `ANLEITUNG_REGELN.md` im Abschnitt „Zusatzdaten müssen frisch sein“.
+
 ## Was im Vergleich zum Backtest anders ist
 
 - **Die Positionsgröße wird in Lots gerechnet** und auf die erlaubte Schrittweite **abgerundet**, oft 0,01 oder 0,1. Bei 10.000 € Demokonto und 1 % Risiko ist die Position manchmal kleiner als das Minimum. Dann steht dort „KEIN KAUF … unter Minimum“. Das ist Absicht, denn die Risiko-Schicht wird nie überschritten.

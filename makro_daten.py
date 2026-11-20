@@ -141,9 +141,14 @@ class VintageReihe:
 
     # ------------------------------------------------------------ Datei
     def speichern(self, pfad: str | Path):
+        """Erst in eine Nachbardatei schreiben, dann ersetzen: Bricht das Schreiben ab (Strom weg), bleibt
+        die alte Datei ganz. Eine halbe Datei saehe sonst aus wie eine Reihe, die frueher endet."""
         t = self.tabelle.copy()
         t["gueltig_bis"] = t["gueltig_bis"].where(t["gueltig_bis"] < OFFEN, pd.NaT)
-        t.to_csv(pfad, sep=";", index=False, date_format="%Y-%m-%d")
+        pfad = Path(pfad)
+        neben = pfad.with_name(pfad.name + ".neu")
+        t.to_csv(neben, sep=";", index=False, date_format="%Y-%m-%d")
+        os.replace(neben, pfad)
 
     @classmethod
     def laden(cls, pfad: str | Path, name: str = "") -> "VintageReihe":
@@ -249,13 +254,56 @@ def _alle_beobachtungen(serie: str, ab: str, bis: str) -> list[dict]:
             return zeilen
 
 
-def lade_vintages(serie: str, neu_laden: bool = False, cache: Path | None = CACHE_ORDNER) -> VintageReihe:
+def cache_datei(serie: str, cache: Path | None = None) -> Path | None:
+    cache = CACHE_ORDNER if cache is None else cache
+    return Path(cache) / f"{serie}_alfred.csv" if cache else None
+
+
+def abruf_stand(serie: str, cache: Path | None = None) -> pd.Timestamp | None:
+    """Wann wurde die Reihe zuletzt von FRED geholt? Das ist die Aenderungszeit ihrer Datei im Cache: Sie
+    wird nur nach einem gelungenen Abruf geschrieben. None = es gibt keine Datei."""
+    datei = cache_datei(serie, cache)
+    if datei is None or not datei.exists():
+        return None
+    return pd.Timestamp.fromtimestamp(datei.stat().st_mtime)
+
+
+def aeltester_abruf(serien, cache: Path | None = None) -> pd.Timestamp | None:
+    """Der aelteste Abruf unter mehreren Reihen. None, wenn auch nur eine davon keine Datei hat: Dann
+    laesst sich nicht zeigen, wie frisch die Daten sind."""
+    staende = [abruf_stand(s, cache) for s in serien]
+    return None if not staende or any(t is None for t in staende) else min(staende)
+
+
+def lade_vintages(serie: str, neu_laden: bool = False, cache: Path | None = CACHE_ORDNER,
+                  max_alter_stunden: float | None = None, gescheitert: dict | None = None) -> VintageReihe:
     """Alle historischen Datenstaende einer FRED-Reihe aus ALFRED.
-    Wird in makro_cache/<SERIE>_alfred.csv gespeichert, damit Backtests reproduzierbar sind
-    und nicht jedes Mal neu geladen werden muss. neu_laden=True holt die neuesten Daten."""
-    datei = Path(cache) / f"{serie}_alfred.csv" if cache else None
+    Wird in makro_cache/<SERIE>_alfred.csv gespeichert, damit nicht jedes Mal neu geladen werden muss.
+    neu_laden=True holt die neuesten Daten.
+
+    max_alter_stunden: Ist die Datei aelter, wird sie erneuert (None = nie von selbst; so rechnen die
+    aelteren Programme). Der taegliche Lauf und der Gesamt-Lauf setzen das, damit eine Regel nicht still mit
+    einem monatealten Stand abstimmt. Scheitert das Erneuern (kein Internet, FRED gestoert), geht es mit
+    der alten Datei weiter, und der Grund steht in gescheitert[serie]. Wie alt der Stand ist: abruf_stand()."""
+    datei = cache_datei(serie, cache)
     if datei and datei.exists() and not neu_laden:
-        return VintageReihe.laden(datei, serie)
+        alter_stunden = (time.time() - datei.stat().st_mtime) / 3600
+        if max_alter_stunden is None or alter_stunden <= max_alter_stunden:
+            return VintageReihe.laden(datei, serie)
+        vorher = VintageReihe.laden(datei, serie)
+        try:
+            return _holen(serie, datei, vorher)
+        except (RuntimeError, SystemExit, OSError, ValueError, KeyError) as fehler:
+            if gescheitert is not None:
+                gescheitert[serie] = (str(fehler).splitlines() or [type(fehler).__name__])[0]
+            return vorher
+    return _holen(serie, datei)
+
+
+def _holen(serie: str, datei: Path | None, vorher: VintageReihe | None = None) -> VintageReihe:
+    """Die Reihe von ALFRED holen und (wenn datei gesetzt ist) im Cache ablegen.
+    vorher: der bisherige Stand aus dem Cache. Kommt von FRED weniger zurueck als das (leere Antwort,
+    Reihe endet frueher), wird der Cache NICHT ueberschrieben: ValueError."""
     try:
         zeilen = _alle_beobachtungen(serie, ALLES_AB, ALLES_BIS)
     except RuntimeError as fehler:
@@ -269,6 +317,11 @@ def lade_vintages(serie: str, neu_laden: bool = False, cache: Path | None = CACH
             bis = ALLES_BIS if jahr + 4 >= heute else f"{jahr + 4}-12-31"
             zeilen += _alle_beobachtungen(serie, f"{jahr}-01-01", bis)
     reihe = VintageReihe.aus_fred(zeilen, serie)
+    if vorher is not None and len(vorher.tabelle):
+        if reihe.tabelle.empty:
+            raise ValueError(f"FRED lieferte fuer {serie} keine Werte")
+        if pd.to_datetime(reihe.tabelle["datum"]).max() < pd.to_datetime(vorher.tabelle["datum"]).max():
+            raise ValueError(f"FRED lieferte fuer {serie} weniger als beim letzten Mal")
     if datei:
         datei.parent.mkdir(exist_ok=True)
         reihe.speichern(datei)

@@ -66,6 +66,38 @@ MT5_SYMBOL = {
 
 
 MIN_ANTEIL_HANDELBAR = 0.8       # so viele Maerkte einer Korb-Regel brauchen ein MT5-Symbol
+MAX_DATEN_ALTER_TAGE = 5         # sind die Daten aelter, wird heute nicht neu entschieden
+CACHE_STUNDEN = 20               # FRED-Daten im Cache: aelter als das -> neu holen (also einmal am Tag)
+MAX_ALTER_TEXTE_TAGE = 70        # Fed-Sitzungen liegen hoechstens rund 8 Wochen auseinander
+VERALTET = "Zusatzdaten veraltet"    # so beginnt der Fehlertext einer Stimme, deren Zusatzdaten zu alt sind
+
+
+@dataclass
+class DatenStand:
+    """Wie frisch ist eine ZUSATZQUELLE einer Regel (Makro-Zahlen, Konflikt-Index, Suchdaten)?
+
+    Kurse prueft stimmen_heute() selbst am letzten Kurstag. Zusatzdaten liegen aber in eigenen Dateien.
+    Werden die nicht erneuert, rechnet die Regel mit dem letzten bekannten Wert einfach weiter, und am
+    Ergebnis faellt das nicht auf. Deshalb bringt jede solche Quelle ihren Stand mit."""
+    quelle: str                          # z. B. "Makro-Zahlen von FRED"
+    stand: pd.Timestamp | None           # Tag des letzten Abrufs bzw. letzter Tag in der Datei; None = unbekannt
+    max_alter_tage: int                  # aelter als das: Die Regel stimmt heute nicht mit
+    erneuern: str = ""                   # wie man die Quelle erneuert (ein Befehl oder ein Satz)
+
+    def alter_tage(self, heute=None) -> int | None:
+        if self.stand is None or pd.isna(self.stand):
+            return None
+        heute = pd.Timestamp(heute if heute is not None else pd.Timestamp.today()).normalize()
+        return int((heute - pd.Timestamp(self.stand).normalize()).days)
+
+    def veraltet(self, heute=None) -> bool:
+        alter = self.alter_tage(heute)
+        return alter is None or alter > self.max_alter_tage
+
+    def text(self) -> str:
+        if self.stand is None or pd.isna(self.stand):
+            return f"{self.quelle}: Stand unbekannt"
+        return f"{self.quelle}: Stand {pd.Timestamp(self.stand):%d.%m.%Y}"
 
 
 @dataclass
@@ -91,6 +123,8 @@ class Regel:
     # nur die Kurse und saehe einen Fehler beim Bauen nicht. bau_check() baut das Merkmal aus den
     # Rohdaten von damals nach und gibt die Abweichungen zurueck (leere Liste = in Ordnung).
     bau_check: Callable[[], list[str]] | None = field(default=None, repr=False)
+    # Stand der Zusatzquellen (siehe DatenStand). Leer = die Regel braucht nur Kurse.
+    staende: list = field(default_factory=list, repr=False)
 
     @property
     def mt5_symbol(self) -> str | None:
@@ -183,7 +217,11 @@ def _makro(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
     import makro_signale as ms
     import makro_starten as mst_start
     import makro_strategie as mst
-    quellen, kurse = mst_start.lade(demo, neu_laden=False)
+    # Die FRED-Reihen liegen im Cache. Aelter als CACHE_STUNDEN: neu holen. Frueher wurden sie hier nie
+    # erneuert, und die Regel stimmte still mit einem beliebig alten Stand ab.
+    gescheitert: dict[str, str] = {}
+    quellen, kurse = mst_start.lade(demo, neu_laden=False, max_alter_stunden=CACHE_STUNDEN,
+                                    gescheitert=gescheitert)
     tage = kurse[mst_start.TICKER].index
     konsens = ms.lade_konsens(ORDNER / "konsens.csv")
     merkmale = mst.baue_merkmale(quellen, tage, konsens)
@@ -201,8 +239,22 @@ def _makro(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
             return mst.gold_scores(mst.baue_merkmale(damals, tage, md.archiv_bis(konsens, t)))
         return v.pruefe_bau(bauen, stichproben=4)    # jede Stichprobe baut alle Merkmale neu
 
+    staende, hinweise = [], []
+    if not demo:
+        import makro_daten as md
+        staende.append(DatenStand("Makro-Zahlen von FRED", md.aeltester_abruf(mst.FRED_ID.values()),
+                                  MAX_DATEN_ALTER_TAGE, "python makro_starten.py --neu-laden"))
+        texte = quellen.get("texte")
+        if texte is not None and len(texte) and (texte["bank"] == "FED").any():
+            staende.append(DatenStand("Fed-Texte", texte.loc[texte["bank"] == "FED", "datum"].max(),
+                                      MAX_ALTER_TEXTE_TAGE, "python makro_starten.py --texte-laden"))
+        if gescheitert:
+            reihe, grund = next(iter(gescheitert.items()))
+            hinweise.append(Hinweis("Makro", "31-35", f"FRED-Daten nicht erneuert ({reihe}: {grund}), es gilt "
+                                    f"der alte Stand ({staende[0].text()})", "Internet pruefen"))
     return [Regel("31-35 Makro-Score", "Makro", mst_start.TICKER, strategie, mst_start.GITTER,
-                  {"signal": "alle", "schwelle": 0.0}, kurse, vorlauf=252, bau_check=bau_check)], []
+                  {"signal": "alle", "schwelle": 0.0}, kurse, vorlauf=252, bau_check=bau_check,
+                  staende=staende)], hinweise
 
 
 def _konflikt(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
@@ -242,9 +294,30 @@ def _konflikt(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
             return konflikt.index_auf_handelstage(konflikt.konflikt_index(bekannt)["index"], handelstage)
         return v.pruefe_bau(bauen)
 
+    # gdelt_tage.csv wird von Hand erneuert. Der Index gilt nach dem letzten Tag der Datei einfach weiter:
+    # Ohne diesen Stand saehe eine Stimme mit monatealten Meldungen aus wie eine von heute.
+    staende = [] if demo else [DatenStand(
+        "GDELT-Tageswerte (gdelt_tage.csv)", tage.dropna(how="all").index.max(), MAX_DATEN_ALTER_TAGE,
+        "neue GDELT-Dateien einlesen: python -m geopolitik.geopolitik_starten --gdelt ...")]
     return [Regel("56 Konflikt-Index", "Geopolitik", "GLD", strategie,
                   v.parameter_gitter(schwelle=[0.5, 1.0, 2.0]), {"schwelle": 1.0}, kurse, vorlauf=120,
-                  bau_check=bau_check)], []
+                  bau_check=bau_check, staende=staende)], []
+
+
+def _alternativ_staende(quelle: str | None, quellen: dict) -> list[DatenStand]:
+    """Stand der Zusatzquelle einer Regel aus den alternativen Daten. Energie (EIA) und Wetter brauchen
+    keinen: Sie holen sich bei jedem Lauf selbst frische Daten oder fallen ganz aus (dann fehlt die Regel).
+    Der Cass-Index kommt ueber den FRED-Cache, Suchdaten sind von Hand heruntergeladene Dateien."""
+    from alternativ import fracht, suchinteresse
+    if quelle == fracht.QUELLE_CASS:
+        import makro_daten as md
+        return [DatenStand("Cass-Frachtindex von FRED", md.abruf_stand(fracht.CASS_SENDUNGEN),
+                           MAX_DATEN_ALTER_TAGE, "python -m alternativ.starten --neu-laden")]
+    if quelle and quelle.startswith("alt:trends:") and quelle in quellen:
+        stand, max_alter = suchinteresse.stand(quellen[quelle])
+        return [DatenStand(f"Suchdaten {quelle.split(':', 2)[2]}.csv", stand, max_alter,
+                           "die Datei bei Google Trends neu herunterladen (siehe ANLEITUNG_ALTERNATIV.md)")]
+    return []
 
 
 def _alternativ(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
@@ -259,7 +332,8 @@ def _alternativ(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
             continue
         # 80 statt 200 Stichproben je Variante: Diese Regeln rechnen etwa 20-mal so lange wie eine SMA-Regel
         regeln.append(Regel(name, "Alternative Daten", strategie.ziel, strategie, gitter, standard,
-                            daten, vorlauf=120, lookahead_stichproben=80))
+                            daten, vorlauf=120, lookahead_stichproben=80,
+                            staende=[] if demo else _alternativ_staende(strategie.quelle, quellen)))
     for text in meldungen:
         hinweise.append(Hinweis("Alternative Daten", "-", text, ""))
     return regeln, hinweise
@@ -438,7 +512,6 @@ class Entscheidung:
 # Risiko-Schicht lernen. Das ist KEINE Gewinnerwartung. Leere Menge = wieder ganz streng.
 UEBUNGSREGELN = {"SMA 200 (SPY)"}
 
-MAX_DATEN_ALTER_TAGE = 5         # sind die Yahoo-Daten aelter, wird heute nicht neu entschieden
 MAX_TAGE_OHNE_PRUEFUNG = 45      # so lange bleibt eine Freigabe stehen, wenn die Regel nicht neu pruefbar war
 WARN_ALTER_FREIGABE_TAGE = 35    # ist die Freigabe-Liste aelter, erinnert der Abendlauf an eine neue Pruefung
 
@@ -523,9 +596,26 @@ def holdout_sperren(freigabe: dict, tresor: Path | None = None, melde=print) -> 
     return {**freigabe, "regeln": regeln}, gesperrt
 
 
+def veraltete_quellen(regel: Regel, heute=None) -> list[DatenStand]:
+    """Die Zusatzquellen der Regel, deren Stand zu alt (oder unbekannt) ist. Leer = alles frisch genug."""
+    return [q for q in getattr(regel, "staende", None) or [] if q.veraltet(heute)]
+
+
+def veraltet_melden(regeln: list[Regel], heute=None) -> list[str]:
+    """Je Regel mit zu alten Zusatzdaten ein Satz fuer die Ausgabe: was zu alt ist und wie man es erneuert."""
+    zeilen = []
+    for r in regeln:
+        for q in veraltete_quellen(r, heute):
+            zeilen.append(f"{r.name}: {q.text()}, erlaubt sind {q.max_alter_tage} Tage."
+                          + (f" Erneuern: {q.erneuern}" if q.erneuern else ""))
+    return zeilen
+
+
 def stimmen_heute(regeln: list[Regel], freigabe: dict, heute: pd.Timestamp | None = None) -> list[dict]:
     """Jede Regel rechnet ihr Gewicht fuer den letzten Tag. Freigegebene Regeln nutzen die Parameter
-    aus der Pruefung, alle anderen ihre Standard-Parameter (nur zum Mitschreiben)."""
+    aus der Pruefung, alle anderen ihre Standard-Parameter (nur zum Mitschreiben).
+    Sind die ZUSATZDATEN einer Regel zu alt (siehe DatenStand), gibt sie heute keine Stimme ab: Gewicht
+    None und ein Fehlertext, der mit VERALTET beginnt."""
     heute = pd.Timestamp(heute or pd.Timestamp.today().normalize())
     eintraege = freigabe.get("regeln", {})
     stimmen = []
@@ -535,10 +625,16 @@ def stimmen_heute(regeln: list[Regel], freigabe: dict, heute: pd.Timestamp | Non
         uebung = r.name in UEBUNGSREGELN and not geprueft
         frei = geprueft or uebung
         params = e.get("params") if geprueft and e.get("params") else r.standard
-        try:
-            gewichte, fehler = r.strategie(r.daten, params), ""
-        except Exception as ex:                      # noqa: BLE001
-            gewichte, fehler = None, f"{type(ex).__name__}: {ex}"
+        zu_alt = veraltete_quellen(r, heute)
+        if zu_alt:
+            # Keine Stimme statt einer Stimme mit eingefrorenen Daten: Freigegeben heisst das "unklar"
+            # (halten), im Schatten bleibt der Tag ohne Eintrag.
+            gewichte, fehler = None, f"{VERALTET} ({'; '.join(q.text() for q in zu_alt)})"
+        else:
+            try:
+                gewichte, fehler = r.strategie(r.daten, params), ""
+            except Exception as ex:                  # noqa: BLE001
+                gewichte, fehler = None, f"{type(ex).__name__}: {ex}"
         for markt in r.maerkte:                      # Korb-Regel: eine Zeile je Markt
             # freigegeben = darf heute mitstimmen (geprueft ODER Uebung); geprueft = hat die Pruefung bestanden
             zeile = {"regel": r.name, "bereich": r.bereich, "ziel": markt, "mt5": MT5_SYMBOL.get(markt),

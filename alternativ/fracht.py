@@ -41,7 +41,9 @@ def lade_cass(neu_laden: bool = False) -> pd.DataFrame:
     Hat ALFRED fuer die Reihe keine echten Datenstaende (nur einen), wird das Datum geschaetzt:
     Monatsende + 20 Tage (Cass erscheint etwa Mitte des Folgemonats) - vorsichtig spaet."""
     import makro_daten as md
-    reihe = md.lade_vintages(CASS_SENDUNGEN, neu_laden=neu_laden)
+    # Wie die anderen Quellen hier (basis.aus_cache): nach 20 Stunden neu holen. Scheitert das, gilt der
+    # alte Stand weiter; wie alt er ist, zeigt makro_daten.abruf_stand(CASS_SENDUNGEN).
+    reihe = md.lade_vintages(CASS_SENDUNGEN, neu_laden=neu_laden, max_alter_stunden=b.CACHE_STUNDEN)
     return erstwerte_aus_vintages(reihe)
 
 

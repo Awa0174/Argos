@@ -46,8 +46,11 @@ def ueberschrift(text: str):
     sag("=" * 78)
 
 
-def lade(demo: bool, neu_laden: bool) -> tuple[dict, dict]:
-    """Rueckgabe: (quellen, kurse)."""
+def lade(demo: bool, neu_laden: bool, max_alter_stunden: float | None = None,
+         gescheitert: dict | None = None) -> tuple[dict, dict]:
+    """Rueckgabe: (quellen, kurse).
+    max_alter_stunden: FRED-Reihen, deren Datei im Cache aelter ist, werden erneuert (None = nie von selbst).
+    gescheitert: hier traegt sich ein, was sich nicht erneuern liess (Reihe -> Grund); dann gilt der alte Stand."""
     if demo:
         import makro_demo
         from backtest_mit_risiko import demo_daten
@@ -56,9 +59,13 @@ def lade(demo: bool, neu_laden: bool) -> tuple[dict, dict]:
         kurse = demo_daten([TICKER], "2005-01-03", tage=5400, seed=11)
         return quellen, kurse
     quellen = {}
+    gescheitert = {} if gescheitert is None else gescheitert
     for name, fred_id in mst.FRED_ID.items():
         print(f"  lade {fred_id} ({name}) ...")
-        quellen[name] = md.lade_vintages(fred_id, neu_laden=neu_laden)
+        # Ist FRED gerade nicht erreichbar, nicht bei jeder weiteren Reihe wieder lange warten
+        frist = None if gescheitert else max_alter_stunden
+        quellen[name] = md.lade_vintages(fred_id, neu_laden=neu_laden, max_alter_stunden=frist,
+                                         gescheitert=gescheitert)
     quellen["texte"] = zs.lade_texte()
     from backtest_mit_risiko import lade_ohlc
     return quellen, lade_ohlc([TICKER], START)

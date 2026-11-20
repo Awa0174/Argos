@@ -74,6 +74,7 @@ STAND = "pruefung5_stand.json"       # Gedaechtnis neben dem Buch: welche Varian
 MAX_TAGE_OHNE_PRUEFUNG = rg.MAX_TAGE_OHNE_PRUEFUNG   # so lange bleibt eine Freigabe ohne neue Pruefung stehen
 # Grund im Vermerk, wenn eine bisher freigegebene Regel fehlt und KEINE Quelle einen Ausfall gemeldet hat
 OHNE_MELDUNG = "Regel wurde nicht gefunden, keine Quelle hat einen Ausfall gemeldet"
+ZUSATZ_ZU_ALT = "nicht geprueft: Zusatzdaten zu alt"     # Urteil, wenn sie vor dem Ende der Entwicklungsdaten enden
 
 # --- Schlusspruefung auf dem Holdout (alles hier ist VOR dem ersten Blick festgelegt) ---
 TRESOR = rg.TRESOR                    # merkt sich jeden Blick in den Holdout (liegt lokal)
@@ -126,6 +127,18 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int, seed: int 
     entw, holdout_start = v.teile_holdout(regel.daten, HOLDOUT_ANTEIL)
     ergebnis["holdout_start"] = str(holdout_start.date())      # ab hier hat die Pruefung NICHTS gesehen
     index = entw[regel.ziel].index
+    # Zusatzdaten (Makro-Zahlen, Konflikt-Index, Suchdaten), die nicht erneuert wurden: Die fuenf Pruefungen
+    # rechnen nur bis zum Holdout und sind davon fast nie betroffen. Abends stimmt die Regel so aber nicht mit.
+    for q in rg.veraltete_quellen(regel):
+        if q.stand is None or pd.Timestamp(q.stand) < index[-1]:
+            sag(f"  Zusatzdaten zu alt ({q.text()}): Sie enden vor dem Ende der Entwicklungsdaten "
+                f"({index[-1].date()}).")
+            sag(f"  Die Pruefung wuerde am Ende mit eingefrorenen Daten rechnen - nicht pruefbar. Erneuern: "
+                f"{q.erneuern}")
+            return {**ergebnis, "urteil": ZUSATZ_ZU_ALT}
+        sag(f"  HINWEIS: Zusatzdaten nicht aktuell ({q.text()}, erlaubt sind {q.max_alter_tage} Tage). Fuer "
+            f"die fuenf Pruefungen")
+        sag(f"           reicht der Stand. Abends stimmt die Regel so aber nicht mit. Erneuern: {q.erneuern}")
     jahre = len(index) / 252
     nutzbar = len(index) - regel.vorlauf             # nur die Tage NACH dem Vorlauf kann der Walk-Forward nutzen
     training = 4 if jahre >= 7 and nutzbar >= 5 * 252 else 2
@@ -476,6 +489,12 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
     regel = next((r for r in regeln if r.name == name), None)
     if regel is None:
         return _bleibt_zu("Die Regel konnte nicht geladen werden (Internet, Schluessel oder Datei fehlt).")
+    zu_alt = rg.veraltete_quellen(regel)
+    if zu_alt:                                       # sonst rechnete die Regel am Ende mit eingefrorenen Daten
+        return _bleibt_zu(
+            f"Die Zusatzdaten der Regel sind nicht aktuell ({'; '.join(q.text() for q in zu_alt)}). Im letzten "
+            f"Teil des Holdout wuerde sie mit eingefrorenen Daten rechnen, und der eine Blick waere verschenkt. "
+            f"Erst erneuern: {'; '.join(sorted({q.erneuern for q in zu_alt if q.erneuern})) or 'siehe Anleitung'}")
     _, start = v.teile_holdout(regel.daten, HOLDOUT_ANTEIL)
     if e.get("holdout_start"):                       # nie frueher beginnen, als die Pruefung aufgehoert hat
         start = max(start, pd.Timestamp(e["holdout_start"]))
@@ -622,6 +641,8 @@ def main(argv=None):
             zwischen[r.name]["hypothese_vorab"] = hypothesen[eintrag]["vorab"]
             if zwischen[r.name].get("urteil") == "zu wenig Daten":
                 nicht_pruefbar[r.name] = "diesmal zu wenig Daten erhalten"
+            elif zwischen[r.name].get("urteil") == ZUSATZ_ZU_ALT:
+                nicht_pruefbar[r.name] = "Zusatzdaten zu alt"
         except Exception as ex:                      # noqa: BLE001 - eine kaputte Regel stoppt nicht alle
             sag(f"  Fehler: {type(ex).__name__}: {ex}")
             zwischen[r.name] = {**leer, "urteil": f"Fehler: {ex}"}
