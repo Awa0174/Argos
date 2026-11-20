@@ -1588,6 +1588,39 @@ class TestPruefen(unittest.TestCase):
         self.assertTrue(any("liest beim Rechnen die Datei" in z and "merkmal.csv" in z for z in rp.bericht),
                         rp.bericht[-6:])
 
+    def test_fertiges_merkmal_als_tabelle_in_daten_bekommt_einen_hinweis(self):
+        # Fund der kleinen Gegenpruefung (20.11.2026), ehrlich festgehalten: Liegt ein fertig gerechnetes Merkmal
+        # als eigene Tabelle in 'daten', schneidet der Check sie nur am Stichtag ab. Der Wert fuer den Tag bleibt
+        # derselbe, auch wenn er die Zukunft kennt. Erkennen kann das nur ein Bau-Check. Die Pruefung sagt
+        # deshalb wenigstens dazu, welche Tabellen sie nur gekuerzt hat.
+        kurse = demo_daten(["GLD"], "2005-01-03", tage=3000, seed=4)
+        close = kurse["GLD"]["Close"]
+        merkmal = pd.DataFrame({"wert": close.shift(-3) / close - 1})        # die Rendite der NAECHSTEN drei Tage
+
+        def strategie(daten, params):
+            index = daten["GLD"].index
+            return pd.DataFrame({"GLD": (daten["merkmal"]["wert"].reindex(index) > 0).astype(float)}, index=index)
+        r = rg.Regel("Merkmal in daten", "Test", "GLD", strategie, [{}], {}, {**kurse, "merkmal": merkmal},
+                     lookahead_stichproben=20)
+        self.assertEqual(rp.zusatz_tabellen(r), ["merkmal"])
+        self.assertEqual(v.pruefe_lookahead(r.strategie, r.daten, {}, stichproben=20), [])   # der Check sieht nichts
+        self.assertEqual(v.fertige_daten(r.strategie), [])                   # und der Melder schaut nicht in 'daten'
+        rp.bericht.clear()
+        e = rp.pruefe(r, v.Versuchsbuch(), 10)
+        self.assertIn("werte", e)                                            # die Regel wird ganz normal geprueft
+        self.assertTrue(any("Hinweis: Neben Kursen liest die Regel auch 'merkmal'" in z for z in rp.bericht),
+                        rp.bericht[:8])
+        self.assertTrue(any("sieht nur ein Bau-Check" in z for z in rp.bericht))
+        # Das einzige, woran so ein Fehler noch auffaellt: Das Ergebnis ist zu schoen, um wahr zu sein
+        self.assertGreater(e["werte"]["sharpe_oos"], rp.SHARPE_ZU_SCHOEN)
+        self.assertTrue(any("WARNUNG: Ein Sharpe von" in z and "zu schoen, um wahr zu sein" in z for z in rp.bericht))
+        # Eine Regel, die nur Kurse liest, bekommt den Hinweis nicht, und eine mit normalem Sharpe keine Warnung
+        grundregel = rg._grundregel(True)[0][0]
+        self.assertEqual(rp.zusatz_tabellen(grundregel), [])
+        rp.bericht.clear()
+        rp.pruefe(grundregel, v.Versuchsbuch(), 10)
+        self.assertFalse(any("Neben Kursen" in z or "zu schoen" in z for z in rp.bericht))
+
     def test_bau_check_findet_merkmal_das_die_zukunft_kennt(self):
         e = rp.pruefe(self._regel_mit_fertigem_merkmal(kennt_zukunft=True, mit_bau_check=True), v.Versuchsbuch(), 10)
         self.assertEqual(e["urteil"], "durchgefallen: Blick in die Zukunft")

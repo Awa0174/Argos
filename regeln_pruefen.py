@@ -104,6 +104,9 @@ HOLDOUT_SCHON_GESEHEN = {
 # Darunter sind es 2 Jahre. Siehe lern_jahre().
 LERN_JAHRE = ((8, 4), (6, 3))
 WENIG_TESTJAHRE = 3                  # darunter steht im Bericht eine Warnung
+# Ab diesem Sharpe in den Testjahren warnt der Bericht: Bei Regeln auf Tageskursen ist so ein Wert fast immer
+# ein Fehler (meist ein Blick in die Zukunft, den kein Check sehen kann), kein Fund. Nur eine Warnung.
+SHARPE_ZU_SCHOEN = 3.0
 
 bericht: list[str] = []
 
@@ -152,6 +155,14 @@ def lern_jahre(nutzbar: int) -> int:
 def zahl_testjahre(nutzbar: int) -> int:
     """So viele Testjahre misst der Walk-Forward bei so vielen nutzbaren Tagen (0 = nicht pruefbar)."""
     return max(0, (nutzbar - lern_jahre(nutzbar) * 252) // 252)
+
+
+def zusatz_tabellen(regel: rg.Regel) -> list[str]:
+    """Die Tabellen in den Daten einer Regel, die keine Kurse sind (ohne Open und Close): Oel-Lager, Wetter,
+    Suchdaten. Der Blick-in-die-Zukunft-Check kuerzt so eine Tabelle nur am Stichtag ab. Nachbauen kann er sie
+    nicht. Liegt dort ein fertig gerechnetes Merkmal, sieht er einen Fehler beim Bauen deshalb nicht."""
+    return [name for name, tabelle in regel.daten.items()
+            if not {"Open", "Close"} <= set(getattr(tabelle, "columns", ()))]
 
 
 def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int, seed: int = 0) -> dict:
@@ -223,6 +234,14 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int, seed: int 
                 sag(f"       - {fund}")
             return {**ergebnis, "urteil": "nicht geprueft: Bau-Check fehlt"}
         sag(f"  11 Kein Blick in die Zukunft: OK ({umfang})")
+    zusatz = zusatz_tabellen(regel)
+    if zusatz:
+        # Fund der kleinen Gegenpruefung (20.11.2026): Ein fertiges Merkmal als eigene Tabelle in 'daten' lief
+        # durch alle Schritte. Der Check kann das nicht erkennen, also sagt er wenigstens, was er nicht prueft.
+        namen = ", ".join(f"'{n}'" for n in zusatz[:4]) + (" ..." if len(zusatz) > 4 else "")
+        sag(f"     Hinweis: Neben Kursen liest die Regel auch {namen}. Solche Tabellen kuerzt der Check nur,")
+        sag("     er baut sie nicht nach. Fuer Rohdaten genuegt das. Ein fertig gerechnetes Merkmal in so einer")
+        sag("     Tabelle sieht nur ein Bau-Check (siehe ANLEITUNG_REGELN.md).")
 
     gemerkt = {}
 
@@ -272,6 +291,11 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int, seed: int 
     sag(f"  15 Regel: Sharpe {k_oos['Sharpe']:.2f}, CAGR {k_oos['CAGR']:.1%}, MaxDD {k_oos['MaxDD']:.1%}   |   "
         f"{vergleich_name}: Sharpe {k_halten['Sharpe']:.2f}, CAGR {k_halten['CAGR']:.1%}, "
         f"MaxDD {k_halten['MaxDD']:.1%}")
+    if k_oos["Sharpe"] > SHARPE_ZU_SCHOEN:
+        sag(f"     WARNUNG: Ein Sharpe von {k_oos['Sharpe']:.2f} in den Testjahren ist zu schoen, um wahr zu sein "
+            f"(ueber {SHARPE_ZU_SCHOEN:.0f}).")
+        sag("     Bei Regeln auf Tageskursen steckt dahinter fast immer ein Fehler, meist ein Blick in die Zukunft")
+        sag("     in den Daten der Regel. Erst die Daten und ihren Bau pruefen, dann dem Ergebnis glauben.")
 
     zufall = v.zufallstest(entw, spur, KOSTEN, durchlaeufe=zufall_laeufe)
     sag(f"  19 Timing besser als Zufall? p = {zufall.p_wert:.3f} ({zufall.beschreibung})")
