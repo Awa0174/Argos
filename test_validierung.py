@@ -238,6 +238,38 @@ class TestSignifikanz(unittest.TestCase):     # 19
         r2 = r - r.mean() + noetig / np.sqrt(252) * r.std()
         self.assertAlmostEqual(v.sharpe_test(r2, huerde).p_wert, 0.05, places=3)
 
+    def test_huerde_sinkt_nicht_durch_nie_investierte_varianten(self):
+        rng = np.random.default_rng(1)
+        echte = list(rng.normal(0.1, 0.33, 30))
+        ohne = v.erwartetes_maximum(echte)
+        mit_nullen = v.erwartetes_maximum(echte + [0.0] * 60)        # 60 Varianten, die nie gehandelt haben
+        self.assertGreater(mit_nullen, ohne)                         # mehr Versuche: Huerde steigt leicht
+        self.assertLess(mit_nullen, ohne * 1.3)
+        self.assertEqual(v.erwartetes_maximum([0.0] * 50), 0.0)      # nur Nullen: keine Streuung, keine Huerde
+        self.assertEqual(v.erwartetes_maximum([0.4] + [0.0] * 50), 0.0)
+
+    def test_huerde_sinkt_nicht_durch_ein_grosses_gitter_fast_gleicher_varianten(self):
+        rng = np.random.default_rng(2)
+        sharpes = list(rng.normal(0.1, 0.33, 30))
+        gruppen = [f"Regel {i}" for i in range(30)]
+        ohne = v.erwartetes_maximum(sharpes, gruppen)
+        self.assertAlmostEqual(ohne, v.erwartetes_maximum(sharpes))  # je Regel eine Variante: kein Unterschied
+        gitter = list(rng.normal(0.3, 0.01, 300))                    # EINE neue Regel mit 300 fast gleichen Varianten
+        mit = v.erwartetes_maximum(sharpes + gitter, gruppen + ["Neue Regel"] * 300)
+        self.assertGreater(mit, ohne * 0.97)
+        # Ohne die Gruppen wuerde dasselbe Gitter die Huerde um ein Drittel druecken
+        self.assertLess(v.erwartetes_maximum(sharpes + gitter), ohne * 0.75)
+
+    def test_versuchsbuch_merkt_sich_die_regel_je_variante(self):
+        b = v.Versuchsbuch()
+        b.eintragen("Regel | mit Strich", {"x": 1}, 0.5)
+        b.eintragen("Regel | mit Strich", {"x": 2}, 0.4)
+        b.eintragen("Andere", {}, 0.0)
+        self.assertEqual(b.regeln(), ["Regel | mit Strich", "Regel | mit Strich", "Andere"])
+        b.varianten["Alt | {\"x\": 3}"] = {"sharpe": 0.1}             # Eintrag ohne das Feld 'regel'
+        self.assertEqual(b.regeln()[-1], "Alt")
+        self.assertEqual(len(b.regeln()), len(b.sharpes()))
+
     def test_versuchsbuch_vergisst_nichts(self):
         with tempfile.TemporaryDirectory() as ordner:
             pfad = Path(ordner) / "buch.json"

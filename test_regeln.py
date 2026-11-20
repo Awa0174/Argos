@@ -242,6 +242,22 @@ class TestPruefen(unittest.TestCase):
             self.assertEqual(zweiter["versuche_gezaehlt"], 6)
             self.assertEqual(zweiter["deflated_huerde"], erster["deflated_huerde"])
 
+    def test_nie_investierte_regel_senkt_die_huerde_nicht(self):
+        regeln, _ = rg._grundregel(True)
+        kurse = regeln[0].daten
+
+        def nie(daten, params):                      # Regel mit grossem Gitter, die nie investiert
+            return pd.DataFrame({"GLD": 0.0}, index=daten["GLD"].index)
+        leer = rg.Regel("SMA 200 (nie)", "Grundregel", "GLD", nie, [{"x": i} for i in range(40)], {"x": 0}, kurse)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            ohne = self._echter_lauf(d, [], regeln)
+            mit = self._echter_lauf(d, [], regeln + [leer])
+            self.assertEqual(mit["versuche_gezaehlt"], ohne["versuche_gezaehlt"] + 40)
+            self.assertGreaterEqual(mit["deflated_huerde"], ohne["deflated_huerde"])
+            self.assertNotIn("ist seit dem letzten Gesamt-Lauf gesunken",
+                             (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+
     def test_teil_lauf_aendert_die_freigabe_nicht(self):
         regeln, _ = rg._grundregel(True)
         with tempfile.TemporaryDirectory() as d:

@@ -159,14 +159,17 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int) -> dict:
                       "zufall_p": round(float(zufall.p_wert), 4)}}
 
 
-def urteil(e: dict, alle_sharpes: list[float], freigabe_erlaubt: bool = True) -> dict:
+def urteil(e: dict, alle_sharpes: list[float], freigabe_erlaubt: bool = True,
+           gruppen: list[str] | None = None) -> dict:
     """Die fuenf Pruefungen auswerten (braucht die Sharpes ALLER Varianten fuer die Deflated Sharpe).
-    freigabe_erlaubt=False: Punkte werden gezaehlt, aber es gibt keine Freigabe (Versuchsbuch unvollstaendig)."""
+    freigabe_erlaubt=False: Punkte werden gezaehlt, aber es gibt keine Freigabe (Versuchsbuch unvollstaendig).
+    gruppen: je Variante der Name ihrer Regel (siehe validierung.erwartetes_maximum)."""
     w = e["werte"]
-    dsr = v.deflated_sharpe(e["_oos"], alle_sharpes)
+    dsr = v.deflated_sharpe(e["_oos"], alle_sharpes, gruppen)
     w["deflated_p"] = round(float(dsr.p_wert), 4)
     # Nur zur Einordnung: so viel Sharpe haette die Regel in ihren Testjahren fuer Pruefung 5 gebraucht
-    w["sharpe_noetig"] = round(float(v.mindest_sharpe(e["_oos"], v.erwartetes_maximum(alle_sharpes))), 3)
+    huerde = v.erwartetes_maximum(alle_sharpes, gruppen)
+    w["sharpe_noetig"] = round(float(v.mindest_sharpe(e["_oos"], huerde)), 3)
     pruefungen = {
         "walk_forward": bool(w["wf_bestanden"]),
         "doppelte_kosten": bool(w["sharpe_kosten_x2"] > 0),
@@ -406,12 +409,12 @@ def main(argv=None):
             zwischen[r.name] = {**leer, "urteil": f"Fehler: {ex}"}
 
     buch.speichern()
-    alle_sharpes = buch.sharpes()
+    alle_sharpes, gruppen = buch.sharpes(), buch.regeln()
     # Ist das Buch kleiner, als es schon einmal war, fehlen Versuche (Datei geloescht?): dann waere
     # die Huerde von Pruefung 5 zu niedrig. Lieber nichts freigeben als zu leicht freigeben. Der
     # Hoechststand bleibt in der Freigabe-Liste stehen, die Sperre gilt also auch in spaeteren Laeufen.
     buch_vollstaendig = len(buch) >= hoechststand
-    ergebnisse = {n: (urteil(e, alle_sharpes, buch_vollstaendig) if "_oos" in e else e)
+    ergebnisse = {n: (urteil(e, alle_sharpes, buch_vollstaendig, gruppen) if "_oos" in e else e)
                   for n, e in zwischen.items()}
     # Fruehere Schlusspruefungen gelten weiter: Wer im Holdout durchgefallen ist, bleibt gesperrt.
     # Zwei Quellen (Tresor und alte Freigabe-Liste), damit eine geloeschte Datei die Sperre nicht aufhebt.
@@ -421,13 +424,19 @@ def main(argv=None):
         if h:
             holdout_eintragen(e, h)
 
-    huerde = v.erwartetes_maximum(alle_sharpes)
+    huerde = v.erwartetes_maximum(alle_sharpes, gruppen)
     ueberschrift(f"Gesamturteil (Pruefung 5 zaehlt {len(alle_sharpes)} Varianten aus dem Versuchsbuch, "
                  f"davon {len(alle_sharpes) - vorher} neu; Huerde: Sharpe {huerde:.2f})")
     sag(gesamt_tabelle(ergebnisse).to_string(index=False) if ergebnisse else "  keine Regel geprueft")
     sag("\n  Lesehilfe: 'Sharpe Test' = Sharpe der Regel in den Testjahren. 'noetig fuer 5' = so hoch "
         "haette er fuer Pruefung 5 sein muessen.")
     sag("             'Idee vorab' = Die Idee stand in HYPOTHESEN.md, BEVOR die Regel echte Kurse gesehen hat.")
+    alte_huerde = 0.0 if args.demo else float(alt.get("deflated_huerde", 0.0))
+    if huerde < alte_huerde - 0.05:                  # nur zur Kontrolle, aendert kein Urteil
+        sag(f"\n  HINWEIS: Die Huerde von Pruefung 5 ist seit dem letzten Gesamt-Lauf gesunken "
+            f"({alte_huerde:.2f} -> {huerde:.2f}).")
+        sag("  Durch neue Kurse darf sie sich ein wenig bewegen. Bei einem grossen Sprung bitte nachsehen, "
+            "was sich geaendert hat.")
     if not buch_vollstaendig:
         sag(f"\n  ACHTUNG: Das Versuchsbuch enthaelt nur {len(buch)} Varianten, es waren aber schon einmal "
             f"{hoechststand}. Wurde {VERSUCHSBUCH} geloescht?")

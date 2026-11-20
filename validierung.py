@@ -366,11 +366,16 @@ class Versuchsbuch:
         heute = dt.date.today().isoformat()
         k = self.schluessel(regel, params)
         alt = self.varianten.get(k, {})
-        self.varianten[k] = {"sharpe": round(float(sharpe_jahr), 4),
+        self.varianten[k] = {"regel": regel, "sharpe": round(float(sharpe_jahr), 4),
                              "erstmals": alt.get("erstmals", heute), "zuletzt": heute}
 
     def sharpes(self) -> list[float]:
         return [e["sharpe"] for e in self.varianten.values()]
+
+    def regeln(self) -> list[str]:
+        """Zu jeder Variante der Name ihrer Regel, in derselben Reihenfolge wie sharpes().
+        (Aeltere Eintraege ohne das Feld 'regel': der Teil des Schluessels vor den Parametern.)"""
+        return [e.get("regel", k.rsplit(" | {", 1)[0]) for k, e in self.varianten.items()]
 
     def __len__(self) -> int:
         return len(self.varianten)
@@ -565,34 +570,48 @@ def sharpe_test(renditen: pd.Series, sharpe_schwelle_jahr: float = 0.0) -> Signi
                        f"Sharpe {sr * math.sqrt(TAGE_PRO_JAHR):.2f} ueber {len(r) / TAGE_PRO_JAHR:.1f} Jahre")
 
 
-def deflated_sharpe(renditen: pd.Series, sharpes_aller_versuche: list[float]) -> Signifikanz:
+def deflated_sharpe(renditen: pd.Series, sharpes_aller_versuche: list[float],
+                    gruppen: list | None = None) -> Signifikanz:
     """Deflated Sharpe Ratio (Bailey & Lopez de Prado, 2014).
 
     Problem: Wer 50 Varianten testet und die beste nimmt, findet IMMER etwas Gutes -
     auch bei reinem Zufall. Die DSR hebt deshalb die Huerde an: Erwartet wird der
     Sharpe, den der beste von N Zufallsversuchen haette. Erst darueber zaehlt es.
-    sharpes_aller_versuche: Jahres-Sharpes ALLER getesteten Varianten (auch der schlechten!)."""
+    sharpes_aller_versuche: Jahres-Sharpes ALLER getesteten Varianten (auch der schlechten!).
+    gruppen: optional je Variante der Name ihrer Regel, siehe erwartetes_maximum()."""
     n = len(sharpes_aller_versuche)
     if n <= 1:
         return sharpe_test(renditen)
-    huerde = erwartetes_maximum(sharpes_aller_versuche)
+    huerde = erwartetes_maximum(sharpes_aller_versuche, gruppen)
     ergebnis = sharpe_test(renditen, huerde)
     ergebnis.beschreibung += f", Huerde wegen {n} Versuchen: Sharpe {huerde:.2f}"
     return ergebnis
 
 
-def erwartetes_maximum(sharpes_aller_versuche: list[float]) -> float:
+def erwartetes_maximum(sharpes_aller_versuche: list[float], gruppen: list | None = None) -> float:
     """Die Huerde der Deflated Sharpe als Jahres-Sharpe: So gut ist der BESTE von N Versuchen
     im Schnitt, wenn KEINER einen echten Vorteil hat. Haengt ab von der Zahl der Versuche und
-    davon, wie weit ihre Sharpes auseinanderliegen. Bei 0 oder 1 Versuch: 0."""
-    n = len(sharpes_aller_versuche)
-    if n <= 1:
+    davon, wie weit ihre Sharpes auseinanderliegen. Bei 0 oder 1 Versuch: 0.
+
+    Zwei Schutzregeln, damit ZUSAETZLICHE Versuche die Huerde nicht druecken koennen:
+      1. Varianten, die nie investiert waren (Sharpe genau 0), zaehlen als Versuch mit, gehen aber
+         nicht in die Streuung ein. Sonst rechnen viele Nullen die Streuung klein.
+      2. gruppen (je Variante der Name ihrer Regel): Die Streuung wird zusaetzlich ZWISCHEN den
+         Regeln gemessen (Mittelwert je Regel), und es zaehlt die groessere der beiden. Sonst kann
+         ein grosses Gitter fast gleicher Varianten einer einzigen Regel die Streuung verwaessern.
+    Ohne Nullen und ohne gruppen ist das genau die Formel von Bailey & Lopez de Prado."""
+    x = np.asarray(sharpes_aller_versuche, dtype=float)
+    n = len(x)
+    gehandelt = x != 0.0
+    if n <= 1 or gehandelt.sum() <= 1:
         return 0.0
-    var = float(np.var(np.array(sharpes_aller_versuche) / math.sqrt(TAGE_PRO_JAHR), ddof=1))
+    streuung = float(np.std(x[gehandelt], ddof=1))
+    if gruppen is not None:
+        je_regel = pd.Series(x[gehandelt]).groupby(np.asarray(gruppen, dtype=object)[gehandelt]).mean()
+        if len(je_regel) > 1:
+            streuung = max(streuung, float(je_regel.std(ddof=1)))
     gamma = 0.5772156649                                      # Euler-Mascheroni-Konstante
-    pro_tag = math.sqrt(var) * ((1 - gamma) * _N.inv_cdf(1 - 1 / n)
-                                + gamma * _N.inv_cdf(1 - 1 / (n * math.e)))
-    return pro_tag * math.sqrt(TAGE_PRO_JAHR)
+    return streuung * ((1 - gamma) * _N.inv_cdf(1 - 1 / n) + gamma * _N.inv_cdf(1 - 1 / (n * math.e)))
 
 
 def mindest_sharpe(renditen: pd.Series, huerde_jahr: float, p: float = 0.05) -> float:
