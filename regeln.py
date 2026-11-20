@@ -802,14 +802,26 @@ def letzter_kurs(daten: dict, name: str) -> pd.Timestamp | None:
 
 
 def stehengebliebene_kurse(regel: Regel, heute: pd.Timestamp) -> list[str]:
-    """Kurse, die die Regel nur LIEST (zum Beispiel der Dollar fuer ein Gold-Signal) und die seit mehr als
-    MAX_DATEN_ALTER_TAGE keinen neuen Tag haben. Je Kurs ein kurzer Text. Die gehandelten Maerkte selbst
-    prueft stimmen_heute() je Markt."""
+    """Kurse, die die Regel nur LIEST (zum Beispiel der Dollar fuer ein Gold-Signal) und die nicht frisch
+    sind. Je Kurs ein kurzer Text. Die gehandelten Maerkte selbst prueft stimmen_heute() je Markt. Zwei Faelle:
+      - Der letzte Wert ist aelter als MAX_DATEN_ALTER_TAGE.
+      - Am Ende der Tabelle fehlen Werte. So sieht es aus, wenn der Lader die Tabelle auf den Kalender des
+        Marktes gebracht und eine Luecke nur ein paar Tage lang mit dem letzten bekannten Wert gefuellt hat
+        (signale.lade_daten: hoechstens 3 Tage) und die Luecke laenger ist. Der letzte GEFUELLTE Tag sieht dann
+        frisch aus, die Regel rechnet ihr Gewicht fuer heute aber aus "kein Wert" - und ein Signal, das Punkte
+        zaehlt, macht daraus still "raus".
+    Die Pruefung gilt je Datenpaket der Regel: Teilen sich mehrere Regeln ein Paket (die Gold-Signale), schweigen
+    alle, auch die, die den stehengebliebenen Kurs gar nicht lesen. Lieber eine Stimme zu wenig."""
     texte = []
-    for name in regel.daten:
+    for name, tabelle in regel.daten.items():
         tag = None if name in regel.maerkte else letzter_kurs(regel.daten, name)
-        if tag is not None and (heute - tag).days > MAX_DATEN_ALTER_TAGE:
-            texte.append(f"{name}: letzter Kurs {tag.date()}")
+        if tag is None:
+            continue
+        ende = pd.Timestamp(tabelle.index[-1])
+        if tag < ende:
+            texte.append(f"{name}: am Ende fehlen Kurse (letzter Wert {tag.date()}, Tabelle bis {ende.date()})")
+        elif (heute - tag).days > MAX_DATEN_ALTER_TAGE:
+            texte.append(f"{name}: letzter Wert {tag.date()}")
     return texte
 
 

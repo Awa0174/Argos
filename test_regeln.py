@@ -218,14 +218,50 @@ class TestStimmen(unittest.TestCase):
         z = rg.stimmen_heute([rg.Regel("Gold-Dollar", "Gold-Signale", "GLD", gold_mit_dollar, [{}], {}, alt)],
                              {}, heute=heute)[0]
         self.assertIsNone(z["gewicht"])
-        self.assertIn("Daten veraltet (DX-Y.NYB: letzter Kurs", z["fehler"])
+        self.assertIn("Daten veraltet (DX-Y.NYB: letzter Wert", z["fehler"])
         # Luecken am Ende der Tabelle zaehlen nicht als Kurs (so sieht ein eingefrorener Wert nach lade_daten aus)
         luecke = dict(kurse)
         luecke["DX-Y.NYB"] = kurse["DX-Y.NYB"].copy()
         luecke["DX-Y.NYB"].iloc[-15:] = np.nan
         z = rg.stimmen_heute([rg.Regel("Gold-Dollar", "Gold-Signale", "GLD", gold_mit_dollar, [{}], {}, luecke)],
                              {}, heute=heute)[0]
-        self.assertIn("Daten veraltet (DX-Y.NYB: letzter Kurs", z["fehler"])
+        self.assertIn("Daten veraltet (DX-Y.NYB: am Ende fehlen Kurse (letzter Wert", z["fehler"])
+
+    def test_aufgefuellter_nachbarkurs_mit_luecke_am_ende_gibt_keine_stimme(self):
+        """Fund der kleinen Gegenpruefung: Der Lader der Gold-Signale fuellt einen fehlenden Nachbarkurs drei
+        Handelstage lang mit dem letzten bekannten Wert, danach steht 'kein Wert'. Fehlten dem Dollar die
+        letzten fuenf Handelstage, sah der letzte GEFUELLTE Tag frisch aus, das Signal 30 rechnete aus 'kein
+        Wert' ein festes 'raus', und der Abendlauf haette eine offene Gold-Position verkauft."""
+        import signale as sg
+        daten = sg.demo_daten(tage=1400, seed=3)
+        heute = daten[sg.GOLD].index[-1]
+        strategie, _gitter, standard, _ohne = sg.katalog()["30 Cross-Asset"]
+        frisch = rg.Regel("30 Cross-Asset", "Gold-Signale", sg.GOLD, strategie, [standard], standard, daten)
+        z = rg.stimmen_heute([frisch], {}, heute=heute)[0]
+        self.assertEqual((z["fehler"], z["gewicht"]), ("", 1.0))                 # Vorbedingung: mit allen Kursen "rein"
+        # Dem Dollar fehlen die letzten fuenf Handelstage. Der Lader macht daraus: drei Tage aufgefuellt, zwei leer.
+        gold = daten[sg.GOLD]
+        luecke = dict(daten)
+        luecke[sg.DOLLAR] = daten[sg.DOLLAR].iloc[:-5].reindex(gold.index).ffill(limit=3)    # wie signale.lade_daten
+        self.assertEqual(int(luecke[sg.DOLLAR]["Close"].isna().sum()), 2)
+        gefuellt = rg.letzter_kurs(luecke, sg.DOLLAR)
+        self.assertLessEqual((heute - gefuellt).days, rg.MAX_DATEN_ALTER_TAGE)   # sieht nach dem Alter frisch aus
+        self.assertEqual(float(strategie(luecke, standard)[sg.GOLD].iloc[-1]), 0.0)          # das stille "raus"
+        regel = rg.Regel("30 Cross-Asset", "Gold-Signale", sg.GOLD, strategie, [standard], standard, luecke)
+        z = rg.stimmen_heute([regel], {}, heute=heute)[0]
+        self.assertIsNone(z["gewicht"])                          # keine Stimme: fuer den Abendlauf "unklar"
+        self.assertEqual(z["fehler"], f"Daten veraltet ({sg.DOLLAR}: am Ende fehlen Kurse (letzter Wert "
+                                      f"{gefuellt.date()}, Tabelle bis {heute.date()}))")
+        liste = {"regeln": {"30 Cross-Asset": {"freigegeben": True, "ziel": sg.GOLD, "mt5": "XAUUSD",
+                                               "handelbar": True, "params": standard}}}
+        z = rg.stimmen_heute([regel], liste, heute=heute)[0]
+        e = rg.entscheiden([z], ["XAUUSD"], rg.erwartete_regeln(liste))["XAUUSD"]
+        self.assertIsNone(e.investiert)                          # unklar: nichts kaufen, nichts verkaufen
+        # Eine kurze Luecke, die der Lader ganz fuellt, bleibt erlaubt (hoechstens drei Handelstage alt)
+        kurz = dict(daten)
+        kurz[sg.DOLLAR] = daten[sg.DOLLAR].iloc[:-3].reindex(gold.index).ffill(limit=3)
+        self.assertEqual(rg.stimmen_heute([rg.Regel("30 Cross-Asset", "Gold-Signale", sg.GOLD, strategie,
+                                                    [standard], standard, kurz)], {}, heute=heute)[0]["fehler"], "")
 
     def test_protokoll(self):
         with tempfile.TemporaryDirectory() as d:
