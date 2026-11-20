@@ -80,7 +80,9 @@ class Regel:
     voll: float = 1.0            # dieses Gewicht je Markt heisst "ganz investiert" (Korb: 1/Anzahl)
     vergleich: Callable | None = None   # Vergleich fuer Pruefung 3; None = 'ziel' einfach halten
     vergleich_name: str = ""     # z. B. "Korb halten" (fuer den Bericht)
-    lookahead_stichproben: int = 15     # teure Regeln (Modelle) duerfen weniger Stichproben nehmen
+    # So viele Tage vergleicht der Blick-in-die-Zukunft-Check JE Variante des Gitters. Wenige Stichproben
+    # uebersehen Fehler, die nur an manchen Tagen wirken. Teure Regeln (Modelle) duerfen weniger nehmen.
+    lookahead_stichproben: int = 200
     # Nur fuer Regeln, deren Merkmal VOR der Pruefung aus Rohdaten gebaut wird (Makro-Score, Konflikt-
     # Index) und fertig in der Strategie-Funktion steckt. Der normale Blick-in-die-Zukunft-Check kuerzt
     # nur die Kurse und saehe einen Fehler beim Bauen nicht. bau_check() baut das Merkmal aus den
@@ -252,8 +254,9 @@ def _alternativ(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
             hinweise.append(Hinweis("Alternative Daten", name, "Daten fehlen",
                                     "Schluessel oder Datei fehlt, siehe ANLEITUNG_ALTERNATIV.md", ausfall="regel"))
             continue
+        # 80 statt 200 Stichproben je Variante: Diese Regeln rechnen etwa 20-mal so lange wie eine SMA-Regel
         regeln.append(Regel(name, "Alternative Daten", strategie.ziel, strategie, gitter, standard,
-                            daten, vorlauf=120))
+                            daten, vorlauf=120, lookahead_stichproben=80))
     for text in meldungen:
         hinweise.append(Hinweis("Alternative Daten", "-", text, ""))
     return regeln, hinweise

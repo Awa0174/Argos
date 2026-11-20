@@ -190,23 +190,58 @@ def simuliere(daten: dict[str, pd.DataFrame], ziel_gewichte: pd.DataFrame,
                       trades=int(anzahl_orders.sum()))
 
 
+class Abweichungen(list):
+    """Ergebnis eines Blick-in-die-Zukunft-Checks: die Liste der Abweichungen (leer = alles in Ordnung).
+    verglichen = an so vielen Tagen wurde wirklich verglichen (steht im Bericht, statt nur 'OK')."""
+    verglichen: int = 0
+
+
+BLOCK_TAGE = 5                   # ein Block im Check = eine Handelswoche am Stueck
+
+
+def stichproben_tage(n: int, stichproben: int, seed: int = 0) -> list[int]:
+    """Welche Tage (als Position 0..n-1) ein Blick-in-die-Zukunft-Check vergleicht.
+
+    Zufallstage aus den letzten drei Vierteln der Zeit (davor liegt fast nur Anlauf), und je 15 Stichproben
+    ein Block von fuenf Handelstagen hintereinander. Die Bloecke braucht es, weil manche Fehler nur an
+    bestimmten Wochentagen sichtbar sind: Wer Wochenwerte auf die Tage davor zuruecklegt, kennt am Montag
+    schon den Freitag, am Freitag selbst faellt aber nichts auf. Der letzte Tag fehlt mit Absicht: Fuer
+    ihn sind 'alle Daten' und 'Daten bis zu diesem Tag' dasselbe."""
+    start, ende = n // 4, n - 1
+    anzahl = min(stichproben, ende - start)
+    if anzahl <= 0:
+        return []
+    rng = np.random.default_rng(seed)
+    tage: set[int] = set()
+    anfaenge = np.arange(start, max(start + 1, ende - BLOCK_TAGE + 1))
+    for anfang in rng.choice(anfaenge, size=min(anzahl // 15, len(anfaenge)), replace=False):
+        tage.update(range(int(anfang), min(int(anfang) + BLOCK_TAGE, ende)))
+    rest = np.array([i for i in range(start, ende) if i not in tage])
+    if anzahl > len(tage) and len(rest):
+        tage.update(int(i) for i in rng.choice(rest, size=min(anzahl - len(tage), len(rest)), replace=False))
+    return sorted(tage)
+
+
 def pruefe_lookahead(strategie: Callable, daten: dict[str, pd.DataFrame], params: dict,
-                     stichproben: int = 15, seed: int = 0) -> list[str]:
+                     stichproben: int = 15, seed: int = 0) -> Abweichungen:
     """Findet 'Blick in die Zukunft' (Look-ahead-Bias), den haeufigsten Backtest-Fehler.
 
     Idee: Das Gewicht fuer Tag t muss gleich sein, egal ob die Strategie die
     GANZE Historie sieht oder nur die Daten bis t. Ist es anders, hat die Strategie
-    Daten nach t benutzt. Rueckgabe: Liste der Abweichungen (leer = alles in Ordnung)."""
+    Daten nach t benutzt. Rueckgabe: Liste der Abweichungen (leer = alles in Ordnung).
+
+    Das ist eine STICHPROBE (welche Tage: siehe stichproben_tage). Ein Fehler, der nur an wenigen
+    Tagen wirkt, kann durchrutschen: Aendert er das Gewicht an 5 % der Tage, uebersehen ihn 15
+    Stichproben in fast der Haelfte der Faelle, 200 Stichproben praktisch nie. Die Regel-Pruefung
+    (regeln_pruefen.py) nimmt deshalb 200 je Variante und jeden Tag andere (seed)."""
     voll = strategie(daten, params)
-    rng = np.random.default_rng(seed)
     index = voll.index
-    kandidaten = rng.choice(np.arange(len(index) // 4, len(index) - 1),
-                            size=min(stichproben, len(index) // 2), replace=False)
-    fehler = []
-    for i in sorted(kandidaten):
+    fehler = Abweichungen()
+    for i in stichproben_tage(len(index), stichproben, seed):
         datum = index[i]
         teil = strategie(daten_bis(daten, datum), params)
         a, b = voll.loc[datum].fillna(0), teil.loc[datum].fillna(0)
+        fehler.verglichen += 1
         if not np.allclose(a.values, b.values, atol=1e-9):
             fehler.append(f"{datum.date()}: mit allen Daten {a.round(4).to_dict()}, "
                           f"nur bis zu diesem Tag {b.round(4).to_dict()}")

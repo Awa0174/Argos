@@ -101,9 +101,16 @@ def leeres_ergebnis(regel: rg.Regel) -> dict:
     return e
 
 
-def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int) -> dict:
+def lookahead_varianten(regel: rg.Regel) -> list[dict]:
+    """Alle Parameter-Saetze, mit denen die Regel je rechnen kann: der Standard und jede Variante des
+    Gitters. Der Walk-Forward darf jede davon waehlen, also muss jede den Check bestehen."""
+    return list({json.dumps(p, sort_keys=True, default=str): p for p in [regel.standard, *regel.gitter]}.values())
+
+
+def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int, seed: int = 0) -> dict:
     """Eine Regel pruefen. Rueckgabe: Zwischenergebnis (Deflated Sharpe kommt am Ende dazu).
-    Jede gerechnete Variante wird ins Versuchsbuch eingetragen."""
+    Jede gerechnete Variante wird ins Versuchsbuch eingetragen.
+    seed: Startwert fuer die Stichproben-Tage im Blick-in-die-Zukunft-Check (main nimmt jeden Tag einen anderen)."""
     if regel.ziele:                                  # Korb-Regel: viele Maerkte, ein Portfolio
         ueberschrift(f"{regel.name}   [{regel.bereich}, handelt {len(regel.maerkte)} Maerkte als ein Portfolio: "
                      f"{', '.join(regel.maerkte)}]")
@@ -121,10 +128,17 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int) -> dict:
             f"Vorlauf) - nicht pruefbar")
         return {**ergebnis, "urteil": "zu wenig Daten"}
 
-    fehler = v.pruefe_lookahead(regel.strategie, entw, regel.standard, stichproben=regel.lookahead_stichproben)
-    if fehler:
-        sag("  11 FEHLER Blick in die Zukunft:\n    " + "\n    ".join(fehler[:3]))
-        return {**ergebnis, "urteil": "durchgefallen: Blick in die Zukunft"}
+    # JEDE Variante pruefen, nicht nur den Standard: Schaut nur eine in die Zukunft, hat sie den besten
+    # Sharpe, der Walk-Forward waehlt genau sie, und sie stuende als Parameter in der Freigabe-Liste.
+    varianten, verglichen = lookahead_varianten(regel), 0
+    for p in varianten:
+        fehler = v.pruefe_lookahead(regel.strategie, entw, p, stichproben=regel.lookahead_stichproben, seed=seed)
+        verglichen += fehler.verglichen
+        if fehler:
+            sag(f"  11 FEHLER Blick in die Zukunft (Variante {p}):\n    " + "\n    ".join(fehler[:3]))
+            return {**ergebnis, "urteil": "durchgefallen: Blick in die Zukunft"}
+    umfang = (f"{len(varianten)} Variante{'n' if len(varianten) != 1 else ''}, zusammen {verglichen} Tage "
+              f"verglichen, Startwert {seed}")
     if regel.bau_check is not None:
         # Das Merkmal dieser Regel wurde VOR der Pruefung aus Rohdaten gebaut und steckt fertig in der
         # Strategie. Kurse kuerzen reicht da nicht: Es wird aus den Rohdaten von damals nachgebaut.
@@ -132,8 +146,8 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int) -> dict:
         if fehler:
             sag("  11 FEHLER Blick in die Zukunft beim Bauen des Merkmals:\n    " + "\n    ".join(fehler[:3]))
             return {**ergebnis, "urteil": "durchgefallen: Blick in die Zukunft"}
-        sag("  11 Kein Blick in die Zukunft: OK (auch das vorab gebaute Merkmal: aus den Rohdaten von damals "
-            "nachgebaut)")
+        sag(f"  11 Kein Blick in die Zukunft: OK ({umfang}; auch das vorab gebaute Merkmal: aus den Rohdaten")
+        sag("     von damals nachgebaut)")
     elif v.traegt_fertige_daten(regel.strategie):
         sag("  11 NICHT PRUEFBAR: Die Regel bringt fertig gerechnete Daten mit. Ob darin ein Blick in die "
             "Zukunft steckt,")
@@ -141,7 +155,7 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int) -> dict:
             "bis dahin nicht geprueft.")
         return {**ergebnis, "urteil": "nicht geprueft: Bau-Check fehlt"}
     else:
-        sag("  11 Kein Blick in die Zukunft: OK")
+        sag(f"  11 Kein Blick in die Zukunft: OK ({umfang})")
 
     gemerkt = {}
 
@@ -540,6 +554,9 @@ def main(argv=None):
     hoechststand = 0 if args.demo else int(alt.get("versuche_gezaehlt", 0))
 
     hypothesen = rg.hypothesen_laden()
+    # Der Blick-in-die-Zukunft-Check zieht Stichproben. Jeden Tag andere: So wird ueber viele Laeufe immer
+    # mehr abgedeckt, und ein Fehler, der einmal durchrutscht, rutscht nicht jedes Mal durch.
+    seed = (dt.date.today() - dt.date(2020, 1, 1)).days
     zwischen = {}
     nicht_pruefbar = {}              # Regelname -> Grund: Die Pruefung kam diesmal nicht zu Ende
     for r in regeln:
@@ -552,7 +569,7 @@ def main(argv=None):
             zwischen[r.name] = {**leer, "urteil": f"nicht geprueft: {grund}"}
             continue
         try:
-            zwischen[r.name] = pruefe(r, buch, args.zufall)
+            zwischen[r.name] = pruefe(r, buch, args.zufall, seed)
             zwischen[r.name]["hypothese_vorab"] = hypothesen[eintrag]["vorab"]
             if zwischen[r.name].get("urteil") == "zu wenig Daten":
                 nicht_pruefbar[r.name] = "diesmal zu wenig Daten erhalten"

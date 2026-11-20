@@ -42,6 +42,43 @@ class TestReplay(unittest.TestCase):          # 11
     def test_schummel_strategie_wird_erwischt(self):
         self.assertTrue(v.pruefe_lookahead(schummel_strategie, kurse(), {}))
 
+    def test_stichproben_enthalten_ganze_handelswochen(self):
+        tage = v.stichproben_tage(4000, 200, seed=3)
+        self.assertEqual(len(tage), 200)
+        self.assertEqual(len(set(tage)), 200)
+        self.assertGreaterEqual(min(tage), 1000)                 # das erste Viertel ist fast nur Anlauf
+        self.assertLess(max(tage), 3999)                         # der letzte Tag sieht ohnehin alle Daten
+        am_stueck = sum(all(t + k in tage for k in range(v.BLOCK_TAGE)) for t in tage)
+        self.assertGreaterEqual(am_stueck, 200 // 15)            # je 15 Stichproben eine Woche am Stueck
+        self.assertNotEqual(tage, v.stichproben_tage(4000, 200, seed=4))     # anderer Startwert, andere Tage
+        self.assertEqual(tage, v.stichproben_tage(4000, 200, seed=3))        # gleicher Startwert, gleiche Tage
+        # Kleine Faelle: nie mehr Tage als es gibt, nie ein Fehler
+        self.assertEqual(v.stichproben_tage(1, 15), [])
+        self.assertEqual(v.stichproben_tage(0, 15), [])
+        self.assertEqual(v.stichproben_tage(3, 15), [0, 1])
+        self.assertEqual(len(v.stichproben_tage(40, 200)), 29)   # Positionen 10 bis 38
+        self.assertEqual(len(v.stichproben_tage(4000, 4)), 4)    # teure Regel: nur Einzeltage
+
+    def test_wochenwerte_zurueckgelegt_werden_mit_vielen_stichproben_gefunden(self):
+        """Fund der zweiten Gegenpruefung: Wochen-Schlusskurse, mit bfill auf die Tage davor gelegt.
+        Montag kennt dann schon den Freitag. Das aendert das Gewicht nur an wenigen Tagen."""
+        daten = kurse(tage=3000, ticker=("A",))
+
+        def wochenwert(daten, params):
+            c = daten["A"]["Close"]
+            woche = c.resample("W-FRI").last().reindex(c.index, method="bfill")     # der Fehler
+            return pd.DataFrame({"A": (woche > c.rolling(50).mean()).astype(float)}, index=c.index)
+        voll = wochenwert(daten, {})
+        anders = 0                                               # wie oft waere das Gewicht ehrlich anders?
+        for i in range(2000, 2200):
+            t = voll.index[i]
+            anders += float(wochenwert(v.daten_bis(daten, t), {}).loc[t, "A"]) != float(voll.loc[t, "A"])
+        self.assertGreater(anders, 0)
+        self.assertLess(anders, 40)                              # selten: wenige Stichproben uebersehen das oft
+        fund = v.pruefe_lookahead(wochenwert, daten, {}, stichproben=200, seed=1)
+        self.assertTrue(fund)
+        self.assertEqual(fund.verglichen, 200)
+
     def test_pruefe_bau_findet_ein_merkmal_das_die_zukunft_kennt(self):
         roh = kurse(ticker=("A",))["A"]["Close"]
 

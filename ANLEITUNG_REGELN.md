@@ -99,6 +99,13 @@ Sharpe ist die Rendite geteilt durch die Schwankung, auf ein Jahr gerechnet. Wal
 
 Vor den fünf Prüfungen kommt der Blick-in-die-Zukunft-Check. Er schneidet die Kurse an zufälligen Tagen ab und schaut, ob die Regel für diesen Tag dasselbe sagt wie mit allen Kursen. Sagt sie etwas anderes, hat sie Daten von später benutzt und ist sofort raus.
 
+Die zweite Gegenprüfung hat am 20.11.2026 zwei Schwächen dieses Checks gefunden, beide sind behoben:
+
+- **Jede Variante wird geprüft.** Früher lief der Check nur mit den Standard-Einstellungen einer Regel. Der Walk-Forward probiert aber alle Varianten aus und nimmt die beste. Hätte nur eine andere Variante in die Zukunft geschaut, wäre genau sie gewählt und freigegeben worden. Jetzt muss jede Variante den Check bestehen.
+- **200 Tage statt 15.** Der Check ist eine Stichprobe. Ein Fehler, der das Ergebnis nur an wenigen Tagen ändert, rutscht bei 15 Tagen oft durch. Im Versuch wurde ein typischer Fehler (Wochenwerte, die auf die Tage davor zurückgelegt werden) bei 15 Tagen in etwa jedem vierten Lauf übersehen, bei 200 Tagen nie. Jetzt sind es 200 Tage je Variante, bei den rechenintensiven Regeln aus den alternativen Daten 80 und beim Prognosemodell 4, weil dort jeder Tag die ganze Modellkette neu rechnet. Darunter sind immer ganze Handelswochen am Stück, weil manche Fehler nur an bestimmten Wochentagen sichtbar sind. Jeden Tag werden andere Tage gezogen. Im Bericht steht, wie viele Tage verglichen wurden.
+
+Ehrlich dazu: Es bleibt eine Stichprobe. Ein Fehler, der nur an einem von 500 Tagen wirkt, kann auch bei 200 Tagen durchrutschen. Beim Prognosemodell ist der Check mit 4 Tagen schwach, das ist der Preis für die lange Rechenzeit.
+
 Eine unabhängige Gegenprüfung hat am 20.11.2026 eine Lücke gefunden: Zwei Regeln rechnen ihr Merkmal nicht aus den Kursen, sondern bauen es **vorher** aus anderen Rohdaten. Das sind der Makro-Score (aus Wirtschaftszahlen) und der Konflikt-Index (aus Nachrichten). Das fertige Merkmal steckt dann schon in der Regel. Kurse abschneiden ändert daran nichts, der Check hätte also immer „OK“ gesagt, auch bei einem Fehler im Bau. Bei den heutigen Merkmalen wurde kein solcher Fehler gefunden. Es fehlte die Absicherung.
 
 Jetzt gibt es dafür den **Bau-Check**: Das Merkmal wird für einige Tage noch einmal gebaut, aber nur aus den Rohdaten, die es an dem Abend schon gab. Kommt etwas anderes heraus als im fertigen Merkmal, fällt die Regel durch. Bringt eine Regel fertig gerechnete Daten mit und hat keinen Bau-Check, wird sie gar nicht erst geprüft. Im Bericht steht dann „nicht geprueft: Bau-Check fehlt“.

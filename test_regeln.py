@@ -834,6 +834,34 @@ class TestPruefen(unittest.TestCase):
         self.assertFalse(e["freigegeben"])
         self.assertIn("Zukunft", e["urteil"])
 
+    def test_blick_in_die_zukunft_in_nur_einer_variante_des_gitters_faellt_durch(self):
+        """Fund der zweiten Gegenpruefung: Der Check lief nur mit den Standard-Parametern. Schaut eine ANDERE
+        Variante in die Zukunft, waehlt der Walk-Forward genau sie (bester Sharpe) und sie wurde freigegeben."""
+        kurse = demo_daten(["GLD"], "2005-01-03", tage=3000, seed=4)
+
+        def glatt(daten, params):                    # Fenster um den Tag herum: bei 1 harmlos, bei 5 zwei Tage voraus
+            c = daten["GLD"]["Close"]
+            mitte = c.rolling(params["glaetten"], center=True, min_periods=1).mean()
+            return pd.DataFrame({"GLD": (mitte > c.shift(1)).astype(float)}, index=c.index)
+        gitter = [{"glaetten": 1}, {"glaetten": 5}]
+        r = rg.Regel("Glaetten", "Test", "GLD", glatt, gitter, {"glaetten": 1}, kurse)
+        entw, _ = v.teile_holdout(kurse, rp.HOLDOUT_ANTEIL)
+        self.assertEqual(v.pruefe_lookahead(glatt, entw, r.standard), [])        # der Standard allein ist sauber
+        self.assertEqual(rp.lookahead_varianten(r), gitter)
+        e = rp.pruefe(r, v.Versuchsbuch(), 10)
+        self.assertEqual(e["urteil"], "durchgefallen: Blick in die Zukunft")
+        self.assertFalse(e["freigegeben"])
+        # Ein Standard, der nicht im Gitter steht, wird zusaetzlich geprueft
+        r.standard = {"glaetten": 3}
+        self.assertEqual(rp.lookahead_varianten(r), [{"glaetten": 3}, *gitter])
+
+    def test_bericht_nennt_wie_viele_tage_verglichen_wurden(self):
+        regel = rg._grundregel(True)[0][0]
+        rp.bericht.clear()
+        rp.pruefe(regel, v.Versuchsbuch(), 10, seed=7)
+        zeile = next(z for z in rp.bericht if "Kein Blick in die Zukunft" in z)
+        self.assertIn("3 Varianten, zusammen 600 Tage verglichen, Startwert 7", zeile)
+
     def _regel_mit_fertigem_merkmal(self, kennt_zukunft: bool, mit_bau_check: bool) -> rg.Regel:
         """Gebaut wie der Konflikt-Index: Das Merkmal wird VOR der Pruefung aus 'Rohdaten' gerechnet und
         steckt fertig in der Strategie. Die Rohdaten sind hier die Kurse selbst."""
