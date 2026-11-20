@@ -615,6 +615,94 @@ class TestLuecken(unittest.TestCase):
         self.assertEqual((a.sharpe_jahr, a.p_wert), (b.sharpe_jahr, b.p_wert))
 
 
+class TestTageOhneKurs(unittest.TestCase):
+    """Fund der dritten Gegenpruefung: Stehen die Gewichte auf einem Kalender mit MEHR Tagen als der Markt hat
+    (seine Feiertage, eine Datenluecke, ein Korb mit verschiedenen Kalendern), ging in der Simulation die
+    Rendite ueber die Luecke verloren, und die Spur der Testjahre vergass Entscheidungen von solchen Tagen."""
+
+    def kleiner_markt(self):
+        """Sechs Werktage, am vierten (tage[3]) hat der Markt zu. Ueber die Luecke springt der Kurs von 100 auf 110."""
+        tage = pd.bdate_range("2024-01-01", periods=6)
+        offen = tage.delete(3)
+        kurs = pd.DataFrame({"Open": [100.0, 100.0, 100.0, 110.0, 121.0],
+                             "Close": [100.0, 100.0, 100.0, 121.0, 121.0]}, index=offen)
+        return tage, {"A": kurs}
+
+    def test_rendite_ueber_einen_tag_ohne_kurs_geht_nicht_verloren(self):
+        tage, d = self.kleiner_markt()
+        immer = pd.DataFrame({"A": 1.0}, index=tage)             # von Anfang an ganz investiert
+        sim = v.simuliere(d, immer, v.KEINE_KOSTEN)
+        self.assertEqual(float(sim.renditen.loc[tage[3]]), 0.0)                  # am Tag ohne Kurs passiert nichts
+        self.assertAlmostEqual(float(sim.renditen.loc[tage[4]]), 0.21, places=12)    # 100 -> 110 -> 121
+        self.assertAlmostEqual(float((1 + sim.renditen).prod()), 1.21, places=12)
+        # und genauso viel wie auf dem eigenen Kalender des Marktes
+        eigen = v.simuliere(d, immer.reindex(d["A"].index), v.KEINE_KOSTEN)
+        self.assertAlmostEqual(float((1 + eigen.renditen).prod()), 1.21, places=12)
+        schluss = v.simuliere(d, immer, v.KEINE_KOSTEN, ausfuehrung="close")
+        self.assertAlmostEqual(float((1 + schluss.renditen).prod()), 1.21, places=12)
+
+    def test_order_wartet_bis_der_markt_wieder_offen_hat(self):
+        tage, d = self.kleiner_markt()
+        spaet = pd.DataFrame({"A": [0.0, 0.0, 1.0, 1.0, 1.0, 1.0]}, index=tage)     # entschieden am Abend davor
+        nur_gebuehr = v.KostenModell(gebuehr_prozent=0.001, gebuehr_fix=0.0, spread=0.0, slippage=0.0)
+        sim = v.simuliere(d, spaet, nur_gebuehr)
+        # Gekauft wird zur Eroeffnung nach der Luecke (110), nicht am Tag ohne Kurs zum alten Preis (100):
+        # Der Sprung 100 -> 110 gehoert der Regel also NICHT, nur 110 -> 121.
+        self.assertEqual(float(sim.gewichte.loc[tage[3], "A"]), 0.0)
+        self.assertEqual(float(sim.kosten.loc[tage[3]]), 0.0)
+        self.assertAlmostEqual(float(sim.brutto.loc[tage[4]]), 0.10, places=12)
+        self.assertAlmostEqual(float(sim.kosten.loc[tage[4]]), 0.001, places=12)   # Gebuehr erst beim echten Kauf
+        self.assertEqual(sim.trades, 1)
+        # Eine Entscheidung AM Tag ohne Kurs gilt ab dem naechsten Tag mit Kurs
+        am_feiertag = pd.DataFrame({"A": [0.0, 0.0, 0.0, 1.0, np.nan, np.nan]}, index=tage)
+        sim = v.simuliere(d, am_feiertag, v.KEINE_KOSTEN)
+        self.assertAlmostEqual(float(sim.renditen.loc[tage[4]]), 0.10, places=12)
+
+    def test_korb_mit_luecke_in_einem_markt(self):
+        d = kurse(tage=300, ticker=("A", "B"), seed=4)
+        ohne = d["B"].index[[50, 51, 120]]                       # drei Tage fehlen nur bei B
+        d["B"] = d["B"].drop(ohne)
+        index = d["A"].index
+        halb = pd.DataFrame({"A": 0.5, "B": 0.5}, index=index)
+        sim = v.simuliere(d, halb, v.KEINE_KOSTEN)
+        # B allein auf seinem eigenen Kalender gerechnet: dieselbe Gesamtrendite wie B im Korb
+        nur_b_korb = v.simuliere(d, pd.DataFrame({"B": 1.0}, index=index), v.KEINE_KOSTEN).renditen
+        nur_b_eigen = v.simuliere(d, pd.DataFrame({"B": 1.0}, index=d["B"].index), v.KEINE_KOSTEN).renditen
+        self.assertAlmostEqual(float((1 + nur_b_korb).prod()), float((1 + nur_b_eigen).prod()), places=10)
+        self.assertEqual(float(nur_b_korb.loc[ohne].abs().sum()), 0.0)
+        self.assertEqual(sim.trades, 2)                          # ein Kauf je Markt, kein Handel um die Luecken
+
+    def test_spur_der_testjahre_kennt_entscheidungen_von_tagen_ohne_kurs(self):
+        zufall = np.random.default_rng(3)
+        alle = pd.bdate_range("2012-01-02", periods=1900)
+        feiertage = alle[zufall.random(len(alle)) < 0.04]        # an 4 % der Werktage hat der Markt zu
+        markt = alle.difference(feiertage)
+        close = 100 * np.exp(np.cumsum(zufall.normal(0.0003, 0.01, len(markt))))
+        opn = close * np.exp(zufall.normal(0, 0.003, len(markt)))
+        d = {"A": pd.DataFrame({"Open": opn, "High": np.maximum(opn, close), "Low": np.minimum(opn, close),
+                                "Close": close}, index=markt)}
+
+        def regel(daten, params):
+            """Entscheidet nur an jedem 'schritt'-ten WERKTAG (auch an Feiertagen des Marktes), sonst Luecke."""
+            kalender = alle[alle <= daten["A"].index[-1]]
+            c = daten["A"]["Close"].reindex(kalender).ffill()
+            g = (c > c.rolling(params["sma"]).mean()).astype(float)
+            g[np.arange(len(g)) % params["schritt"] != 0] = np.nan
+            return g.to_frame("A")
+        for schritt in (1, 3, 10):
+            p = {"sma": 50, "schritt": schritt}
+            self.assertGreater(int(regel(d, p)["A"].dropna().index.isin(feiertage).sum()), 5)    # Vorbedingung
+            wf = v.walk_forward(lambda q: v.simuliere(d, regel(d, q), v.KEINE_KOSTEN).renditen, [p], markt,
+                                training_jahre=2, test_jahre=1, vorlauf_tage=60)
+            spur = v.gewichte_der_testjahre(wf, lambda q: regel(d, q), markt)
+            oos = wf.oos_renditen
+            r = v.simuliere(d, spur, v.KEINE_KOSTEN).renditen.loc[oos.index[0]:oos.index[-1]]
+            self.assertEqual(float(oos.loc[oos.index.isin(feiertage)].abs().sum()), 0.0)
+            mitten = ~r.index.isin([a for _, a, _ in wf.fenster])
+            np.testing.assert_allclose(r[mitten].values, oos.reindex(r.index)[mitten].values, atol=1e-12,
+                                       err_msg=f"Entscheidung an jedem {schritt}. Werktag")
+
+
 class TestKosten(unittest.TestCase):          # 14
     def test_ein_kauf_kostet_satz_plus_fixgebuehr(self):
         d = kurse(ticker=("A",))

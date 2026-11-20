@@ -198,6 +198,17 @@ def simuliere(daten: dict[str, pd.DataFrame], ziel_gewichte: pd.DataFrame,
       - Ueber Nacht halten wir noch die ALTEN Gewichte (Kursluecke Schluss t-1 -> Eroeffnung t).
       - Zur Eroeffnung t wird umgeschichtet (Kosten!), danach gelten die neuen Gewichte bis Schluss t.
     ausfuehrung="close": vereinfacht, Handel zum Schlusskurs des Signaltags (wie erster_backtest.py).
+
+    Tage OHNE Kurs: Gerechnet wird auf dem Kalender der Gewichte. Hat ein Markt an einem dieser Tage keinen
+    Kurs (sein Feiertag, eine Datenluecke, ein Korb mit verschiedenen Kalendern), dann gilt fuer ihn:
+      - An dem Tag wird nichts umgeschichtet. Die Order wartet bis zum naechsten Tag mit Kurs.
+      - Die Rendite ueber die Luecke geht nicht verloren: Am naechsten Tag mit Kurs zaehlt die Bewegung
+        vom letzten bekannten Schlusskurs bis zur Eroeffnung.
+    Bis zum 20.11.2026 zaehlte diese Bewegung als 0, und die Order galt am Tag ohne Kurs schon als
+    ausgefuehrt. Bei Regeln, deren Gewichte genau auf den Handelstagen ihres Marktes stehen, aendert sich nichts.
+    Die Zeilen ohne Kurs bleiben im Ergebnis stehen (Rendite 0). Stehen die Gewichte auf einem Kalender mit
+    vielen solchen Tagen, faellt der Jahres-Sharpe dadurch etwas kleiner aus (Wurzel aus dem Anteil der
+    Handelstage), weil mit 252 Tagen je Jahr gerechnet wird.
     """
     kosten = kosten or KostenModell()
     ticker = list(ziel_gewichte.columns)
@@ -205,13 +216,14 @@ def simuliere(daten: dict[str, pd.DataFrame], ziel_gewichte: pd.DataFrame,
     opn = pd.DataFrame({t: daten[t]["Open"] for t in ticker}).reindex(ziel_gewichte.index)
 
     neu = gewichte_fuellen(ziel_gewichte).shift(1).fillna(0.0)     # abends entschieden -> morgens gehandelt
+    neu = neu.where(close.notna() & opn.notna()).ffill().fillna(0.0)   # ohne Kurs kein Handel: Die Order wartet
     alt = neu.shift(1).fillna(0.0)
     if ausfuehrung == "open":
-        luecke = (opn / close.shift(1) - 1).fillna(0.0)     # Schluss gestern -> Eroeffnung heute
+        luecke = (opn / close.ffill().shift(1) - 1).fillna(0.0)    # letzter Schluss -> Eroeffnung heute
         tagsueber = (close / opn - 1).fillna(0.0)           # Eroeffnung -> Schluss
         brutto = (1 + (alt * luecke).sum(axis=1)) * (1 + (neu * tagsueber).sum(axis=1)) - 1
     elif ausfuehrung == "close":
-        brutto = (neu * close.pct_change().fillna(0.0)).sum(axis=1)
+        brutto = (neu * close.ffill().pct_change().fillna(0.0)).sum(axis=1)
     else:
         raise ValueError("ausfuehrung muss 'open' oder 'close' sein")
 
@@ -1236,6 +1248,18 @@ def walk_forward(bewerte: Callable[[dict], pd.Series], gitter: list[dict],
     return WalkForwardErgebnis(pd.DataFrame(zeilen), pd.concat(oos), cache, len(gitter), fenster)
 
 
+def _gehalten_am(entschieden: pd.DataFrame, index: pd.DatetimeIndex) -> pd.DataFrame:
+    """Was an jedem Tag aus 'index' gehalten wird: die letzte Entscheidung VOR diesem Tag (abends entschieden,
+    am naechsten Tag gehalten). 'entschieden' sind gefuellte Zielgewichte auf dem EIGENEN Kalender der Regel.
+    Der darf anders sein als 'index': Eine Entscheidung an einem Tag, der in 'index' fehlt (zum Beispiel ein
+    Feiertag des Marktes), gilt ab dem naechsten Tag aus 'index'. Mit reindex() ginge sie verloren.
+    Vor der ersten Entscheidung: keine Zahl (NaN), wie nach shift(1)."""
+    stelle = entschieden.index.searchsorted(index, side="left") - 1
+    werte = entschieden.to_numpy(dtype=float)[np.clip(stelle, 0, None)]
+    werte[stelle < 0] = np.nan
+    return pd.DataFrame(werte, index=index, columns=entschieden.columns)
+
+
 def gewichte_der_testjahre(wf: WalkForwardErgebnis, gewichte_fuer: Callable[[dict], pd.DataFrame],
                            index: pd.DatetimeIndex) -> pd.DataFrame:
     """Die Zielgewichte so, wie der Walk-Forward sie wirklich gehandelt haette: in jedem Testfenster
@@ -1252,7 +1276,7 @@ def gewichte_der_testjahre(wf: WalkForwardErgebnis, gewichte_fuer: Callable[[dic
     gehalten, cache = [], {}
     for schluessel, von, bis in wf.fenster:
         if schluessel not in cache:              # abends entschieden -> am naechsten Tag gehalten
-            cache[schluessel] = gewichte_fuellen(gewichte_fuer(json.loads(schluessel)).reindex(index)).shift(1)
+            cache[schluessel] = _gehalten_am(gewichte_fuellen(gewichte_fuer(json.loads(schluessel))), index)
         gehalten.append(cache[schluessel].loc[von:bis])
     gehalten = pd.concat(gehalten)
     erster, letzter = index.get_loc(gehalten.index[0]), index.get_loc(gehalten.index[-1])
