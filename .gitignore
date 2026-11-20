@@ -13,7 +13,8 @@ zugangsdaten*
 
 # Ergebnisse und Zustaende aus Laeufen (entstehen lokal neu)
 NOTAUS.txt
-holdout_tresor.json
+holdout_tresor*.json
+holdout_bericht*.txt
 tresor.json
 paper_konto.csv
 paper_protokoll.csv
@@ -52,3 +53,10 @@ quellen_archiv/
 # Unternehmensanalyse: SEC-Cache und Berichte
 unternehmen/sec_cache/
 unternehmen/konsens.csv
+
+# Regel-Zentrale: Freigabe-Liste und Stimmen entstehen lokal aus deinen Laeufen
+regeln_freigabe*.json
+regeln_stimmen.csv
+regeln_bericht*.txt
+versuchsbuch*.json
+*.json.neu

@@ -1,0 +1,1484 @@
+"""
+Tests fuer die Regel-Zentrale (regeln.py) und die Pruefung (regeln_pruefen.py), ohne Internet.
+Start:  python -m unittest test_regeln.py -v
+"""
+import contextlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import pandas as pd
+
+import regeln as rg
+import regeln_pruefen as rp
+import validierung as v
+from backtest_mit_risiko import demo_daten
+
+
+def stimme(regel, mt5, frei, gewicht, fehler=""):
+    return {"regel": regel, "bereich": "Test", "ziel": "X", "mt5": mt5, "freigegeben": frei,
+            "gewicht": gewicht, "datum": pd.Timestamp("2026-11-19"), "fehler": fehler}
+
+
+class TestEntscheiden(unittest.TestCase):
+    def test_ohne_freigegebene_regel_nicht_investiert(self):
+        e = rg.entscheiden([stimme("a", "XAUUSD", False, 1.0)], ["XAUUSD"])["XAUUSD"]
+        self.assertIs(e.investiert, False)
+        self.assertIn("keine freigegebene Regel", e.text)
+
+    def test_schattenregeln_zaehlen_nicht(self):
+        st = [stimme("frei", "XAUUSD", True, 0.0), stimme("schatten1", "XAUUSD", False, 1.0),
+              stimme("schatten2", "XAUUSD", False, 1.0)]
+        e = rg.entscheiden(st, ["XAUUSD"])["XAUUSD"]
+        self.assertIs(e.investiert, False)
+        self.assertEqual(e.regeln, ["frei"])
+
+    def test_mehrheit_der_freigegebenen(self):
+        st = [stimme("a", "US500", True, 1.0), stimme("b", "US500", True, 1.0), stimme("c", "US500", True, 0.0)]
+        self.assertIs(rg.entscheiden(st, ["US500"])["US500"].investiert, True)
+        st[1]["gewicht"] = 0.0
+        self.assertIs(rg.entscheiden(st, ["US500"])["US500"].investiert, False)
+
+    def test_mehrheit_zaehlt_nicht_das_mittel_der_gewichte(self):
+        def urteil(*gewichte):
+            st = [stimme(f"r{i}", "XAUUSD", True, g) for i, g in enumerate(gewichte)]
+            return rg.entscheiden(st, ["XAUUSD"])["XAUUSD"]
+        # Eine Regel ganz drin, eine fast ganz draussen (Paket mit einem von sieben Signalen):
+        # Mittel 0,57, aber nur 1 von 2 sagt investiert -> keine Mehrheit
+        e = urteil(1 / 7, 1.0)
+        self.assertIs(e.investiert, False)
+        self.assertIn("1 von 2", e.text)
+        self.assertIs(urteil(0.4, 0.4, 1.0).investiert, False)      # Mittel 0,60, aber nur 1 von 3
+        self.assertIs(urteil(0.0, 1.0).investiert, False)           # Gleichstand heisst nicht investiert
+        self.assertIs(urteil(0.6, 0.6, 0.0).investiert, True)       # Mittel 0,40, aber 2 von 3
+        self.assertIs(urteil(4 / 7).investiert, True)               # eine Regel allein: ab halb belegt
+
+    def test_veraltete_daten_heisst_unklar(self):
+        st = [stimme("a", "US500", True, 1.0, fehler="Daten veraltet")]
+        self.assertIsNone(rg.entscheiden(st, ["US500"])["US500"].investiert)
+
+    def test_andere_symbole_stoeren_nicht(self):
+        st = [stimme("a", "US500", True, 1.0), stimme("b", None, True, 0.0)]
+        self.assertIs(rg.entscheiden(st, ["US500"])["US500"].investiert, True)
+
+
+class TestAusfall(unittest.TestCase):
+    """Faellt abends eine Datenquelle aus, fehlen ihre Regeln in den Stimmen. Das muss "unklar"
+    heissen (nichts tun), nicht "keine freigegebene Regel" (verkaufen)."""
+
+    def setUp(self):
+        self.uebung = set(rg.UEBUNGSREGELN)
+        rg.UEBUNGSREGELN.clear()
+        eintrag = {"freigegeben": True, "ziel": "SPY", "mt5": "US500", "handelbar": True}
+        self.freigabe = {"regeln": {"gut": eintrag,
+                                    "schatten": {**eintrag, "freigegeben": False, "ziel": "GLD", "mt5": "XAUUSD"}}}
+
+    def tearDown(self):
+        rg.UEBUNGSREGELN.clear()
+        rg.UEBUNGSREGELN.update(self.uebung)
+
+    def test_fehlende_freigegebene_regel_heisst_unklar(self):
+        erwartet = rg.erwartete_regeln(self.freigabe)
+        self.assertEqual(erwartet, {"US500": ["gut"]})
+        # Quelle laedt: ganz normal abstimmen
+        da = rg.entscheiden([stimme("gut", "US500", True, 1.0)], ["US500"], erwartet)["US500"]
+        self.assertIs(da.investiert, True)
+        # Quelle faellt aus: keine Stimme von "gut" -> unklar, und der Text nennt die Regel
+        weg = rg.entscheiden([], ["US500", "XAUUSD"], erwartet)
+        self.assertIsNone(weg["US500"].investiert)
+        self.assertIn("gut", weg["US500"].text)
+        self.assertIn("nicht geladen", weg["US500"].text)
+        # Fuer Gold war nie eine Regel freigegeben: Dort bleibt es bei "nicht investiert"
+        self.assertIs(weg["XAUUSD"].investiert, False)
+
+    def test_eine_von_zwei_regeln_fehlt_heisst_auch_unklar(self):
+        self.freigabe["regeln"]["zweite"] = dict(self.freigabe["regeln"]["gut"])
+        e = rg.entscheiden([stimme("gut", "US500", True, 0.0)], ["US500"], rg.erwartete_regeln(self.freigabe))["US500"]
+        self.assertIsNone(e.investiert)              # "gut" sagt raus, aber "zweite" fehlt: lieber nichts tun
+        self.assertIn("zweite", e.text)
+
+    def test_fehlende_uebungsregel_heisst_unklar(self):
+        rg.UEBUNGSREGELN.add("SMA 200 (SPY)")
+        self.freigabe["regeln"]["SMA 200 (SPY)"] = {**self.freigabe["regeln"]["gut"], "freigegeben": False}
+        erwartet = rg.erwartete_regeln(self.freigabe)
+        self.assertEqual(erwartet["US500"], ["gut", "SMA 200 (SPY)"])
+        self.assertEqual(erwartet.nur_uebung, {"SMA 200 (SPY)"})
+        # Fuer US500 gibt es die bestandene Regel "gut": Sie entscheidet allein, die fehlende
+        # Uebungsregel stoert nicht
+        gut = rg.entscheiden([stimme("gut", "US500", True, 1.0)], ["US500"], erwartet)["US500"]
+        self.assertIs(gut.investiert, True)
+        # Ohne bestandene Regel fuer das Symbol entscheidet die Uebungsregel. Fehlt sie: unklar
+        del self.freigabe["regeln"]["gut"]
+        erwartet = rg.erwartete_regeln(self.freigabe)
+        self.assertIsNone(rg.entscheiden([], ["US500"], erwartet)["US500"].investiert)
+        # Gibt es noch gar keine Freigabe-Liste, ist das Symbol der Uebungsregel unbekannt:
+        # Fehlt sie dann, ist vorsichtshalber jedes Symbol unklar
+        erwartet = rg.erwartete_regeln({})
+        self.assertEqual(erwartet, {None: ["SMA 200 (SPY)"]})
+        alle = rg.entscheiden([], ["US500", "XAUUSD"], erwartet)
+        self.assertEqual([e.investiert for e in alle.values()], [None, None])
+        da = rg.entscheiden([{**stimme("SMA 200 (SPY)", "US500", True, 1.0), "uebung": True}], ["US500"], erwartet)
+        self.assertIs(da["US500"].investiert, True)
+
+    def test_korb_wird_je_markt_erwartet_aber_nur_wenn_handelbar(self):
+        korb = {"freigegeben": True, "ziel": "SPY", "mt5": "US500", "handelbar": True, "maerkte": ["SPY", "GLD", "XYZ"]}
+        self.assertEqual(rg.erwartete_regeln({"regeln": {"Korb": korb}}), {"US500": ["Korb"], "XAUUSD": ["Korb"]})
+        self.assertEqual(rg.erwartete_regeln({"regeln": {"Korb": {**korb, "handelbar": False}}}), {})
+
+    def test_ohne_abgleich_bleibt_alles_wie_bisher(self):
+        self.assertIs(rg.entscheiden([], ["US500"])["US500"].investiert, False)
+
+
+class TestStimmen(unittest.TestCase):
+    def setUp(self):
+        kurse = demo_daten(["GLD"], "2015-01-01", tage=800, seed=2)
+        self.regel = rg.Regel("SMA 200 (GLD)", "Grundregel", "GLD", v.sma_strategie,
+                              v.parameter_gitter(sma=[150, 200]), {"sma": 200}, kurse)
+        self.heute = kurse["GLD"].index[-1]
+
+    def test_freigegebene_regel_nutzt_gepruefte_parameter(self):
+        freigabe = {"regeln": {"SMA 200 (GLD)": {"freigegeben": True, "params": {"sma": 150}}}}
+        z = rg.stimmen_heute([self.regel], freigabe, heute=self.heute)[0]
+        self.assertTrue(z["freigegeben"])
+        self.assertEqual(z["params"], {"sma": 150})
+        self.assertIn(z["gewicht"], (0.0, 1.0))
+        self.assertEqual(z["mt5"], "XAUUSD")
+
+    def test_nicht_freigegeben_nutzt_standard(self):
+        z = rg.stimmen_heute([self.regel], {}, heute=self.heute)[0]
+        self.assertFalse(z["freigegeben"])
+        self.assertEqual(z["params"], {"sma": 200})
+
+    def test_alte_daten_werden_erkannt(self):
+        z = rg.stimmen_heute([self.regel], {}, heute=self.heute + pd.Timedelta(days=30))[0]
+        self.assertIn("veraltet", z["fehler"])
+
+    def test_protokoll(self):
+        with tempfile.TemporaryDirectory() as d:
+            datei = Path(d) / "stimmen.csv"
+            st = rg.stimmen_heute([self.regel], {}, heute=self.heute)
+            rg.stimmen_protokollieren(st, datei)
+            rg.stimmen_protokollieren(st, datei)
+            self.assertEqual(len(datei.read_text(encoding="utf-8").strip().splitlines()), 3)
+
+
+@contextlib.contextmanager
+def gesperrt(datei: Path):
+    """Wie eine Datei, die gerade in Excel offen ist: Lesen geht, Schreiben gibt PermissionError."""
+    echt = Path.open
+
+    def oeffnen(pfad, mode="r", *args, **kwargs):
+        if Path(pfad) == datei and any(z in mode for z in "wa+"):
+            raise PermissionError(13, "Permission denied", str(pfad))
+        return echt(pfad, mode, *args, **kwargs)
+
+    with mock.patch.object(Path, "open", oeffnen):
+        yield
+
+
+class TestStimmenProtokoll(unittest.TestCase):
+    """Funde der zweiten Gegenpruefung rund um regeln_stimmen.csv: Datei gesperrt, halbe Zeile nach einem
+    Abbruch, Datei von Excel anders gespeichert. Das Mitschreiben darf daran nie scheitern oder die
+    Datei unlesbar machen."""
+
+    def setUp(self):
+        self.ordner = tempfile.TemporaryDirectory()
+        self.addCleanup(self.ordner.cleanup)
+        self.datei = Path(self.ordner.name) / "regeln_stimmen.csv"
+        self.nachtrag = Path(self.ordner.name) / "regeln_stimmen_nachtrag.csv"
+
+    @staticmethod
+    def stimme(regel: str, tag: str, fehler: str = "", gewicht=1.0) -> dict:
+        return {"regel": regel, "bereich": "Test", "ziel": "GLD", "mt5": "XAUUSD", "freigegeben": False,
+                "gewicht": gewicht, "datum": pd.Timestamp(tag), "fehler": fehler}
+
+    def regeln_in_der_datei(self, datei=None) -> list[str]:
+        kopf, zeilen, kaputt = rg.protokoll_zeilen(datei or self.datei)
+        self.assertEqual((kopf, kaputt), (rg.STIMMEN_SPALTEN, []))
+        return [z[1] for z in zeilen]
+
+    def test_gesperrte_datei_die_stimmen_kommen_in_den_nachtrag_und_spaeter_an_ihren_platz(self):
+        self.assertEqual(rg.stimmen_protokollieren([self.stimme("Abend 1", "2026-09-01")], self.datei), self.datei)
+        with gesperrt(self.datei):
+            ziel = rg.stimmen_protokollieren([self.stimme("Abend 2", "2026-09-02")], self.datei)
+        self.assertEqual(ziel, self.nachtrag)                                # nichts verloren
+        self.assertEqual(self.regeln_in_der_datei(), ["Abend 1"])
+        self.assertEqual(self.regeln_in_der_datei(self.nachtrag), ["Abend 2"])
+        self.assertEqual(rg.stimmen_protokollieren([self.stimme("Abend 3", "2026-09-03")], self.datei), self.datei)
+        self.assertEqual(self.regeln_in_der_datei(), ["Abend 1", "Abend 2", "Abend 3"])   # in der Zeitfolge
+        self.assertFalse(self.nachtrag.exists())
+
+    def test_mehrere_abende_gesperrt(self):
+        rg.stimmen_protokollieren([self.stimme("Abend 1", "2026-09-01")], self.datei)
+        with gesperrt(self.datei):
+            rg.stimmen_protokollieren([self.stimme("Abend 2", "2026-09-02")], self.datei)
+            rg.stimmen_protokollieren([self.stimme("Abend 3", "2026-09-03")], self.datei)
+        rg.stimmen_protokollieren([self.stimme("Abend 4", "2026-09-04")], self.datei)
+        self.assertEqual(self.regeln_in_der_datei(), ["Abend 1", "Abend 2", "Abend 3", "Abend 4"])
+
+    def test_sind_beide_dateien_gesperrt_gibt_es_einen_fehler(self):
+        """Dann kann nichts geschrieben werden. Der Abendlauf faengt das ab und druckt eine Warnung."""
+        (self.datei).mkdir()
+        (self.nachtrag).mkdir()
+        with self.assertRaises(OSError):
+            rg.stimmen_protokollieren([self.stimme("A", "2026-09-01")], self.datei)
+
+    def test_nach_einer_halben_zeile_beginnt_die_naechste_stimme_in_einer_neuen_zeile(self):
+        rg.stimmen_protokollieren([self.stimme("Abend 1", "2026-09-01")], self.datei)
+        with self.datei.open("ab") as f:
+            f.write(b"2026-09-02 22:15:00;Halb;Test;GLD;XAUUSD")              # Abbruch mitten im Schreiben
+        rg.stimmen_protokollieren([self.stimme("Abend 3", "2026-09-03")], self.datei)
+        kopf, zeilen, kaputt = rg.protokoll_zeilen(self.datei)
+        self.assertEqual([z[1] for z in zeilen], ["Abend 1", "Abend 3"])      # frueher klebte Abend 3 an 'Halb'
+        self.assertEqual(kaputt, [3])
+
+    def test_jede_stimme_steht_in_genau_einer_zeile(self):
+        rg.stimmen_protokollieren([self.stimme("A", "2026-09-01", fehler="Zeile 1\nZeile 2; mit Semikolon\r\n"),
+                                   self.stimme("B", "2026-09-01")], self.datei)
+        text = self.datei.read_bytes().decode("utf-8")
+        self.assertEqual(text.count("\n"), 3)                                # Kopf und zwei Stimmen
+        _, zeilen, _ = rg.protokoll_zeilen(self.datei)
+        self.assertEqual(zeilen[0][8], "Zeile 1 Zeile 2; mit Semikolon")
+
+    def test_von_excel_gespeicherte_datei_wird_weitergeschrieben(self):
+        """BOM oder ANSI statt UTF-8: Frueher brach das Mitschreiben mit UnicodeDecodeError ab, jeden Abend."""
+        for kodierung in ("utf-8-sig", "cp1252"):
+            with self.subTest(kodierung=kodierung):
+                kopf = ";".join(rg.STIMMEN_SPALTEN)
+                alt = "01.09.2026 22:15;Alt;Test;GLD;XAUUSD;0;1.0;01.09.2026;Fehler mit \u00fc;0"
+                self.datei.write_bytes(f"{kopf}\r\n{alt}\r\n".encode(kodierung))
+                rg.stimmen_protokollieren([self.stimme("Neu", "2026-09-02")], self.datei)
+                self.assertEqual(self.regeln_in_der_datei(), ["Alt", "Neu"])
+                self.assertEqual(rg.protokoll_text(self.datei).count("Fehler mit \u00fc"), 1)
+
+    def test_aeltere_ansi_datei_ohne_spalte_uebung_wird_ergaenzt(self):
+        kopf = ";".join(rg.STIMMEN_SPALTEN[:-1])
+        self.datei.write_bytes(f"{kopf}\r\n2026-09-01 22:15;Alt;Test;GLD;XAUUSD;1;1.0;2026-09-01;\u00fc\r\n"
+                               .encode("cp1252"))
+        rg.stimmen_protokollieren([self.stimme("Neu", "2026-09-02")], self.datei)
+        _, zeilen, _ = rg.protokoll_zeilen(self.datei)
+        self.assertEqual([(z[1], z[8], z[9]) for z in zeilen], [("Alt", "\u00fc", ""), ("Neu", "", "0")])
+
+    def test_fremde_datei_wird_nicht_umgebaut(self):
+        """Steht unter dem Namen etwas ganz anderes, haengt das Programm an, baut aber nichts um. Die
+        Auswertung meldet dann die fehlende Kopfzeile."""
+        self.datei.write_bytes(b"Spalte1;Spalte2\r\nx;y\r\n")
+        rg.stimmen_protokollieren([self.stimme("Neu", "2026-09-02")], self.datei)
+        self.assertTrue(self.datei.read_bytes().startswith(b"Spalte1;Spalte2\r\nx;y\r\n"))
+
+
+class TestUebungUndBestandeneRegel(unittest.TestCase):
+    """Die Uebungsregel hat die Pruefung NICHT bestanden. Sobald es fuer ihr Symbol eine bestandene Regel
+    gibt, darf sie deren Entscheidung nicht mehr kippen."""
+
+    def setUp(self):
+        self.alt = set(rg.UEBUNGSREGELN)
+        rg.UEBUNGSREGELN.clear()
+        rg.UEBUNGSREGELN.add("SMA 200 (SPY)")
+        eintrag = {"freigegeben": True, "ziel": "SPY", "mt5": "US500", "handelbar": True}
+        self.freigabe = {"regeln": {"gut": eintrag, "SMA 200 (SPY)": {**eintrag, "freigegeben": False}}}
+        self.erwartet = rg.erwartete_regeln(self.freigabe)
+
+    def tearDown(self):
+        rg.UEBUNGSREGELN.clear()
+        rg.UEBUNGSREGELN.update(self.alt)
+
+    def urteil(self, *paare, erwartet=None):
+        st = [{**stimme(name, "US500", True, g), "uebung": name == "SMA 200 (SPY)"} for name, g in paare]
+        return rg.entscheiden(st, ["US500"], self.erwartet if erwartet is None else erwartet)["US500"]
+
+    def test_uebungsregel_kann_eine_bestandene_regel_nicht_ueberstimmen(self):
+        e = self.urteil(("gut", 1.0), ("SMA 200 (SPY)", 0.0))
+        self.assertIs(e.investiert, True)            # frueher: Gleichstand -> raus
+        self.assertEqual(e.regeln, ["gut"])
+        self.assertIn("1 von 1 freigegebenen Regeln", e.text)
+        self.assertIn("Uebungsregel stimmt nicht mit: SMA 200 (SPY)", e.text)
+        self.assertIs(self.urteil(("gut", 0.0), ("SMA 200 (SPY)", 1.0)).investiert, False)
+
+    def test_uebungsregel_gibt_bei_zwei_bestandenen_nicht_den_ausschlag(self):
+        self.freigabe["regeln"]["zweite"] = dict(self.freigabe["regeln"]["gut"])
+        erwartet = rg.erwartete_regeln(self.freigabe)
+        e = self.urteil(("gut", 1.0), ("zweite", 0.0), ("SMA 200 (SPY)", 1.0), erwartet=erwartet)
+        self.assertIs(e.investiert, False)           # 1 von 2 bestandenen: Gleichstand heisst nicht investiert
+        self.assertIn("1 von 2", e.text)
+
+    def test_fehlt_die_bestandene_regel_entscheidet_nicht_die_uebungsregel(self):
+        e = self.urteil(("SMA 200 (SPY)", 1.0))      # "gut" konnte nicht geladen werden
+        self.assertIsNone(e.investiert)
+        self.assertIn("gut", e.text)
+
+    def test_allein_entscheidet_die_uebungsregel_weiter_und_ist_markiert(self):
+        del self.freigabe["regeln"]["gut"]
+        e = self.urteil(("SMA 200 (SPY)", 1.0), erwartet=rg.erwartete_regeln(self.freigabe))
+        self.assertIs(e.investiert, True)
+        self.assertIn("1 von 1 Uebungsregeln", e.text)
+        self.assertIn("[UEBUNG: SMA 200 (SPY)]", e.text)
+        self.assertNotIn("freigegebenen", e.text)
+
+    def test_bestandene_uebungsregel_zaehlt_als_normale_regel(self):
+        self.freigabe["regeln"]["SMA 200 (SPY)"]["freigegeben"] = True
+        erwartet = rg.erwartete_regeln(self.freigabe)
+        self.assertEqual(erwartet.nur_uebung, frozenset())
+        e = rg.entscheiden([stimme("gut", "US500", True, 1.0)], ["US500"], erwartet)["US500"]
+        self.assertIsNone(e.investiert)              # dann MUSS sie abstimmen; fehlt sie, ist es unklar
+
+
+class TestUebung(unittest.TestCase):
+    def test_uebungsregel_handelt_und_ist_markiert(self):
+        kurse = demo_daten(["SPY"], "2015-01-01", tage=800, seed=2)
+        r = rg.Regel("SMA 200 (SPY)", "Grundregel", "SPY", v.sma_strategie, [{"sma": 200}], {"sma": 200}, kurse)
+        alt = set(rg.UEBUNGSREGELN)
+        try:
+            rg.UEBUNGSREGELN.clear()
+            rg.UEBUNGSREGELN.add("SMA 200 (SPY)")
+            st = rg.stimmen_heute([r], {}, heute=kurse["SPY"].index[-1])
+            self.assertTrue(st[0]["freigegeben"] and st[0]["uebung"])
+            e = rg.entscheiden(st, ["US500"])["US500"]
+            self.assertIn("UEBUNG", e.text)
+            self.assertEqual(e.regeln, ["SMA 200 (SPY)"])
+            rg.UEBUNGSREGELN.clear()
+            st = rg.stimmen_heute([r], {}, heute=kurse["SPY"].index[-1])
+            self.assertFalse(st[0]["freigegeben"])
+        finally:
+            rg.UEBUNGSREGELN.clear()
+            rg.UEBUNGSREGELN.update(alt)
+
+    def test_uebungsregel_steht_im_protokoll_nicht_als_freigegeben(self):
+        import csv
+        kurse = demo_daten(["SPY", "GLD"], "2015-01-01", tage=800, seed=2)
+        regeln = [rg.Regel(f"SMA 200 ({t})", "Grundregel", t, v.sma_strategie, [{"sma": 200}], {"sma": 200},
+                           {t: kurse[t]}) for t in ("SPY", "GLD")]
+        freigabe = {"regeln": {"SMA 200 (GLD)": {"freigegeben": True, "params": {"sma": 200}}}}
+        alt = set(rg.UEBUNGSREGELN)
+        rg.UEBUNGSREGELN.clear()
+        rg.UEBUNGSREGELN.add("SMA 200 (SPY)")
+        try:
+            st = rg.stimmen_heute(regeln, freigabe, heute=kurse["SPY"].index[-1])
+        finally:
+            rg.UEBUNGSREGELN.clear()
+            rg.UEBUNGSREGELN.update(alt)
+        self.assertEqual([(z["freigegeben"], z["geprueft"], z["uebung"]) for z in st],
+                         [(True, False, True), (True, True, False)])       # beide stimmen mit, nur eine ist geprueft
+        with tempfile.TemporaryDirectory() as d:
+            datei = Path(d) / "stimmen.csv"
+            # Eine aeltere Datei: noch ohne die Spalte 'uebung', mit einem Semikolon im Fehlertext
+            with datei.open("w", newline="", encoding="utf-8") as f:
+                csv.writer(f, delimiter=";").writerows([rg.STIMMEN_SPALTEN[:-1], [
+                    "2026-11-19 22:00", "SMA 200 (SPY)", "Grundregel", "SPY", "US500", 1, 1.0, "2026-11-19", "a; b"]])
+            rg.stimmen_protokollieren(st, datei)
+            with datei.open(newline="", encoding="utf-8") as f:
+                zeilen = list(csv.DictReader(f, delimiter=";"))
+        self.assertEqual(list(zeilen[0]), rg.STIMMEN_SPALTEN)
+        self.assertEqual((zeilen[0]["fehler"], zeilen[0]["uebung"]), ("a; b", ""))   # alte Zeile bleibt heil
+        je_regel = {z["regel"]: (z["freigegeben"], z["uebung"]) for z in zeilen[1:]}
+        self.assertEqual(je_regel, {"SMA 200 (SPY)": ("0", "1"), "SMA 200 (GLD)": ("1", "0")})
+
+
+class TestSammeln(unittest.TestCase):
+    def test_fehlender_fred_schluessel_wird_gemeldet(self):
+        import os
+        alt = os.environ.pop("FRED_API_KEY", None)
+        try:
+            regeln, hinweise = rg.sammeln(demo=False, nur=["Makro"])
+        finally:
+            if alt is not None:
+                os.environ["FRED_API_KEY"] = alt
+        self.assertEqual(regeln, [])
+        self.assertTrue(any("FRED_API_KEY" in h.grund for h in hinweise))
+
+    def test_kaputte_quelle_stoppt_die_anderen_nicht(self):
+        def kaputt(demo):
+            raise RuntimeError("Absicht")
+        alt = dict(rg.QUELLEN)
+        rg.QUELLEN.clear()
+        rg.QUELLEN.update({"Kaputt": kaputt, "Grundregel": alt["Grundregel"]})
+        try:
+            regeln, hinweise = rg.sammeln(demo=True)
+        finally:
+            rg.QUELLEN.clear()
+            rg.QUELLEN.update(alt)
+        self.assertEqual({r.ziel for r in regeln}, {"GLD", "SPY"})
+        self.assertTrue(any(h.bereich == "Kaputt" for h in hinweise))
+
+
+    def test_zwei_regeln_mit_gleichem_namen_brechen_ab(self):
+        def doppelt(demo):                           # dieselben Namen wie die Grundregel, aber andere Regeln
+            return rg._grundregel(demo)
+        alt = dict(rg.QUELLEN)
+        rg.QUELLEN.clear()
+        rg.QUELLEN.update({"Grundregel": alt["Grundregel"], "Kopie": doppelt})
+        try:
+            with self.assertRaises(ValueError) as e:
+                rg.sammeln(demo=True)
+            self.assertIn("SMA 200 (GLD)", str(e.exception))
+            # Die Pruefung bricht sauber ab, bevor sie etwas rechnet oder speichert
+            with tempfile.TemporaryDirectory() as d:
+                ordner = rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO
+                rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO = Path(d), Path(d) / "f.json", Path(d) / "f_demo.json"
+                try:
+                    with self.assertRaises(SystemExit) as ende:
+                        rp.main(["--demo"])
+                finally:
+                    rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO = ordner
+                self.assertIn("denselben Namen", str(ende.exception))
+                self.assertEqual(list(Path(d).iterdir()), [])
+        finally:
+            rg.QUELLEN.clear()
+            rg.QUELLEN.update(alt)
+
+
+class TestHypothesen(unittest.TestCase):
+    def test_jede_regel_hat_einen_vollstaendigen_eintrag(self):
+        hyp = rg.hypothesen_laden()
+        regeln, _ = rg.sammeln(demo=True)
+        self.assertGreater(len(regeln), 10)
+        for r in regeln:
+            eintrag = rg.hypothese_fuer(r.name, hyp)
+            self.assertIsNotNone(eintrag, f"{r.name} fehlt in HYPOTHESEN.md")
+            self.assertTrue(hyp[eintrag]["vollstaendig"], f"Eintrag {eintrag} ist unvollstaendig")
+            # Wer ein fertig gebautes Merkmal mitbringt, braucht einen Bau-Check (sonst wird er nicht geprueft)
+            if v.traegt_fertige_daten(r.strategie):
+                self.assertIsNotNone(r.bau_check, f"{r.name} bringt fertige Daten mit, aber keinen Bau-Check")
+        self.assertEqual({r.name for r in regeln if r.bau_check}, {"31-35 Makro-Score", "56 Konflikt-Index"})
+
+    def test_lesen_und_zuordnen(self):
+        with tempfile.TemporaryDirectory() as d:
+            datei = Path(d) / "HYPOTHESEN.md"
+            datei.write_text(
+                "# Buch\n```\n## Muster im Code-Block\n- **Idee:** x\n```\n"
+                "## SMA 200\n- **Idee:** Trend\n- **Was die Idee widerlegt:** nichts besser\n"
+                "- **Vor dem ersten Test mit echten Kursen festgelegt:** nein (nachtraeglich)\n"
+                "## SMA 200 Spezial\n- **Idee:** anders\n- **Was die Idee widerlegt:** y\n"
+                "- **Vor dem ersten Test mit echten Kursen festgelegt:** ja\n"
+                "## Halb\n- **Idee:** nur die Idee\n", encoding="utf-8")
+            hyp = rg.hypothesen_laden(datei)
+        self.assertEqual(set(hyp), {"SMA 200", "SMA 200 Spezial", "Halb"})
+        self.assertFalse(hyp["SMA 200"]["vorab"])
+        self.assertTrue(hyp["SMA 200 Spezial"]["vorab"])
+        self.assertFalse(hyp["Halb"]["vollstaendig"])
+        self.assertEqual(rg.hypothese_fuer("SMA 200 (GLD)", hyp), "SMA 200")
+        self.assertEqual(rg.hypothese_fuer("SMA 200 Spezial (SPY)", hyp), "SMA 200 Spezial")   # laengster Treffer
+        self.assertIsNone(rg.hypothese_fuer("Ganz neue Regel", hyp))
+
+    def _buch(self, text: str) -> dict:
+        with tempfile.TemporaryDirectory() as d:
+            datei = Path(d) / "HYPOTHESEN.md"
+            datei.write_text(text, encoding="utf-8")
+            return rg.hypothesen_laden(datei)
+
+    MUSTER = ("```\n## Name der Regel\n- **Idee:** was die Regel tut und warum das Geld bringen soll\n"
+              "- **Was die Idee widerlegt:** ein Ergebnis, bei dem wir die Idee aufgeben\n"
+              "- **Vor dem ersten Test mit echten Kursen festgelegt:** ja oder nein\n```\n")
+    VORAB = "- **Vor dem ersten Test mit echten Kursen festgelegt:** "
+
+    def test_pflichtfelder_muessen_wirklich_ausgefuellt_sein(self):
+        widerlegt = "- **Was die Idee widerlegt:** nichts besser als Halten\n"
+        hyp = self._buch(
+            self.MUSTER
+            + "## Gut\n- **Idee:** Trend\n" + widerlegt + self.VORAB + "ja (noch nie getestet)\n"
+            + "## Idee leer\n- **Idee:**\n" + widerlegt + self.VORAB + "nein\n"
+            + "## Idee fehlt\n" + widerlegt + self.VORAB + "nein\n"          # 'Idee' steckt nur in 'Was die Idee ...'
+            + "## Muster kopiert\n- **Idee:** was die Regel tut und warum das Geld bringen soll\n"
+            "- **Was die Idee widerlegt:** ein Ergebnis, bei dem wir die Idee aufgeben\n"
+            + self.VORAB + "ja oder nein\n"
+            + "## Unklar\n- **Idee:** Trend\n" + widerlegt + self.VORAB + "ja oder nein, mal sehen\n"
+            + "## Nachtraeglich\n- **Idee:** Trend\n" + widerlegt + self.VORAB + "nein (nachtraeglich)\n")
+        self.assertEqual({n: (e["vollstaendig"], e["vorab"]) for n, e in hyp.items()},
+                         {"Gut": (True, True), "Idee leer": (False, False), "Idee fehlt": (False, False),
+                          "Muster kopiert": (False, False), "Unklar": (False, False),
+                          "Nachtraeglich": (True, False)})
+
+    def test_neue_regel_erbt_keinen_fremden_eintrag(self):
+        eintrag = "- **Idee:** x\n- **Was die Idee widerlegt:** y\n" + self.VORAB + "nein\n"
+        hyp = self._buch("## SMA 200\n" + eintrag + "## Trend-Korb\n" + eintrag + "## 79 Suchinteresse *\n" + eintrag)
+        self.assertEqual(set(hyp), {"SMA 200", "Trend-Korb", "79 Suchinteresse"})    # der Stern gehoert nicht zum Namen
+        for name in ("SMA 200", "SMA 200 (GLD)", "SMA 200 (SPY)"):
+            self.assertEqual(rg.hypothese_fuer(name, hyp), "SMA 200", name)
+        for name in ("SMA 2000 (GLD)", "SMA 200 mit Hebel 3 (SPY)", "SMA 200(GLD)", "Trend-Korb v2 mit Optimierung"):
+            self.assertIsNone(rg.hypothese_fuer(name, hyp), name)
+        # Familien-Eintrag (Stern): eine Regel je Suchbegriff, alle unter derselben Idee
+        self.assertEqual(rg.hypothese_fuer("79 Suchinteresse gold kaufen (GLD)", hyp), "79 Suchinteresse")
+        self.assertIsNone(rg.hypothese_fuer("79 Suchinteressen (GLD)", hyp))
+
+    def test_regel_ohne_hypothese_wird_nicht_geprueft(self):
+        kurse = demo_daten(["GLD"], "2005-01-03", tage=3000, seed=4)
+        ohne = rg.Regel("Namenlose Idee", "Test", "GLD", v.sma_strategie, [{"sma": 200}], {"sma": 200}, kurse)
+        with tempfile.TemporaryDirectory() as d:
+            alt = rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO, rg.sammeln
+            rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO = Path(d), Path(d) / "f.json", Path(d) / "f_demo.json"
+            rg.sammeln = lambda demo=False, nur=None: ([ohne], [])
+            try:
+                inhalt = rp.main(["--demo", "--zufall", "10"])
+            finally:
+                rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO, rg.sammeln = alt
+        e = inhalt["regeln"]["Namenlose Idee"]
+        self.assertIn("keine Hypothese", e["urteil"])
+        self.assertFalse(e["freigegeben"])
+        self.assertNotIn("werte", e)                        # gar nicht erst gerechnet
+        self.assertEqual(inhalt["versuche_gezaehlt"], 0)    # also auch kein Versuch im Buch
+
+
+class TestSchluessel(unittest.TestCase):
+    def test_datei_setzt_nur_fehlende_variablen(self):
+        import os
+        import schluessel
+        with tempfile.TemporaryDirectory() as d:
+            datei = Path(d) / "schluessel.env"
+            datei.write_text("# Kommentar\nTEST_ARGOS_A=eins\nTEST_ARGOS_B=\"zwei\"\n", encoding="utf-8")
+            os.environ["TEST_ARGOS_B"] = "schon da"
+            try:
+                namen = schluessel.laden(datei)
+                self.assertEqual(namen, ["TEST_ARGOS_A"])
+                self.assertEqual(os.environ["TEST_ARGOS_A"], "eins")
+                self.assertEqual(os.environ["TEST_ARGOS_B"], "schon da")
+            finally:
+                os.environ.pop("TEST_ARGOS_A", None)
+                os.environ.pop("TEST_ARGOS_B", None)
+
+    def test_gitignore_schuetzt_die_datei(self):
+        self.assertIn("*.env", (Path(__file__).parent / ".gitignore").read_text(encoding="utf-8"))
+
+
+class TestPruefen(unittest.TestCase):
+    def test_demo_lauf_schreibt_nur_demo_freigabe(self):
+        with tempfile.TemporaryDirectory() as d:
+            alt = rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO
+            rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO = Path(d), Path(d) / "f.json", Path(d) / "f_demo.json"
+            try:
+                inhalt = rp.main(["--demo", "--nur", "Grundregel", "--zufall", "20"])
+            finally:
+                rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO = alt
+            self.assertFalse((Path(d) / "f.json").exists())
+            gespeichert = json.loads((Path(d) / "f_demo.json").read_text(encoding="utf-8"))
+        self.assertTrue(gespeichert["kuenstlich"])
+        self.assertEqual(set(inhalt["regeln"]), {"SMA 200 (GLD)", "SMA 200 (SPY)"})
+        for e in inhalt["regeln"].values():
+            self.assertEqual(set(e["pruefungen"]), {"walk_forward", "doppelte_kosten", "besser_als_halten",
+                                                   "timing_kein_zufall", "deflated_sharpe"})
+            self.assertEqual(e["freigegeben"], e["punkte"] >= rp.MIN_PUNKTE)
+            # Pruefung 1 richtet sich nach der robusten Walk-Forward-Kennzahl (uebertragung)
+            self.assertEqual(e["pruefungen"]["walk_forward"], e["werte"]["wf_bestanden"])
+            self.assertIn("wf_training", e["werte"])
+            self.assertIn("wf_test", e["werte"])
+
+    def _echter_lauf(self, ordner, argv, regeln, hinweise=()):
+        """regeln_pruefen wie mit echten Daten laufen lassen, aber mit Regeln aus kuenstlichen Kursen."""
+        alt = rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO, rg.sammeln
+        rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO = ordner, ordner / "f.json", ordner / "f_demo.json"
+        rg.sammeln = lambda demo=False, nur=None: (regeln, list(hinweise))
+        try:
+            return rp.main(argv + ["--zufall", "10"])
+        finally:
+            rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO, rg.sammeln = alt
+
+    def test_versuchsbuch_zaehlt_ueber_laeufe_hinweg(self):
+        regeln, _ = rg._grundregel(True)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            erster = self._echter_lauf(d, [], regeln)
+            self.assertEqual(erster["versuche_gezaehlt"], 6)              # 2 Regeln x 3 Varianten
+            self.assertTrue((d / rp.VERSUCHSBUCH).exists())
+            self.assertTrue((d / "f.json").exists())
+            # Zweiter Gesamt-Lauf nur mit EINER Regel: Die drei Varianten der anderen zaehlen weiter mit
+            zweiter = self._echter_lauf(d, [], regeln[:1])
+            self.assertEqual(zweiter["versuche_gezaehlt"], 6)
+            self.assertEqual(zweiter["deflated_huerde"], erster["deflated_huerde"])
+
+    def test_ausfall_einer_quelle_entzieht_keine_freigabe(self):
+        frei = {"bereich": "Makro", "ziel": "GLD", "mt5": "XAUUSD", "handelbar": True, "freigegeben": True,
+                "punkte": 5, "urteil": "5/5 -> FREIGEGEBEN fuer Paper Trading", "params": {"schwelle": 0.0},
+                "pruefungen": {k: True for k in rp.KURZ}, "werte": {"sharpe_oos": 1.1}}
+        alte_liste = {"geprueft_am": "2026-11-01T10:00", "kuenstlich": False, "versuche_gezaehlt": 0,
+                      "regeln": {"31-35 Makro-Score": frei, "Gibt es nicht mehr": {**frei, "bereich": "Grundregel"},
+                                 "Nie frei": {**frei, "freigegeben": False}}}
+        kein_netz = [rg.Hinweis("Makro", "alle", "Fehler: ConnectionError: kein Netz", "", ausfall="bereich")]
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "f.json").write_text(json.dumps(alte_liste), encoding="utf-8")
+            inhalt = self._echter_lauf(d, [], rg._grundregel(True)[0], kein_netz)
+            e = inhalt["regeln"]["31-35 Makro-Score"]
+            self.assertTrue(e["freigegeben"])                    # der Ausfall hat die Freigabe nicht entzogen
+            heute = str(pd.Timestamp.today().date())
+            self.assertEqual(e["nicht_neu_geprueft_seit"], heute)
+            self.assertIn("nicht neu geprueft", e["urteil"])
+            self.assertIn("NICHT neu geprueft", (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+            # Sicherheitsnetz: Die Regel fehlt, OHNE dass eine Quelle einen Ausfall gemeldet hat. Das kann
+            # ein stiller Teil-Ausfall sein, also bleibt auch ihre Freigabe vorerst stehen - und es steht laut da
+            weg = inhalt["regeln"]["Gibt es nicht mehr"]
+            self.assertTrue(weg["freigegeben"])
+            self.assertIn(rp.OHNE_MELDUNG, weg["urteil"])
+            bericht = (d / "regeln_bericht.txt").read_text(encoding="utf-8")
+            self.assertIn("Gibt es nicht mehr: seit", bericht)
+            self.assertIn("--vergessen", bericht)
+            self.assertNotIn("Nie frei", inhalt["regeln"])       # war nie freigegeben: nichts zu behalten
+            self.assertIn("SMA 200 (GLD)", inhalt["regeln"])     # die anderen Regeln wurden normal geprueft
+            # Der Holdout bleibt fuer so eine Regel zu, bis sie wieder geprueft werden konnte
+            alt = rg.ORDNER, rg.FREIGABE_DATEI
+            rg.ORDNER, rg.FREIGABE_DATEI = d, d / "f.json"
+            try:
+                self.assertIsNone(rp.holdout_oeffnen("31-35 Makro-Score", eingabe=lambda frage: rp.HOLDOUT_WORT))
+            finally:
+                rg.ORDNER, rg.FREIGABE_DATEI = alt
+            # Noch ein Lauf mit Ausfall: Das Datum des ersten Ausfalls bleibt stehen
+            wieder = self._echter_lauf(d, [], [], kein_netz)
+            self.assertEqual(wieder["regeln"]["31-35 Makro-Score"]["nicht_neu_geprueft_seit"], heute)
+            self.assertEqual(wieder["regeln"]["31-35 Makro-Score"]["urteil"].count("nicht neu geprueft"), 1)
+            # Steht im Tresor ein verlorener Holdout, sperrt er die Regel auch waehrend eines Ausfalls
+            v.HoldoutTresor(d / rp.TRESOR).oeffnen("31-35 Makro-Score", {}, pd.Timestamp("2024-01-02"), {
+                "tuer": rp.TUER, "am": "2026-11-20 12:00", "sharpe": -0.2, "bestanden": False})
+            gesperrt = self._echter_lauf(d, [], [], kein_netz)["regeln"]["31-35 Makro-Score"]
+            self.assertFalse(gesperrt["freigegeben"])
+            self.assertIn("Holdout NICHT bestanden: gesperrt | nicht neu geprueft seit", gesperrt["urteil"])
+
+    def test_freigabe_ohne_neue_pruefung_verfaellt_nach_45_tagen(self):
+        import datetime as dt
+        alt = {"regeln": {
+            "Lange weg": {"bereich": "Makro", "freigegeben": True, "urteil": "5/5 | nicht neu geprueft seit "
+                          "2026-09-01 (kein Netz)", "nicht_neu_geprueft_seit": "2026-09-01"},
+            "Kurz weg": {"bereich": "Makro", "freigegeben": True, "urteil": "5/5",
+                         "nicht_neu_geprueft_seit": "2026-11-01"},
+            "Im Holdout gescheitert": {"bereich": "Makro", "freigegeben": False, "urteil": "5/5 | Holdout NICHT "
+                                       "bestanden: gesperrt", "holdout": {"bestanden": False}},
+            "Nur eine Regel": {"bereich": "Alternative Daten", "freigegeben": True, "urteil": "5/5"},
+            "Andere Regel": {"bereich": "Alternative Daten", "freigegeben": True, "urteil": "5/5"}}}
+        hinweise = [rg.Hinweis("Makro", "31-35", "FRED_API_KEY fehlt", "", ausfall="bereich"),
+                    rg.Hinweis("Alternative Daten", "Nur eine Regel", "Daten fehlen", "", ausfall="regel"),
+                    rg.Hinweis("Alternative Daten", "-", "nur eine Meldung", "")]
+        ergebnisse = {}
+        behalten, verfallen = rp.ausgefallene_uebernehmen(ergebnisse, alt, hinweise, dt.date(2026, 11, 20))
+        self.assertEqual((behalten, verfallen), (["Kurz weg", "Nur eine Regel", "Andere Regel"], ["Lange weg"]))
+        self.assertFalse(ergebnisse["Lange weg"]["freigegeben"])
+        self.assertIn("Freigabe verfallen", ergebnisse["Lange weg"]["urteil"])
+        self.assertEqual(ergebnisse["Lange weg"]["urteil"].count("nicht neu geprueft"), 1)
+        self.assertTrue(ergebnisse["Kurz weg"]["freigegeben"])
+        self.assertEqual(ergebnisse["Nur eine Regel"]["nicht_neu_geprueft_seit"], "2026-11-20")
+        # Die Sperre nach einem verlorenen Holdout ueberlebt den Ausfall, auch ohne Freigabe
+        self.assertEqual(ergebnisse["Im Holdout gescheitert"]["holdout"], {"bestanden": False})
+        self.assertFalse(ergebnisse["Im Holdout gescheitert"]["freigegeben"])
+        # Der Hinweis galt nur fuer EINE Regel des Bereichs. Die andere fehlt ohne Meldung: Auch sie bleibt
+        # vorerst stehen (Sicherheitsnetz), aber mit einem eigenen Grund
+        self.assertTrue(ergebnisse["Andere Regel"]["freigegeben"])
+        self.assertIn(rp.OHNE_MELDUNG, ergebnisse["Andere Regel"]["urteil"])
+        self.assertIn("(Daten fehlen)", ergebnisse["Nur eine Regel"]["urteil"])
+
+    FREI = {"bereich": "Grundregel", "ziel": "GLD", "mt5": "XAUUSD", "handelbar": True, "freigegeben": True,
+            "punkte": 5, "urteil": "5/5 -> FREIGEGEBEN fuer Paper Trading", "params": {"sma": 200},
+            "pruefungen": {k: True for k in rp.KURZ}, "werte": {"sharpe_oos": 1.1}}
+
+    def _liste(self, ordner, **regeln):
+        (ordner / "f.json").write_text(json.dumps({"geprueft_am": "2026-11-01T10:00", "kuenstlich": False,
+                                                   "versuche_gezaehlt": 0, "regeln": regeln}), encoding="utf-8")
+
+    def test_fehlt_nur_ein_kurs_meldet_die_grundregel_genau_diese_regel(self):
+        from unittest import mock
+        from backtest_mit_risiko import demo_daten
+        nur_spy = demo_daten(["SPY"], "2005-01-03", tage=3000, seed=7)
+        with mock.patch("alternativ.basis.lade_kurse", return_value=nur_spy):
+            regeln, hinweise = rg._grundregel(False)
+        self.assertEqual([r.name for r in regeln], ["SMA 200 (SPY)"])
+        self.assertEqual([(h.regeln, h.ausfall) for h in hinweise], [("SMA 200 (GLD)", "regel")])
+        self.assertIn("GLD", hinweise[0].grund)
+
+    def test_fehlender_kurs_entzieht_die_freigabe_nicht_und_steht_im_bericht(self):
+        """Fund der zweiten Gegenpruefung: Yahoo liefert nur EINEN Kurs nicht, und die Freigabe war still weg."""
+        regeln, _ = rg._grundregel(True)
+        spy = [r for r in regeln if r.ziel == "SPY"]
+        fehlt = [rg.Hinweis("Grundregel", "SMA 200 (GLD)", "keine Kurse fuer GLD erhalten", "", ausfall="regel")]
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            self._liste(d, **{"SMA 200 (GLD)": self.FREI})
+            inhalt = self._echter_lauf(d, [], spy, fehlt)
+            e = inhalt["regeln"]["SMA 200 (GLD)"]
+            self.assertTrue(e["freigegeben"])
+            self.assertIn("keine Kurse fuer GLD erhalten", e["urteil"])
+            bericht = (d / "regeln_bericht.txt").read_text(encoding="utf-8")
+            self.assertIn("NICHT neu geprueft: SMA 200 (GLD)", bericht)
+            # Abends ist der Markt damit weiter 'investiert', nicht 'keine freigegebene Regel'
+            self.assertEqual(rg.erwartete_regeln(inhalt)["XAUUSD"], ["SMA 200 (GLD)"])
+
+    def test_fehler_beim_pruefen_einer_freigegebenen_regel_ist_kein_durchfallen(self):
+        regeln, _ = rg._grundregel(True)
+        gld = next(r for r in regeln if r.ziel == "GLD")
+
+        def kaputt(daten, params):
+            raise RuntimeError("halbe Daten")
+        gld.strategie = kaputt
+        kurz = next(r for r in regeln if r.ziel == "SPY")
+        kurz.daten = {"SPY": kurz.daten["SPY"].iloc[:300]}       # diesmal kam nur ein Rest der Kurse an
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            self._liste(d, **{"SMA 200 (GLD)": self.FREI,
+                              "SMA 200 (SPY)": {**self.FREI, "ziel": "SPY", "mt5": "US500"}})
+            inhalt = self._echter_lauf(d, [], regeln)
+            for name, grund in (("SMA 200 (GLD)", "Fehler bei der Pruefung: RuntimeError"),
+                                ("SMA 200 (SPY)", "diesmal zu wenig Daten erhalten")):
+                e = inhalt["regeln"][name]
+                self.assertTrue(e["freigegeben"], name)
+                self.assertIn(grund, e["urteil"])
+                self.assertEqual(e["punkte"], 5)                 # der alte Eintrag steht noch ganz da
+            # Eine Regel, die NIE freigegeben war, bekommt bei einem Fehler keinen alten Eintrag zurueck
+            self._liste(d, **{"SMA 200 (GLD)": {**self.FREI, "freigegeben": False, "urteil": "3/5"}})
+            ohne = self._echter_lauf(d, [], regeln)["regeln"]["SMA 200 (GLD)"]
+            self.assertFalse(ohne["freigegeben"])
+            self.assertIn("Fehler: halbe Daten", ohne["urteil"])
+
+    def test_echtes_durchfallen_entzieht_die_freigabe_und_steht_laut_im_bericht(self):
+        regeln, _ = rg._grundregel(True)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            self._liste(d, **{"SMA 200 (GLD)": self.FREI})
+            inhalt = self._echter_lauf(d, [], regeln)            # auf Zufallskursen besteht die Regel nicht
+            self.assertFalse(inhalt["regeln"]["SMA 200 (GLD)"]["freigegeben"])
+            bericht = (d / "regeln_bericht.txt").read_text(encoding="utf-8")
+            self.assertIn("Freigabe verloren seit dem letzten Gesamt-Lauf", bericht)
+            self.assertIn("SMA 200 (GLD): " + inhalt["regeln"]["SMA 200 (GLD)"]["urteil"], bericht)
+
+    def test_vergessen_nimmt_eine_entfernte_regel_bewusst_aus_der_liste(self):
+        alt = rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO = d, d / "f.json", d / "f_demo.json"
+            try:
+                self._liste(d, **{"Alte Regel": {**self.FREI, "nicht_neu_geprueft_seit": "2026-11-10",
+                                                 "urteil": "5/5 | nicht neu geprueft seit 2026-11-10 (weg)"},
+                                  "Gesperrt": {**self.FREI, "freigegeben": False, "holdout": {"bestanden": False}}})
+                self.assertIsNone(rp.main(["--vergessen", "Gibt es nicht"]))
+                e = rp.main(["--vergessen", "Alte Regel"])
+                self.assertFalse(e["freigegeben"])
+                self.assertNotIn("nicht_neu_geprueft_seit", e)
+                self.assertIn("auf Wunsch entfernt am", e["urteil"])
+                liste = rg.freigabe_laden(d / "f.json")
+                self.assertNotIn("XAUUSD", rg.erwartete_regeln(liste))   # abends wartet niemand mehr auf sie
+                self.assertIsNone(rp.main(["--vergessen", "Alte Regel"]))    # zweimal geht nicht
+                self.assertTrue(rp.main(["--vergessen", "Gesperrt"])["holdout"] == {"bestanden": False})
+            finally:
+                rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO = alt
+            # Der naechste Gesamt-Lauf laesst die entfernte Regel weg. Nur die Holdout-Sperre bleibt stehen.
+            inhalt = self._echter_lauf(d, [], [])
+            self.assertNotIn("Alte Regel", inhalt["regeln"])
+            self.assertEqual(inhalt["regeln"]["Gesperrt"]["holdout"], {"bestanden": False})
+            self.assertFalse(inhalt["regeln"]["Gesperrt"]["freigegeben"])
+            with self.assertRaises(SystemExit):
+                rp.main(["--vergessen", "x", "--holdout", "y"])
+
+    def test_freigabe_verfaellt_auch_ohne_gesamt_lauf(self):
+        """Der Abendlauf liest die Liste mit freigabe_heute: Ein alter Vermerk zaehlt dann nicht mehr."""
+        import datetime as dt
+        liste = {"geprueft_am": "2026-09-01T10:00", "regeln": {
+            "Lange weg": {**self.FREI, "nicht_neu_geprueft_seit": "2026-09-01"},
+            "Kurz weg": {**self.FREI, "nicht_neu_geprueft_seit": "2026-11-01"},
+            "Kaputtes Datum": {**self.FREI, "nicht_neu_geprueft_seit": "irgendwann"},
+            "Normal": dict(self.FREI)}}
+        heute = dt.date(2026, 11, 20)
+        self.assertEqual(rg.verfallene_freigaben(liste, heute), ["Lange weg", "Kaputtes Datum"])
+        gilt, verfallen = rg.freigabe_heute(liste, heute)
+        self.assertEqual(verfallen, ["Lange weg", "Kaputtes Datum"])
+        self.assertEqual({n: e["freigegeben"] for n, e in gilt["regeln"].items()},
+                         {"Lange weg": False, "Kurz weg": True, "Kaputtes Datum": False, "Normal": True})
+        self.assertTrue(liste["regeln"]["Lange weg"]["freigegeben"])         # die Vorlage bleibt unveraendert
+        self.assertEqual(rg.erwartete_regeln(gilt)["XAUUSD"], ["Kurz weg", "Normal"])
+        # Genau am 45. Tag gilt sie noch, am 46. nicht mehr
+        self.assertEqual(rg.verfallene_freigaben({"regeln": {"x": liste["regeln"]["Kurz weg"]}},
+                                                 dt.date(2026, 12, 16)), [])
+        self.assertEqual(rg.verfallene_freigaben({"regeln": {"x": liste["regeln"]["Kurz weg"]}},
+                                                 dt.date(2026, 12, 17)), ["x"])
+        self.assertEqual(rg.tage_seit("2026-11-01T10:00", heute), 19)
+        self.assertIsNone(rg.tage_seit(None, heute))
+
+    def test_nie_investierte_regel_senkt_die_huerde_nicht(self):
+        regeln, _ = rg._grundregel(True)
+        kurse = regeln[0].daten
+
+        def nie(daten, params):                      # Regel mit grossem Gitter, die nie investiert
+            return pd.DataFrame({"GLD": 0.0}, index=daten["GLD"].index)
+        leer = rg.Regel("SMA 200 (nie)", "Grundregel", "GLD", nie, [{"x": i} for i in range(40)], {"x": 0}, kurse)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            ohne = self._echter_lauf(d, [], regeln)
+            mit = self._echter_lauf(d, [], regeln + [leer])
+            self.assertEqual(mit["versuche_gezaehlt"], ohne["versuche_gezaehlt"] + 40)
+            self.assertGreaterEqual(mit["deflated_huerde"], ohne["deflated_huerde"])
+            self.assertNotIn("ist seit dem letzten Gesamt-Lauf gesunken",
+                             (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+
+    def test_teil_lauf_aendert_die_freigabe_nicht(self):
+        regeln, _ = rg._grundregel(True)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            self._echter_lauf(d, [], regeln)
+            vorher = (d / "f.json").read_text(encoding="utf-8")
+            (d / "f.json").write_text(vorher.replace('"kuenstlich": false', '"kuenstlich": false, "marke": 1'),
+                                      encoding="utf-8")
+            self._echter_lauf(d, ["--nur", "Grundregel"], regeln)
+            self.assertIn('"marke": 1', (d / "f.json").read_text(encoding="utf-8"))   # nicht ueberschrieben
+            self.assertTrue((d / "regeln_bericht_teil.txt").exists())
+
+    def test_geschrumpftes_versuchsbuch_gibt_nichts_frei(self):
+        regeln, _ = rg._grundregel(True)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            self._echter_lauf(d, [], regeln)
+            for datei in d.glob("versuchsbuch*.json"):                    # jemand loescht Buch UND Sicherung
+                datei.unlink()
+            alt_min = rp.MIN_PUNKTE
+            rp.MIN_PUNKTE = 0                        # die fuenf Pruefungen wuerden jetzt JEDE Regel freigeben
+            try:
+                for lauf in (1, 2, 3):               # die Sperre haelt nicht nur einen Lauf, sondern dauerhaft
+                    inhalt = self._echter_lauf(d, [], regeln[:1])         # nur noch 3 statt 6 Varianten
+                    bericht = (d / "regeln_bericht.txt").read_text(encoding="utf-8")
+                    self.assertIn("ACHTUNG: Das Versuchsbuch", bericht, f"Lauf {lauf}")
+                    self.assertEqual(inhalt["versuche_gezaehlt"], 6, f"Lauf {lauf}")
+                    self.assertFalse(any(e["freigegeben"] for e in inhalt["regeln"].values()), f"Lauf {lauf}")
+                # Kommen die fehlenden Varianten zurueck, ist das Buch wieder vollstaendig
+                inhalt = self._echter_lauf(d, [], regeln)
+                self.assertNotIn("ACHTUNG: Das Versuchsbuch",
+                                 (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+                self.assertTrue(all(e["freigegeben"] for e in inhalt["regeln"].values()))
+            finally:
+                rp.MIN_PUNKTE = alt_min
+
+    def test_geloeschtes_buch_kommt_aus_der_sicherung_zurueck(self):
+        regeln, _ = rg._grundregel(True)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            self._echter_lauf(d, [], regeln)
+            self.assertTrue((d / "versuchsbuch_sicherung.json").exists())
+            (d / rp.VERSUCHSBUCH).unlink()                                # nur das Buch selbst ist weg
+            inhalt = self._echter_lauf(d, [], regeln[:1])
+            bericht = (d / "regeln_bericht.txt").read_text(encoding="utf-8")
+            self.assertIn("wiederhergestellt", bericht)
+            self.assertNotIn("ACHTUNG: Das Versuchsbuch", bericht)
+            self.assertEqual(inhalt["versuche_gezaehlt"], 6)              # nichts vergessen
+            self.assertEqual(len(v.Versuchsbuch(d / rp.VERSUCHSBUCH)), 6)
+
+    @staticmethod
+    def _eigene_regel(kurse, tage: int, name="SMA 200 (meine Idee)", gitter=None):
+        """Eine Regel, deren CODE sich mit 'tage' aendert, waehrend Name und Gitter gleich bleiben."""
+        def strategie(daten, params):
+            close = daten["GLD"]["Close"]
+            return pd.DataFrame({"GLD": (close > close.rolling(tage).mean()).astype(float)})
+        gitter = gitter or [{"x": 0}]
+        return rg.Regel(name, "Grundregel", "GLD", strategie, gitter, gitter[0], kurse)
+
+    def test_umbau_unter_gleichem_namen_zaehlt_als_neuer_versuch(self):
+        """Fund der zweiten Gegenpruefung (mittel): Acht Umbauten derselben Regel ergaben im Buch EINEN
+        Eintrag, die Zahl der Versuche blieb gleich. Genau so probiert man in der Praxis am meisten."""
+        regeln, _ = rg._grundregel(True)
+        kurse = regeln[0].daten
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            erster = self._echter_lauf(d, [], regeln + [self._eigene_regel(kurse, 200)])
+            self.assertEqual(erster["versuche_gezaehlt"], 7)
+            gleich = self._echter_lauf(d, [], regeln + [self._eigene_regel(kurse, 200)])
+            self.assertEqual(gleich["versuche_gezaehlt"], 7)              # nichts umgebaut: kein neuer Versuch
+            self.assertNotIn("rechnen in vergangenen Jahren anders",
+                             (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+            for nummer, tage in enumerate((20, 60, 120), start=1):        # anderer Code, gleicher Name
+                inhalt = self._echter_lauf(d, [], regeln + [self._eigene_regel(kurse, tage)])
+                self.assertEqual(inhalt["versuche_gezaehlt"], 7 + nummer)
+                self.assertIn("1 Variante(n) rechnen in vergangenen Jahren anders",
+                              (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+            buch = v.Versuchsbuch(d / rp.VERSUCHSBUCH)
+            staende = [k for k in buch.varianten if k.startswith("SMA 200 (meine Idee)")]
+            self.assertEqual(len(staende), 4)                             # frueher: 1
+            self.assertEqual(len(set(buch.regeln())), 2 + 4)              # jeder Stand zaehlt als eigene Regel
+
+    def test_neue_versuche_senken_die_huerde_nicht(self):
+        """Fund (mittel): Die Huerde konnte sinken, und im selben Lauf wurde mit der niedrigeren Huerde
+        freigegeben. Jetzt gilt ihr bisheriger Hoechstwert, auch im Teil-Lauf."""
+        regeln, _ = rg._grundregel(True)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            erster = self._echter_lauf(d, [], regeln)
+            stand = json.loads((d / rp.STAND).read_text(encoding="utf-8"))
+            self.assertEqual((stand["anzahl"], len(stand["schluessel"])), (6, 6))
+            self.assertAlmostEqual(stand["huerde"], erster["huerde_berechnet"], places=3)
+            stand["huerde"] = 2.5                                          # so hoch war sie schon einmal
+            (d / rp.STAND).write_text(json.dumps(stand), encoding="utf-8")
+            alt_min = rp.MIN_PUNKTE
+            for argv in ([], ["--nur", "Grundregel"]):
+                with self.subTest(argv=argv):
+                    inhalt = self._echter_lauf(d, argv, regeln)
+                    self.assertEqual(inhalt["deflated_huerde"], 2.5)
+                    self.assertLess(inhalt["huerde_berechnet"], 2.5)
+                    for e in inhalt["regeln"].values():
+                        self.assertFalse(e["pruefungen"]["deflated_sharpe"])
+                        self.assertGreater(e["werte"]["sharpe_noetig"], 2.5)
+                    name = "regeln_bericht_teil.txt" if argv else "regeln_bericht.txt"
+                    self.assertIn("bisherigen", (d / name).read_text(encoding="utf-8"))
+                    self.assertEqual(json.loads((d / rp.STAND).read_text(encoding="utf-8"))["huerde"], 2.5)
+            self.assertEqual(rp.MIN_PUNKTE, alt_min)
+
+    def test_teil_lauf_schreibt_den_stand_fort_und_die_luecke_faellt_spaeter_auf(self):
+        """Fund (mittel), Luecke 1: Ein Teil-Lauf trug Varianten ins Buch ein, der Hoechststand stand aber
+        nur in der Freigabe-Liste. Gingen Buch und Sicherung danach verloren, merkte es kein Lauf."""
+        regeln, _ = rg._grundregel(True)
+        kurse = regeln[0].daten
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            self._echter_lauf(d, [], regeln)                              # 6 Varianten
+            extra = self._eigene_regel(kurse, 100, "SMA 200 (Teil)", [{"x": i} for i in range(4)])
+            self._echter_lauf(d, ["--nur", "Grundregel"], [extra])        # Teil-Lauf: 4 weitere
+            self.assertEqual(len(json.loads((d / rp.STAND).read_text(encoding="utf-8"))["schluessel"]), 10)
+            for datei in d.glob("versuchsbuch*.json"):                    # Buch UND Sicherung weg
+                datei.unlink()
+            inhalt = self._echter_lauf(d, [], regeln)                     # wieder 6: dieselbe Zahl wie in der Liste
+            bericht = (d / "regeln_bericht.txt").read_text(encoding="utf-8")
+            self.assertIn("ACHTUNG: Das Versuchsbuch ist unvollstaendig. Im Versuchsbuch fehlen 4 Varianten", bericht)
+            self.assertIn(f"{rp.STAND} umbenennen", bericht)
+            self.assertIn("NICHT loeschen", bericht)
+
+    def test_luecke_im_buch_laesst_sich_nicht_mit_anderen_varianten_auffuellen(self):
+        """Luecke 2: Die Sperre loeste sich von selbst, sobald irgendwelche neuen Varianten die Zahl wieder
+        auffuellten. Luecke 3: Mit einer beschaedigten Freigabe-Liste war sie ohne Hinweis weg."""
+        regeln, _ = rg._grundregel(True)
+        kurse = regeln[0].daten
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            self._echter_lauf(d, [], regeln)                              # 6 Varianten
+            for datei in d.glob("versuchsbuch*.json"):
+                datei.unlink()
+            gross = self._eigene_regel(kurse, 100, "SMA 200 (gross)", [{"x": i} for i in range(9)])
+            alt_min = rp.MIN_PUNKTE
+            rp.MIN_PUNKTE = 0                        # die fuenf Pruefungen wuerden jetzt JEDE Regel freigeben
+            try:
+                inhalt = self._echter_lauf(d, [], regeln[:1] + [gross])   # 3 + 9 = 12 Varianten: mehr als vorher
+                self.assertIn("fehlen 3 Varianten", (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+                self.assertFalse(any(e["freigegeben"] for e in inhalt["regeln"].values()))
+                (d / "f.json").write_text('{"geprueft_am": "2026-11-19T22:40", "regeln": {"SMA 200 (GL',
+                                          encoding="utf-8")                # Freigabe-Liste beschaedigt
+                inhalt = self._echter_lauf(d, [], regeln[:1] + [gross])
+                self.assertIn("fehlen 3 Varianten", (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+                self.assertFalse(any(e["freigegeben"] for e in inhalt["regeln"].values()))
+                # Der bewusste Neuanfang: den Stand umbenennen. Die Freigabe-Liste bleibt liegen.
+                (d / rp.STAND).rename(d / ("alt_" + rp.STAND))
+                inhalt = self._echter_lauf(d, [], regeln[:1] + [gross])
+                self.assertNotIn("ACHTUNG: Das Versuchsbuch", (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+                self.assertTrue(all(e["freigegeben"] for e in inhalt["regeln"].values()))
+            finally:
+                rp.MIN_PUNKTE = alt_min
+
+    def test_beschaedigter_stand_gibt_nichts_frei(self):
+        regeln, _ = rg._grundregel(True)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            self._echter_lauf(d, [], regeln)
+            (d / rp.STAND).write_text("{halb", encoding="utf-8")
+            alt_min = rp.MIN_PUNKTE
+            rp.MIN_PUNKTE = 0
+            try:
+                inhalt = self._echter_lauf(d, [], regeln)
+            finally:
+                rp.MIN_PUNKTE = alt_min
+            self.assertFalse(any(e["freigegeben"] for e in inhalt["regeln"].values()))
+            self.assertIn(f"{rp.STAND} ist nicht lesbar", (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+            self.assertEqual((d / rp.STAND).read_text(encoding="utf-8"), "{halb")     # nicht still ersetzt
+
+    def test_liste_aus_einem_aelteren_lauf_haelt_die_sperre(self):
+        """Vor dem 20.11.2026 stand der Hoechststand nur in der Freigabe-Liste. Der erste Lauf mit dem
+        neuen Programm uebernimmt ihn von dort."""
+        regeln, _ = rg._grundregel(True)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "f.json").write_text(json.dumps({"geprueft_am": "2026-11-19T22:40", "kuenstlich": False,
+                                                  "versuche_gezaehlt": 9, "deflated_huerde": 3.0, "regeln": {}}),
+                                      encoding="utf-8")
+            inhalt = self._echter_lauf(d, [], regeln)                     # nur 6 Varianten
+            self.assertIn("nur 6 Varianten, es waren aber schon einmal 9",
+                          (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+            self.assertEqual((inhalt["versuche_gezaehlt"], inhalt["deflated_huerde"]), (9, 3.0))
+            self.assertEqual(json.loads((d / rp.STAND).read_text(encoding="utf-8"))["anzahl"], 9)
+
+    def test_buch_und_sicherung_kaputt_bricht_mit_klarer_meldung_ab(self):
+        """Fund (niedrig): Der Gesamt-Lauf endete mit einem rohen ValueError."""
+        regeln, _ = rg._grundregel(True)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / rp.VERSUCHSBUCH).write_text("{kaputt", encoding="utf-8")
+            (d / "versuchsbuch_sicherung.json").write_text("{kaputt", encoding="utf-8")
+            with self.assertRaises(SystemExit) as ex:
+                self._echter_lauf(d, [], regeln)
+            self.assertIn("nichts geprueft und nichts gespeichert", str(ex.exception))
+            self.assertIn("versuchsbuch.json UND versuchsbuch_sicherung.json umbenennen", str(ex.exception))
+            self.assertFalse((d / "f.json").exists())
+
+    def test_beschaedigte_freigabe_liste_wird_erklaert_und_neu_geschrieben(self):
+        regeln, _ = rg._grundregel(True)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            self._echter_lauf(d, [], regeln)
+            (d / "f.json").write_text('{"geprueft_am": "2026-11-19T22:40", "regeln": {"SMA 200 (GL',
+                                      encoding="utf-8")            # halbe Datei
+            with self.assertRaises(ValueError) as ex:
+                rg.freigabe_laden(d / "f.json")
+            self.assertIn("beschaedigt", str(ex.exception))
+            self.assertIn("regeln_pruefen.py", str(ex.exception))
+            self.assertIsNone(rp.holdout_oeffnen("SMA 200 (GLD)", eingabe=lambda frage: "OEFFNEN"))
+            self._echter_lauf(d, [], regeln)                              # der Gesamt-Lauf repariert sie
+            self.assertIn("beschaedigt", (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
+            self.assertEqual(len(rg.freigabe_laden(d / "f.json")["regeln"]), 2)
+            self.assertEqual(list(d.glob("*.neu")), [])                   # keine Zwischendatei bleibt liegen
+
+    def test_demo_teil_lauf_meldet_kein_geloeschtes_buch(self):
+        with tempfile.TemporaryDirectory() as d:
+            alt = rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO
+            rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO = Path(d), Path(d) / "f.json", Path(d) / "f_demo.json"
+            try:
+                rp.main(["--demo", "--nur", "Grundregel", "Kombination", "--zufall", "10"])   # 7 Varianten
+                rp.main(["--demo", "--nur", "Grundregel", "--zufall", "10"])                  # 6 Varianten
+            finally:
+                rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO = alt
+            self.assertNotIn("ACHTUNG: Das Versuchsbuch",
+                             (Path(d) / "regeln_bericht_demo.txt").read_text(encoding="utf-8"))
+
+    def test_urteil_ohne_vollstaendiges_buch_keine_freigabe(self):
+        import numpy as np
+        index = pd.bdate_range("2012-01-02", periods=252 * 8)
+        oos = pd.Series(np.random.default_rng(3).normal(0.002, 0.01, len(index)), index=index)   # Sharpe um 3
+        e = {"bereich": "Test", "ziel": "X", "mt5": None, "_oos": oos,
+             "werte": {"wf_bestanden": True, "sharpe_kosten_x2": 1.0, "sharpe_oos": 3.0, "sharpe_halten": 0.5,
+                       "zufall_p": 0.01}}
+        sharpes = [0.1, -0.2, 0.3, 0.0]
+        frei = rp.urteil({**e, "werte": dict(e["werte"])}, sharpes)
+        self.assertTrue(frei["freigegeben"])
+        self.assertLess(frei["werte"]["sharpe_noetig"], 3.0)
+        gesperrt = rp.urteil({**e, "werte": dict(e["werte"])}, sharpes, freigabe_erlaubt=False)
+        self.assertEqual(gesperrt["punkte"], 5)
+        self.assertFalse(gesperrt["freigegeben"])
+        self.assertIn("Versuchsbuch", gesperrt["urteil"])
+
+    def test_pruefung_2_und_4_messen_die_gehandelte_spur_nicht_den_standard(self):
+        kurse = demo_daten(["GLD"], "2005-01-03", tage=3000, seed=4)     # Seed 4: Halten bringt Gewinn
+
+        def schalter(daten, params):                 # an=1: immer investiert, an=0: nie investiert
+            return pd.DataFrame({"GLD": float(params["an"])}, index=daten["GLD"].index)
+        # Der Standard-Parameter investiert NIE. Der Walk-Forward waehlt aber an=1, und das wird gehandelt.
+        r = rg.Regel("Schalter", "Test", "GLD", schalter, [{"an": 0}, {"an": 1}], {"an": 0}, kurse)
+        e = rp.pruefe(r, v.Versuchsbuch(), 20)
+        self.assertEqual(e["params"], {"an": 1})
+        entw, _ = v.teile_holdout(kurse, rp.HOLDOUT_ANTEIL)
+        von, bis = e["_oos"].index[0], e["_oos"].index[-1]
+        halten2 = v.simuliere(entw, schalter(entw, {"an": 1}), rp.KOSTEN.mal(2)).renditen.loc[von:bis]
+        # Frueher stand hier 0,00 (der Standard investiert nie), obwohl an=1 gehandelt worden waere
+        self.assertGreater(e["werte"]["sharpe_kosten_x2"], 0.1)
+        self.assertAlmostEqual(e["werte"]["sharpe_kosten_x2"], v.sharpe(halten2), delta=0.02)
+        self.assertEqual(e["werte"]["zufall_p"], 1.0)        # immer investiert: Timing kann kein Zufall schlagen
+
+    def test_fenster_richten_sich_nach_den_tagen_nach_dem_vorlauf(self):
+        def halten(daten, params):
+            return pd.DataFrame({"GLD": 1.0}, index=daten["GLD"].index)
+
+        def regel(tage_gesamt, vorlauf):
+            kurse = demo_daten(["GLD"], "2005-01-03", tage=tage_gesamt, seed=4)
+            return rg.Regel("Lang", "Test", "GLD", halten, [{}], {}, kurse, vorlauf=vorlauf)
+        # 7,1 Jahre Entwicklungsdaten, Vorlauf 756 Tage: 4 Jahre Training passen nicht, 2 Jahre schon
+        e = rp.pruefe(regel(int(7.1 * 252 / 0.8), 756), v.Versuchsbuch(), 10)
+        self.assertIn("werte", e)
+        self.assertEqual(len(e["_oos"]), 2 * 252)
+        # 4,0 Jahre und Vorlauf 260: kein Fenster passt -> klare Auskunft statt Fehlermeldung
+        e = rp.pruefe(regel(int(4.01 * 252 / 0.8), 260), v.Versuchsbuch(), 10)
+        self.assertEqual(e["urteil"], "zu wenig Daten")
+
+    def test_blick_in_die_zukunft_faellt_durch(self):
+        kurse = demo_daten(["GLD"], "2005-01-03", tage=3000, seed=4)
+
+        def betrug(daten, params):                  # kennt den Kurs von morgen
+            c = daten["GLD"]["Close"]
+            return pd.DataFrame({"GLD": (c.shift(-1) > c).astype(float)}, index=c.index)
+        r = rg.Regel("Betrug", "Test", "GLD", betrug, [{}], {}, kurse)
+        e = rp.pruefe(r, v.Versuchsbuch(), 10)
+        self.assertFalse(e["freigegeben"])
+        self.assertIn("Zukunft", e["urteil"])
+
+    def test_blick_in_die_zukunft_in_nur_einer_variante_des_gitters_faellt_durch(self):
+        """Fund der zweiten Gegenpruefung: Der Check lief nur mit den Standard-Parametern. Schaut eine ANDERE
+        Variante in die Zukunft, waehlt der Walk-Forward genau sie (bester Sharpe) und sie wurde freigegeben."""
+        kurse = demo_daten(["GLD"], "2005-01-03", tage=3000, seed=4)
+
+        def glatt(daten, params):                    # Fenster um den Tag herum: bei 1 harmlos, bei 5 zwei Tage voraus
+            c = daten["GLD"]["Close"]
+            mitte = c.rolling(params["glaetten"], center=True, min_periods=1).mean()
+            return pd.DataFrame({"GLD": (mitte > c.shift(1)).astype(float)}, index=c.index)
+        gitter = [{"glaetten": 1}, {"glaetten": 5}]
+        r = rg.Regel("Glaetten", "Test", "GLD", glatt, gitter, {"glaetten": 1}, kurse)
+        entw, _ = v.teile_holdout(kurse, rp.HOLDOUT_ANTEIL)
+        self.assertEqual(v.pruefe_lookahead(glatt, entw, r.standard), [])        # der Standard allein ist sauber
+        self.assertEqual(rp.lookahead_varianten(r), gitter)
+        e = rp.pruefe(r, v.Versuchsbuch(), 10)
+        self.assertEqual(e["urteil"], "durchgefallen: Blick in die Zukunft")
+        self.assertFalse(e["freigegeben"])
+        # Ein Standard, der nicht im Gitter steht, wird zusaetzlich geprueft
+        r.standard = {"glaetten": 3}
+        self.assertEqual(rp.lookahead_varianten(r), [{"glaetten": 3}, *gitter])
+
+    def test_bericht_nennt_wie_viele_tage_verglichen_wurden(self):
+        regel = rg._grundregel(True)[0][0]
+        rp.bericht.clear()
+        rp.pruefe(regel, v.Versuchsbuch(), 10, seed=7)
+        zeile = next(z for z in rp.bericht if "Kein Blick in die Zukunft" in z)
+        self.assertIn("3 Varianten, zusammen 600 Tage verglichen, Startwert 7", zeile)
+
+    def _regel_mit_fertigem_merkmal(self, kennt_zukunft: bool, mit_bau_check: bool) -> rg.Regel:
+        """Gebaut wie der Konflikt-Index: Das Merkmal wird VOR der Pruefung aus 'Rohdaten' gerechnet und
+        steckt fertig in der Strategie. Die Rohdaten sind hier die Kurse selbst."""
+        kurse = demo_daten(["GLD"], "2005-01-03", tage=3000, seed=4)
+        close = kurse["GLD"]["Close"]
+
+        def merkmal(roh: pd.Series) -> pd.Series:
+            if kennt_zukunft:
+                return (roh.shift(-3) / roh - 1).reindex(close.index)   # die Rendite der NAECHSTEN drei Tage
+            return (roh / roh.shift(3) - 1).reindex(close.index)        # ehrlich: die der letzten drei Tage
+        fertig = merkmal(close)
+
+        def strategie(daten, params):                # kuerzt jemand 'daten', aendert das am Merkmal nichts
+            index = daten["GLD"].index
+            return pd.DataFrame({"GLD": (fertig.reindex(index) > 0).astype(float)}, index=index)
+
+        def bau_check():
+            return v.pruefe_bau(lambda t: fertig if t is None else merkmal(close.loc[:t]))
+        return rg.Regel("Fertiges Merkmal", "Test", "GLD", strategie, [{}], {}, kurse,
+                        bau_check=bau_check if mit_bau_check else None)
+
+    def test_vorab_gebautes_merkmal_braucht_einen_bau_check(self):
+        # Der alte Check allein sieht den Betrug nicht: Er kuerzt nur die Kurse
+        r = self._regel_mit_fertigem_merkmal(kennt_zukunft=True, mit_bau_check=False)
+        self.assertEqual(v.pruefe_lookahead(r.strategie, r.daten, {}), [])
+        buch = v.Versuchsbuch()
+        e = rp.pruefe(r, buch, 10)
+        self.assertEqual(e["urteil"], "nicht geprueft: Bau-Check fehlt")
+        self.assertFalse(e["freigegeben"])
+        self.assertNotIn("werte", e)                 # nichts gerechnet ...
+        self.assertEqual(len(buch), 0)               # ... und nichts ins Versuchsbuch geschrieben
+
+    def test_bau_check_findet_merkmal_das_die_zukunft_kennt(self):
+        e = rp.pruefe(self._regel_mit_fertigem_merkmal(kennt_zukunft=True, mit_bau_check=True), v.Versuchsbuch(), 10)
+        self.assertEqual(e["urteil"], "durchgefallen: Blick in die Zukunft")
+        self.assertNotIn("werte", e)
+        # Dasselbe Merkmal ehrlich gebaut kommt durch den Check und wird ganz normal geprueft
+        e = rp.pruefe(self._regel_mit_fertigem_merkmal(kennt_zukunft=False, mit_bau_check=True), v.Versuchsbuch(), 10)
+        self.assertIn("werte", e)
+
+    def test_konflikt_index_laesst_sich_aus_den_rohdaten_von_damals_nachbauen(self):
+        regeln, _ = rg._konflikt(True)
+        self.assertTrue(v.traegt_fertige_daten(regeln[0].strategie))
+        self.assertEqual(regeln[0].bau_check(), [])
+
+    def test_makro_score_laesst_sich_aus_dem_archiv_von_damals_nachbauen(self):
+        import makro_demo
+        import makro_signale as ms
+        import makro_starten as mst_start
+
+        def kleines_archiv(demo, neu_laden):         # sechs Jahre reichen und rechnen schnell
+            return (makro_demo.demo_makro(start="2015-01-01", ende="2020-12-01"),
+                    demo_daten([mst_start.TICKER], "2015-06-01", tage=1400, seed=11))
+        alt, echt = mst_start.lade, ms.revisions_signal
+        mst_start.lade = kleines_archiv
+        try:
+            regel = rg._makro(True)[0][0]
+            self.assertTrue(v.traegt_fertige_daten(regel.strategie))
+            self.assertEqual(regel.bau_check(), [])
+            # Jetzt mit Absicht einen Fehler in ein Merkmal bauen: Es kennt die Revisionen der naechsten 10 Tage
+            ms.revisions_signal = lambda reihe, tage, uhr=None, **k: echt(reihe, tage, uhr, **k).shift(-10)
+            regel = rg._makro(True)[0][0]
+            alter_check = v.pruefe_lookahead(regel.strategie, regel.daten, regel.standard)
+            self.assertEqual(alter_check, [])                    # der alte Check allein ist dafuer blind
+            self.assertGreater(len(regel.bau_check()), 0)        # der Bau-Check findet es
+        finally:
+            mst_start.lade, ms.revisions_signal = alt, echt
+
+
+class TestHoldoutTuer(unittest.TestCase):
+    """Die Schlusspruefung: Der Holdout geht nur ueber regeln_pruefen.py auf, nur fuer freigegebene
+    Regeln, nur nach Bestaetigung und nur einmal."""
+    NAME = "SMA 200 (GLD)"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+        self.alt = rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO, rg.sammeln
+        rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO = self.d, self.d / "f.json", self.d / "f_demo.json"
+        self.regeln_setzen(seed=4)
+
+    def tearDown(self):
+        rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO, rg.sammeln = self.alt
+        self.tmp.cleanup()
+
+    def regeln_setzen(self, seed, tage=3000):
+        self.kurse = demo_daten(["GLD"], "2005-01-03", tage=tage, seed=seed)
+        regel = rg.Regel(self.NAME, "Grundregel", "GLD", v.sma_strategie, [{"sma": 200}], {"sma": 200}, self.kurse)
+        self.geladen = []                            # merkt sich, ob ueberhaupt Daten geladen wurden
+
+        def sammeln(demo=False, nur=None):
+            self.geladen.append(nur)
+            return [regel], []
+        rg.sammeln = sammeln
+
+    def freigabe(self, sharpe_test, frei=True, **mehr):
+        eintrag = {"bereich": "Grundregel", "ziel": "GLD", "mt5": "XAUUSD", "freigegeben": frei, "punkte": 5,
+                   "urteil": "5/5 -> FREIGEGEBEN fuer Paper Trading" if frei else "3/5", "params": {"sma": 200},
+                   "werte": {"sharpe_oos": sharpe_test}, **mehr}
+        inhalt = {"geprueft_am": "2026-11-19T22:40", "kuenstlich": False, "regeln": {self.NAME: eintrag}}
+        (self.d / "f.json").write_text(json.dumps(inhalt), encoding="utf-8")
+
+    def gespeichert(self):
+        return json.loads((self.d / "f.json").read_text(encoding="utf-8"))["regeln"][self.NAME]
+
+    def erwartet(self):
+        """Unabhaengig nachgerechnet: Sharpe der Regel NUR in den Tagen ab der Holdout-Grenze."""
+        _, start = v.teile_holdout(self.kurse, rp.HOLDOUT_ANTEIL)
+        r = v.simuliere(self.kurse, v.sma_strategie(self.kurse, {"sma": 200}), rp.KOSTEN).renditen
+        return start, r.loc[start:]
+
+    def test_bestanden_bleibt_frei_und_steht_im_tresor(self):
+        start, r = self.erwartet()
+        self.assertGreater(v.sharpe(r), 0.35)                    # Vorbedingung des Tests (Seed 4: etwa 0,50)
+        self.freigabe(sharpe_test=0.6)                           # noetig also 0,30
+        h = rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "oeffnen")
+        self.assertTrue(h["bestanden"])
+        self.assertAlmostEqual(h["sharpe"], v.sharpe(r), places=3)
+        self.assertEqual((h["start"], h["tage"], h["noetig"]), (str(start.date()), len(r), 0.3))
+        e = self.gespeichert()
+        self.assertTrue(e["freigegeben"])
+        self.assertIn("Holdout bestanden", e["urteil"])
+        self.assertEqual(e["holdout"], h)
+        blicke = v.HoldoutTresor(self.d / rp.TRESOR).bisherige_blicke()
+        self.assertEqual([b["strategie"] for b in blicke], [self.NAME])
+        self.assertTrue((self.d / "holdout_bericht.txt").exists())
+
+    def test_zu_wenig_vom_sharpe_heisst_durchgefallen_und_gesperrt(self):
+        self.freigabe(sharpe_test=1.4)                           # noetig 0,70 - der Holdout bringt nur etwa 0,50
+        h = rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")
+        self.assertGreater(h["sharpe"], 0)
+        self.assertFalse(h["bestanden"])
+        e = self.gespeichert()
+        self.assertFalse(e["freigegeben"])
+        self.assertIn("Holdout NICHT bestanden", e["urteil"])
+        self.assertNotIn("FREIGEGEBEN", e["urteil"])
+
+    def test_negativer_sharpe_faellt_immer_durch(self):
+        self.regeln_setzen(seed=7)                               # hier ist der Sharpe im Holdout leicht negativ
+        self.assertLess(v.sharpe(self.erwartet()[1]), 0)
+        self.freigabe(sharpe_test=-0.5)                          # die Haelfte davon waere negativ: zaehlt nicht
+        h = rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")
+        self.assertEqual(h["noetig"], 0.0)
+        self.assertFalse(h["bestanden"])
+
+    def test_nur_einmal(self):
+        self.freigabe(sharpe_test=0.6)
+        self.assertIsNotNone(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN"))
+        self.assertIsNone(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN"))
+        self.assertEqual(len(v.HoldoutTresor(self.d / rp.TRESOR).bisherige_blicke()), 1)
+        # Auch wenn jemand den Tresor loescht: Die Freigabe-Liste weiss es noch
+        (self.d / rp.TRESOR).unlink()
+        self.assertIsNone(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN"))
+        self.assertFalse((self.d / rp.TRESOR).exists())
+
+    def nicht_ersetzbar(self, dateiname, wie_oft=1):
+        """Ersatz fuer validierung.schreibe_sicher: Diese eine Datei laesst sich (wie_oft-mal) nicht ersetzen,
+        so wie unter Windows, wenn ein anderes Programm sie gerade festhaelt."""
+        echt, rest = v.schreibe_sicher, [wie_oft]
+
+        def schreiben(pfad, text):
+            if Path(pfad).name == dateiname and rest[0] > 0:
+                rest[0] -= 1
+                raise PermissionError(f"{dateiname} laesst sich nicht ersetzen")
+            return echt(pfad, text)
+        return mock.patch.object(v, "schreibe_sicher", schreiben)
+
+    def test_abbruch_vor_dem_speichern_der_liste_laesst_keine_durchgefallene_regel_handeln(self):
+        """Fund der zweiten Gegenpruefung: Erst wurde der Tresor geschrieben, dann die Freigabe-Liste. Scheiterte
+        der zweite Schritt, blieb eine durchgefallene Regel freigegeben, der Abendlauf handelte sie weiter,
+        und ein zweiter Aufruf sagte nur 'schon geoeffnet' und reparierte nichts."""
+        self.freigabe(sharpe_test=1.4)                           # der Holdout bringt nur etwa 0,50: faellt durch
+        with self.nicht_ersetzbar("f.json"), self.assertRaises(PermissionError):
+            rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")
+        self.assertFalse(rg.holdout_blicke(self.d / rp.TRESOR)[self.NAME]["bestanden"])     # der Tresor weiss es
+        self.assertTrue(self.gespeichert()["freigegeben"])       # die Liste noch nicht
+        self.assertNotIn("ERGEBNIS", "\n".join(rp.bericht))      # und niemand hat das Ergebnis gesehen
+        # Der Abendlauf schaut auch in den Tresor: Die Regel gilt dort nicht mehr als freigegeben
+        liste, gesperrt = rg.holdout_sperren(rg.freigabe_laden(self.d / "f.json"), self.d / rp.TRESOR)
+        self.assertEqual(gesperrt, [self.NAME])
+        self.assertFalse(liste["regeln"][self.NAME]["freigegeben"])
+        self.assertEqual(rg.erwartete_regeln(liste).get("XAUUSD", []), [])
+        # Der zweite Aufruf rechnet nichts und fragt nichts, traegt das Ergebnis aber nach und zeigt es
+        with mock.patch.object(v, "simuliere", side_effect=AssertionError("darf nicht neu rechnen")):
+            h = rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: self.fail("darf nicht noch einmal fragen"))
+        self.assertFalse(h["bestanden"])
+        e = self.gespeichert()
+        self.assertFalse(e["freigegeben"])
+        self.assertIn("Holdout NICHT bestanden", e["urteil"])
+        self.assertEqual(e["holdout"], h)
+        text = "\n".join(rp.bericht)
+        self.assertIn("nachgetragen", text)
+        self.assertIn("NICHT BESTANDEN", text)
+        self.assertEqual(len(v.HoldoutTresor(self.d / rp.TRESOR).bisherige_blicke()), 1)
+        # Danach ist er wie immer zu
+        self.assertIsNone(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN"))
+
+    def test_abbruch_beim_rechnen_wird_beim_naechsten_mal_zu_ende_gebracht(self):
+        """Der Blick steht im Tresor, BEVOR gerechnet wird. Bricht das Rechnen ab, gibt es kein Ergebnis und
+        niemand hat eines gesehen. Der naechste Aufruf rechnet zu Ende, und es bleibt bei EINEM Eintrag."""
+        self.freigabe(sharpe_test=0.6)
+        with mock.patch.object(v, "simuliere", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")
+        tresor = self.d / rp.TRESOR
+        self.assertEqual(list(rg.holdout_begonnen(tresor)), [self.NAME])
+        self.assertEqual(rg.holdout_blicke(tresor), {})          # kein Ergebnis, also auch keine Sperre
+        self.assertEqual(rg.holdout_sperren(rg.freigabe_laden(self.d / "f.json"), tresor)[1], [])
+        self.assertNotIn("holdout", self.gespeichert())
+        h = rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")
+        self.assertTrue(h["bestanden"])
+        self.assertIn("begonnen, aber nicht zu Ende gebracht", "\n".join(rp.bericht))
+        blicke = v.HoldoutTresor(tresor).bisherige_blicke()
+        self.assertEqual(len(blicke), 1)
+        self.assertEqual(blicke[0]["ergebnis"]["sharpe"], h["sharpe"])
+        self.assertEqual(rg.holdout_begonnen(tresor), {})
+        self.assertEqual(self.gespeichert()["holdout"], h)
+
+    def test_laesst_sich_der_tresor_nicht_schreiben_wird_gar_nicht_erst_gerechnet(self):
+        """Sonst gaebe es ein Ergebnis ohne dauerhaften Eintrag, und die Tuer ginge spaeter noch einmal auf."""
+        self.freigabe(sharpe_test=0.6)
+        with self.nicht_ersetzbar(rp.TRESOR), \
+                mock.patch.object(v, "simuliere", side_effect=AssertionError("darf nicht rechnen")):
+            self.assertIsNone(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN"))
+        self.assertFalse((self.d / rp.TRESOR).exists())
+        self.assertNotIn("holdout", self.gespeichert())
+        self.assertIn("Der Holdout bleibt ZU", "\n".join(rp.bericht))
+
+    def test_gesamt_lauf_schreibt_erst_die_liste_und_dann_den_bericht(self):
+        """Fund der zweiten Gegenpruefung: Der Bericht wurde zuerst geschrieben. Liess sich die Liste dann nicht
+        ersetzen, sagte der Bericht 'Freigegeben: KEINE', waehrend die alte Liste mit der alten Freigabe
+        liegen blieb und abends weiter galt."""
+        self.freigabe(sharpe_test=0.6)
+        (self.d / "regeln_bericht.txt").write_text("alter Bericht", encoding="utf-8")
+        with self.nicht_ersetzbar("f.json"), self.assertRaises(SystemExit) as abbruch:
+            rp.main(["--zufall", "10"])
+        self.assertIn("Die alte Freigabe-Liste gilt weiter", str(abbruch.exception))
+        self.assertTrue(self.gespeichert()["freigegeben"])       # die alte Liste, unveraendert
+        self.assertEqual((self.d / "regeln_bericht.txt").read_text(encoding="utf-8"), "alter Bericht")
+        # Umgekehrt: Laesst sich nur der Bericht nicht schreiben, ist die Liste trotzdem neu
+        echt = Path.write_text
+
+        def nur_der_bericht_ist_offen(pfad, *args, **kwargs):
+            if pfad.name.startswith("regeln_bericht"):
+                raise PermissionError("Datei offen")
+            return echt(pfad, *args, **kwargs)
+        with mock.patch.object(Path, "write_text", nur_der_bericht_ist_offen):
+            inhalt = rp.main(["--zufall", "10"])
+        self.assertEqual(self.gespeichert()["punkte"], inhalt["regeln"][self.NAME]["punkte"])
+        self.assertEqual(json.loads((self.d / "f.json").read_text(encoding="utf-8"))["geprueft_am"],
+                         inhalt["geprueft_am"])
+
+    def test_ohne_freigabe_bleibt_er_zu_und_es_wird_nichts_geladen(self):
+        self.freigabe(sharpe_test=0.6, frei=False)
+        self.assertIsNone(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN"))
+        self.assertIsNone(rp.holdout_oeffnen("Gibt es nicht", eingabe=lambda frage: "OEFFNEN"))
+        self.assertEqual(self.geladen, [])
+        self.assertFalse((self.d / rp.TRESOR).exists())
+        (self.d / "f.json").unlink()                             # ganz ohne Freigabe-Liste
+        self.assertIsNone(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN"))
+
+    def test_ohne_bestaetigung_bleibt_er_zu(self):
+        self.freigabe(sharpe_test=0.6)
+        vorher = (self.d / "f.json").read_text(encoding="utf-8")
+
+        def keine_tastatur(frage):
+            raise EOFError
+        for eingabe in (lambda frage: "ja", lambda frage: "", keine_tastatur):
+            self.assertIsNone(rp.holdout_oeffnen(self.NAME, eingabe=eingabe))
+        self.assertFalse((self.d / rp.TRESOR).exists())
+        self.assertEqual((self.d / "f.json").read_text(encoding="utf-8"), vorher)
+
+    def test_zu_kurzer_holdout_bleibt_zu(self):
+        self.regeln_setzen(seed=4, tage=1000)                    # 20 % davon sind nur 200 Handelstage
+        self.freigabe(sharpe_test=0.6)
+        self.assertIsNone(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN"))
+        self.assertFalse((self.d / rp.TRESOR).exists())
+
+    def test_beginnt_nie_vor_der_grenze_aus_der_pruefung(self):
+        start, r = self.erwartet()
+        spaeter = r.index[100]                                   # die Pruefung hat (angeblich) bis hierhin gesehen
+        self.freigabe(sharpe_test=0.02, holdout_start=str(spaeter.date()))
+        h = rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")
+        self.assertEqual((h["start"], h["tage"]), (str(spaeter.date()), len(r) - 100))
+
+    def test_kuenstliche_freigabe_oeffnet_keinen_echten_holdout(self):
+        self.freigabe(sharpe_test=0.6)
+        inhalt = json.loads((self.d / "f.json").read_text(encoding="utf-8"))
+        (self.d / "f.json").write_text(json.dumps({**inhalt, "kuenstlich": True}), encoding="utf-8")
+        self.assertIsNone(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN"))
+
+    def test_gesamt_lauf_laesst_durchgefallene_gesperrt(self):
+        self.freigabe(sharpe_test=1.4)
+        rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")       # faellt durch
+        alt_min = rp.MIN_PUNKTE
+        rp.MIN_PUNKTE = 0                            # so wuerden die fuenf Pruefungen JEDE Regel freigeben
+        try:
+            inhalt = rp.main(["--zufall", "10"])
+        finally:
+            rp.MIN_PUNKTE = alt_min
+        e = inhalt["regeln"][self.NAME]
+        self.assertFalse(e["freigegeben"])
+        self.assertIn("Holdout NICHT bestanden", e["urteil"])
+        self.assertFalse(e["holdout"]["bestanden"])
+        self.assertIn("holdout_start", e)
+        # Dasselbe, wenn der Tresor fehlt: Dann traegt die alte Freigabe-Liste die Sperre weiter
+        (self.d / rp.TRESOR).unlink()
+        rp.MIN_PUNKTE = 0
+        try:
+            inhalt = rp.main(["--zufall", "10"])
+        finally:
+            rp.MIN_PUNKTE = alt_min
+        self.assertFalse(inhalt["regeln"][self.NAME]["freigegeben"])
+
+    def test_schalter_in_main(self):
+        from unittest import mock
+        self.freigabe(sharpe_test=0.6)
+        with mock.patch("builtins.input", return_value="OEFFNEN"):
+            h = rp.main(["--holdout", self.NAME])
+        self.assertTrue(h["bestanden"])
+        self.assertFalse((self.d / rp.VERSUCHSBUCH).exists())    # die fuenf Pruefungen liefen dabei nicht
+
+
+class TestAlteHoldoutTueren(unittest.TestCase):
+    """Die aelteren Pruefprogramme oeffnen den Holdout mit echten Daten nicht mehr."""
+
+    def test_funktion(self):
+        self.assertIsNone(v.holdout_tuer_pruefen(demo=True))     # kuenstliche Daten: Funktionstest erlaubt
+        with self.assertRaises(SystemExit) as ex:
+            v.holdout_tuer_pruefen(demo=False)
+        self.assertIn("regeln_pruefen.py --holdout", str(ex.exception))
+
+    def test_alle_fuenf_programme_brechen_sofort_ab(self):
+        import sys
+        from unittest import mock
+
+        import makro_starten
+        import signale_validieren
+        import validierung_starten
+        from alternativ import starten as alt_starten
+        from geopolitik import geopolitik_starten
+
+        def darf_nicht_laden(*a, **k):
+            raise AssertionError("es wurden Daten geladen, obwohl der Holdout zu bleiben muss")
+        faelle = [
+            (signale_validieren.main, [], mock.patch.object(signale_validieren.s, "lade_daten", darf_nicht_laden)),
+            (validierung_starten.main, [], mock.patch.object(validierung_starten, "lade", darf_nicht_laden)),
+            (makro_starten.main, [], mock.patch.object(makro_starten, "lade", darf_nicht_laden)),
+            (alt_starten.main, [["--holdout", "76b Oel-Knappheit (USO)"]],
+             mock.patch.object(alt_starten, "lade", darf_nicht_laden)),
+            (geopolitik_starten.main, [["--validieren", "--holdout"]],
+             mock.patch.object(geopolitik_starten, "abschnitt_handel", darf_nicht_laden)),
+        ]
+        for haupt, argumente, sperre in faelle:
+            with self.subTest(programm=haupt.__module__), sperre, \
+                    mock.patch.object(sys, "argv", ["programm.py", "--holdout", "X"]):
+                with self.assertRaises(SystemExit) as ex:
+                    haupt(*argumente)
+                self.assertIn("nur noch ueber EINE Tuer", str(ex.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -2,6 +2,7 @@
 Makro-Merkmale zusammenfuehren und als Beispiel-Strategie fuer Gold durch die Validierung schicken.
 
 baue_merkmale()        alle Signale aus 31, 33, 34, 35 als Tabelle je Handelstag (zeitlich sauber)
+gold_scores()          daraus je Signal-Gruppe ein Score (das, womit die Strategie rechnet)
 baue_gold_strategie()  macht daraus eine Strategie im Format von validierung.py:
                        strategie(daten, params) -> Gewichte
 
@@ -98,11 +99,17 @@ def gold_score(merkmale: pd.DataFrame, signal: str = "alle") -> pd.Series:
     return pd.concat([z[s] * GOLD_VORZEICHEN[s] for s in spalten], axis=1).mean(axis=1)
 
 
+def gold_scores(merkmale: pd.DataFrame) -> pd.DataFrame:
+    """Die Scores aller Signal-Gruppen als Tabelle (je Gruppe eine Spalte). Genau damit rechnet die
+    Strategie - und genau diese Tabelle baut der Bau-Check in regeln.py aus dem Archiv von damals nach."""
+    return pd.DataFrame({name: gold_score(merkmale, name) for name in SIGNAL_GRUPPEN})
+
+
 def baue_gold_strategie(merkmale: pd.DataFrame, ticker: str = "GLD"):
     """Gibt eine Strategie-Funktion fuer validierung.py zurueck.
     params: {"signal": "alle"|"inflation"|"wachstum"|"fed", "schwelle": 0.0}
     Gold halten (100 %), wenn der Score ueber der Schwelle liegt, sonst Cash."""
-    scores = {name: gold_score(merkmale, name) for name in SIGNAL_GRUPPEN}
+    scores = gold_scores(merkmale)
 
     def strategie(daten: dict, params: dict) -> pd.DataFrame:
         index = daten[ticker].index

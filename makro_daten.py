@@ -28,6 +28,8 @@ from __future__ import annotations
 
 import json
 import os
+
+import schluessel  # noqa: F401  liest schluessel.env (nur auf deinem Laptop)
 import time
 import urllib.error
 import urllib.parse
@@ -340,7 +342,7 @@ def auf_handelstage(merkmal: pd.Series | pd.DataFrame, handelstage: pd.DatetimeI
     return m.reindex(handelstage, method="ffill")
 
 
-def _archiv_bis(quelle, tag):
+def archiv_bis(quelle, tag):
     """VintageReihe -> Archiv am Tag 'tag'. Tabelle mit Spalte 'datum' (z. B. Zentralbank-Texte,
     die nie revidiert werden) -> nur Zeilen, die bis 'tag' erschienen waren."""
     if isinstance(quelle, VintageReihe):
@@ -368,7 +370,7 @@ def pruefe_makro_lookahead(merkmal_bauen: Callable[[dict], pd.Series], reihen: d
     fehler = []
     for i in kandidaten:
         t = gueltig[i]
-        teil = merkmal_bauen({n: _archiv_bis(r, t) for n, r in reihen.items()})
+        teil = merkmal_bauen({n: archiv_bis(r, t) for n, r in reihen.items()})
         a = np.atleast_1d(np.asarray(voll.loc[t], dtype=float))
         b = (np.atleast_1d(np.asarray(teil.loc[t], dtype=float)) if t in teil.index
              else np.full_like(a, np.nan))

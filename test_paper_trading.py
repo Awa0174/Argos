@@ -3,7 +3,10 @@ Tests fuer paper_trading_mt5.py OHNE MetaTrader: ein nachgebautes "Fake-MT5" spi
 Start:  python -m unittest test_paper_trading.py -v
 Prueft die Logik (Demo-Pflicht, Lots, Stops, Risiko-Schicht), nicht die echte Verbindung.
 """
+import contextlib
 import datetime as dt
+import io
+import json
 import os
 import tempfile
 import unittest
@@ -11,8 +14,21 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 
 import numpy as np
+import pandas as pd
 
 import paper_trading_mt5 as pt
+import regeln as rg
+
+
+def regeln_attrappe(investiert, regeln=("SMA 200 (SPY)",)):
+    """Ersetzt die Regel-Zentrale: alle Symbole bekommen dieselbe Entscheidung."""
+    def frage(symbole):
+        text = {True: "1 von 1 freigegebenen Regeln sagen investiert", False: "0 von 1 freigegebenen Regeln "
+                "sagen investiert", None: "Regel ohne aktuelle Daten"}[investiert]
+        stimmen = [{"regel": "21 Multi-Timeframe", "bereich": "Gold-Signale", "ziel": "GLD", "mt5": "XAUUSD",
+                    "freigegeben": False, "gewicht": 1.0, "datum": dt.datetime(2026, 11, 19), "fehler": ""}]
+        return {s: rg.Entscheidung(s, investiert, text, list(regeln)) for s in symbole}, stimmen
+    return frage
 
 
 class FakeMT5:
@@ -70,10 +86,15 @@ class TestPaperTrading(unittest.TestCase):
         pt.ORDNER = Path(self.ordner.name)
         pt.ZUSTAND = pt.ORDNER / "paper_zustand.json"
         pt.SYMBOLE = {"US500": "Aktien USA"}
+        self.alt_frage = pt.regel_entscheidungen
 
     def tearDown(self):
         pt.ORDNER, pt.ZUSTAND, pt.mt5 = self.alt_ordner, self.alt_zustand, None
+        pt.regel_entscheidungen = self.alt_frage
         self.ordner.cleanup()
+
+    def regeln(self, investiert, **k):
+        pt.regel_entscheidungen = regeln_attrappe(investiert, **k)
 
     def test_echtgeldkonto_wird_verweigert(self):
         pt.mt5 = FakeMT5(demo=False)
@@ -82,6 +103,7 @@ class TestPaperTrading(unittest.TestCase):
         self.assertIn("KEIN Demokonto", str(e.exception))
 
     def test_trockenlauf_sendet_nichts(self):
+        self.regeln(True)
         pt.mt5 = f = FakeMT5(trend=+1)
         aktionen = pt.tageslauf(handeln=False, heute=dt.date.today())
         self.assertEqual(f.gesendet, [])
@@ -89,6 +111,7 @@ class TestPaperTrading(unittest.TestCase):
         self.assertFalse((pt.ORDNER / "paper_protokoll.csv").exists())
 
     def test_kauf_mit_stop_und_risiko_groesse(self):
+        self.regeln(True)
         pt.mt5 = f = FakeMT5(trend=+1)
         pt.tageslauf(handeln=True, heute=dt.date.today())
         self.assertEqual(len(f.gesendet), 1)
@@ -104,6 +127,7 @@ class TestPaperTrading(unittest.TestCase):
     def test_abwaertstrend_kein_kauf_offene_position_schliessen(self):
         pos = NS(symbol="US500", magic=pt.MAGIC, volume=0.5, price_open=4000, sl=3800, tp=0,
                  price_current=3000, ticket=7)
+        self.regeln(False)
         pt.mt5 = f = FakeMT5(trend=-1, positionen=[pos])
         pt.tageslauf(handeln=True, heute=dt.date.today())
         self.assertEqual(len(f.gesendet), 1)
@@ -112,12 +136,14 @@ class TestPaperTrading(unittest.TestCase):
 
     def test_fremde_positionen_werden_ignoriert(self):
         fremd = NS(symbol="US500", magic=999, volume=1, price_open=1, sl=0, tp=0, price_current=1, ticket=1)
+        self.regeln(False)
         pt.mt5 = f = FakeMT5(trend=-1, positionen=[fremd])
         pt.tageslauf(handeln=True, heute=dt.date.today())
         self.assertEqual(f.gesendet, [])
 
     def test_notaus_datei_blockiert_kauf(self):
         (Path(self.ordner.name) / "NOTAUS.txt").write_text("Test", encoding="utf-8")
+        self.regeln(True)
         pt.mt5 = f = FakeMT5(trend=+1)
         aktionen = pt.tageslauf(handeln=True, heute=dt.date.today())
         self.assertEqual(f.gesendet, [])
@@ -125,6 +151,7 @@ class TestPaperTrading(unittest.TestCase):
 
     def test_status_zeile_erklaert_warum_nichts_passiert(self):
         import contextlib, io
+        self.regeln(False)
         pt.mt5 = FakeMT5(trend=-1)
         puffer = io.StringIO()
         with contextlib.redirect_stdout(puffer):
@@ -132,8 +159,262 @@ class TestPaperTrading(unittest.TestCase):
         text = puffer.getvalue()
         self.assertEqual(aktionen, [])
         self.assertIn("Status je Symbol:", text)
-        self.assertIn("unter SMA200", text)
+        self.assertIn("0 von 1 freigegebenen Regeln", text)
         self.assertIn("kein Einstieg", text)
+        self.assertIn("Schattenregeln", text)
+
+    def test_unklare_lage_kauft_nicht_und_schliesst_nicht(self):
+        pos = NS(symbol="US500", magic=pt.MAGIC, volume=0.5, price_open=4000, sl=3800, tp=0,
+                 price_current=3000, ticket=7)
+        self.regeln(None)
+        pt.mt5 = f = FakeMT5(trend=-1, positionen=[pos])
+        pt.tageslauf(handeln=True, heute=dt.date.today())
+        self.assertFalse(any(o.get("type") == f.ORDER_TYPE_SELL for o in f.gesendet))
+        pt.mt5 = f = FakeMT5(trend=+1)
+        self.assertEqual([a for a in pt.tageslauf(handeln=True, heute=dt.date.today()) if a["aktion"] == "KAUF"], [])
+
+    def test_regel_zentrale_kaputt_heisst_nichts_tun(self):
+        def kaputt(symbole):
+            raise RuntimeError("kein Netz")
+        pt.regel_entscheidungen = kaputt
+        pt.mt5 = f = FakeMT5(trend=+1)
+        pt.tageslauf(handeln=True, heute=dt.date.today())
+        self.assertEqual(f.gesendet, [])
+
+    def test_ausgefallene_datenquelle_schliesst_keine_position(self):
+        """Die echte Frage an die Regel-Zentrale, aber die Datenquelle der freigegebenen Regel faellt aus."""
+        def kein_netz(demo):
+            raise ConnectionError("Yahoo nicht erreichbar")
+        eintrag = {"freigegeben": True, "ziel": "SPY", "mt5": "US500", "handelbar": True, "params": {"sma": 200}}
+        alt = rg.freigabe_laden, dict(rg.QUELLEN)
+        rg.freigabe_laden = lambda *a, **k: {"geprueft_am": "2026-11-19T10:00", "regeln": {"SMA 200 (SPY)": eintrag}}
+        rg.QUELLEN.clear()
+        rg.QUELLEN["Grundregel"] = kein_netz
+        try:
+            entscheidungen, stimmen = pt.regel_entscheidungen(["US500"])
+            self.assertEqual(stimmen, [])
+            self.assertIsNone(entscheidungen["US500"].investiert)
+            pos = NS(symbol="US500", magic=pt.MAGIC, volume=0.5, price_open=4000, sl=3800, tp=0,
+                     price_current=4100, ticket=7)
+            pt.mt5 = f = FakeMT5(trend=+1, positionen=[pos])
+            pt.tageslauf(handeln=True, heute=dt.date.today())
+            self.assertFalse(any(o.get("type") == f.ORDER_TYPE_SELL for o in f.gesendet))
+        finally:
+            rg.freigabe_laden = alt[0]
+            rg.QUELLEN.clear()
+            rg.QUELLEN.update(alt[1])
+
+    def test_verfallene_freigabe_stimmt_abends_nicht_mehr_mit(self):
+        """Der Abendlauf laesst eine Freigabe selbst verfallen, auch wenn kein Gesamt-Lauf mehr laeuft."""
+        import contextlib, io
+
+        def frage(tage_her):
+            tag = (dt.date.today() - dt.timedelta(days=tage_her)).isoformat()
+            eintrag = {"freigegeben": True, "ziel": "GLD", "mt5": "XAUUSD", "handelbar": True,
+                       "params": {"sma": 200}, "nicht_neu_geprueft_seit": tag}
+            rg.freigabe_laden = lambda *a, **k: {"geprueft_am": tag + "T10:00", "regeln": {"SMA 200 (GLD)": eintrag}}
+            puffer = io.StringIO()
+            with contextlib.redirect_stdout(puffer):
+                entscheidungen, stimmen = pt.regel_entscheidungen(["XAUUSD"])
+            return entscheidungen["XAUUSD"], stimmen, puffer.getvalue()
+
+        alt = rg.freigabe_laden, dict(rg.QUELLEN)
+        rg.QUELLEN.clear()
+        rg.QUELLEN["Grundregel"] = lambda demo: rg._grundregel(True)
+        try:
+            e, stimmen, text = frage(60)
+            self.assertIs(e.investiert, False)
+            self.assertEqual(e.text, "keine freigegebene Regel")
+            self.assertFalse(any(z["freigegeben"] for z in stimmen if z["regel"] == "SMA 200 (GLD)"))
+            self.assertIn("Freigabe verfallen", text)
+            self.assertIn("60 Tage alt", text)
+            # Innerhalb der Frist zaehlt die Freigabe noch (die Demo-Kurse sind alt, also 'unklar' statt 'raus')
+            e, stimmen, text = frage(10)
+            self.assertNotEqual(e.text, "keine freigegebene Regel")
+            self.assertTrue(any(z["freigegeben"] for z in stimmen if z["regel"] == "SMA 200 (GLD)"))
+            self.assertNotIn("verfallen", text)
+            self.assertNotIn("Tage alt", text)
+        finally:
+            rg.freigabe_laden = alt[0]
+            rg.QUELLEN.clear()
+            rg.QUELLEN.update(alt[1])
+
+    def test_im_holdout_durchgefallene_regel_stimmt_abends_nicht_mit_auch_wenn_die_liste_es_nicht_weiss(self):
+        """Fund der zweiten Gegenpruefung: Bricht die Schlusspruefung zwischen Tresor und Freigabe-Liste ab,
+        stand die durchgefallene Regel weiter als freigegeben in der Liste, und der Abendlauf hat sie
+        gehandelt. Jetzt schaut der Abendlauf selbst in den Tresor."""
+        import contextlib, io, tempfile
+        from pathlib import Path
+
+        import validierung as v
+
+        heute = dt.date.today().isoformat()
+        eintrag = {"freigegeben": True, "ziel": "GLD", "mt5": "XAUUSD", "handelbar": True, "params": {"sma": 200}}
+        alt = rg.freigabe_laden, dict(rg.QUELLEN), rg.ORDNER
+        rg.freigabe_laden = lambda *a, **k: {"geprueft_am": heute + "T10:00", "regeln": {"SMA 200 (GLD)": eintrag}}
+        rg.QUELLEN.clear()
+        rg.QUELLEN["Grundregel"] = lambda demo: rg._grundregel(True)
+        try:
+            with tempfile.TemporaryDirectory() as ordner:
+                rg.ORDNER = Path(ordner)
+
+                def frage():
+                    puffer = io.StringIO()
+                    with contextlib.redirect_stdout(puffer):
+                        entscheidungen, stimmen = pt.regel_entscheidungen(["XAUUSD"])
+                    return entscheidungen["XAUUSD"], stimmen, puffer.getvalue()
+
+                e, stimmen, text = frage()                       # ohne Tresor: die Freigabe zaehlt
+                self.assertTrue(any(z["freigegeben"] for z in stimmen if z["regel"] == "SMA 200 (GLD)"))
+                self.assertNotIn("Holdout", text)
+                v.HoldoutTresor(Path(ordner) / rg.TRESOR).oeffnen("SMA 200 (GLD)", {"sma": 200}, "2024-01-02", {
+                    "tuer": rg.TUER, "am": "2026-11-20 12:00", "sharpe": 0.1, "bestanden": False})
+                e, stimmen, text = frage()
+                self.assertIs(e.investiert, False)
+                self.assertEqual(e.text, "keine freigegebene Regel")
+                self.assertFalse(any(z["freigegeben"] for z in stimmen if z["regel"] == "SMA 200 (GLD)"))
+                self.assertIn("In der Schlusspruefung (Holdout) durchgefallen", text)
+                # Ein beschaedigter Tresor haelt den Abendlauf nicht auf, wird aber gemeldet
+                (Path(ordner) / rg.TRESOR).write_text("{kaputt", encoding="utf-8")
+                e, stimmen, text = frage()
+                self.assertIn("ist nicht lesbar", text)
+                self.assertTrue(any(z["freigegeben"] for z in stimmen if z["regel"] == "SMA 200 (GLD)"))
+        finally:
+            rg.freigabe_laden, rg.ORDNER = alt[0], alt[2]
+            rg.QUELLEN.clear()
+            rg.QUELLEN.update(alt[1])
+
+    def _position(self, **k):
+        return NS(**{**dict(symbol="US500", magic=pt.MAGIC, volume=0.5, price_open=4000, sl=3800, tp=0,
+                            price_current=4100, ticket=7), **k})
+
+    def _status(self, **k):
+        import contextlib, io
+        puffer = io.StringIO()
+        with contextlib.redirect_stdout(puffer):
+            aktionen = pt.tageslauf(**k)
+        return aktionen, puffer.getvalue()
+
+    def test_selbst_verkaufte_position_gilt_nicht_als_ausgestoppt(self):
+        """Die Regeln sagen 'raus', der Abendlauf verkauft selbst. Sagen sie am naechsten Abend wieder
+        'investiert', muss gekauft werden: Ein eigener Verkauf ist kein Stop."""
+        self.regeln(False)
+        pt.mt5 = f = FakeMT5(trend=+1, positionen=[self._position()])
+        pt.tageslauf(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertEqual([o["type"] for o in f.gesendet], [f.ORDER_TYPE_SELL])
+        zustand = json.loads(pt.ZUSTAND.read_text(encoding="utf-8"))
+        self.assertEqual(zustand["offen"], [])                      # verkauft, also nicht mehr offen
+        self.regeln(True)
+        pt.mt5 = f = FakeMT5(trend=+1)                              # naechster Abend: keine Position mehr
+        aktionen = pt.tageslauf(handeln=True, heute=dt.date(2026, 11, 20))
+        self.assertEqual([a["aktion"] for a in aktionen], ["KAUF"])
+        self.assertEqual([o["type"] for o in f.gesendet], [f.ORDER_TYPE_BUY])
+
+    def test_echter_stop_sperrt_weiter_den_wiedereinstieg(self):
+        """Gegenprobe: Verschwindet eine Position OHNE unseren Verkauf (Stop beim Broker), bleibt die
+        Sperre: kein neuer Kauf, bis die Regeln einmal 'raus' gesagt haben."""
+        self.regeln(True)
+        pt.mt5 = FakeMT5(trend=+1)
+        pt.tageslauf(handeln=True, heute=dt.date(2026, 11, 19))     # kauft
+        self.assertEqual(json.loads(pt.ZUSTAND.read_text(encoding="utf-8"))["offen"], ["US500"])
+        pt.mt5 = f = FakeMT5(trend=+1)                              # naechster Abend: Position ist weg
+        aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 20))
+        self.assertEqual((aktionen, f.gesendet), ([], []))
+        self.assertIn("wurde ausgestoppt", text)
+        self.regeln(False)                                          # Regeln sagen einmal 'raus' ...
+        pt.mt5 = FakeMT5(trend=+1)
+        pt.tageslauf(handeln=True, heute=dt.date(2026, 11, 21))
+        self.regeln(True)                                           # ... danach darf wieder gekauft werden
+        pt.mt5 = f = FakeMT5(trend=+1)
+        self.assertEqual([a["aktion"] for a in pt.tageslauf(handeln=True, heute=dt.date(2026, 11, 22))], ["KAUF"])
+
+    def test_abgelehnter_verkauf_bleibt_als_offen_gemerkt(self):
+        class Lehnt_ab(FakeMT5):
+            def order_send(self, anfrage):
+                self.gesendet.append(anfrage)
+                return NS(retcode=10006, comment="rejected", price=0)
+        self.regeln(False)
+        pt.mt5 = Lehnt_ab(trend=+1, positionen=[self._position()])
+        _, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertEqual(json.loads(pt.ZUSTAND.read_text(encoding="utf-8"))["offen"], ["US500"])
+        self.assertIn("NICHT ausgefuehrt", text)
+
+    def test_zustand_ist_gespeichert_auch_wenn_ein_protokoll_nicht_schreibbar_ist(self):
+        """Datei in Excel offen oder kaputt: Das Mitschreiben darf den Lauf nicht abbrechen. Die Order ist
+        dann schon beim Broker. Ohne gespeicherten Zustand wuerde morgen ein Stop nicht erkannt."""
+        for kaputt in ("paper_protokoll.csv", pt.STIMMEN_DATEI, "paper_konto.csv"):
+            with self.subTest(datei=kaputt):
+                for alt in pt.ORDNER.iterdir():
+                    alt.rmdir() if alt.is_dir() else alt.unlink()
+                (pt.ORDNER / kaputt).mkdir()                        # ein Ordner statt der Datei: Schreiben scheitert
+                self.regeln(True)
+                pt.mt5 = f = FakeMT5(trend=+1)
+                aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+                self.assertEqual([a["aktion"] for a in aktionen], ["KAUF"])
+                self.assertEqual(len(f.gesendet), 1)
+                self.assertEqual(json.loads(pt.ZUSTAND.read_text(encoding="utf-8"))["offen"], ["US500"])
+                self.assertIn(f"WARNUNG: {kaputt}", text)
+                if kaputt == pt.STIMMEN_DATEI:                   # die Stimmen des Abends sind nicht verloren
+                    nachtrag = rg.nachtrag_datei(pt.ORDNER / kaputt)
+                    self.assertEqual(len(rg.protokoll_zeilen(nachtrag)[1]), 1)
+                    self.assertIn(f"stehen in {nachtrag.name}", text)
+
+    def test_kontostand_wird_angehaengt_und_der_letzte_eintrag_des_tages_zaehlt(self):
+        pt.konto_merken(dt.date(2026, 9, 1), 10000.0)
+        pt.konto_merken(dt.date(2026, 9, 2), 10050.5)
+        reihe = pt.konto_merken(dt.date(2026, 9, 2), 10060.25)            # zweiter Lauf am selben Tag
+        self.assertEqual(reihe.to_dict(), {pd.Timestamp("2026-09-01"): 10000.0, pd.Timestamp("2026-09-02"): 10060.25})
+        text = (pt.ORDNER / pt.KONTO_DATEI).read_text(encoding="utf-8")
+        self.assertEqual(text.splitlines()[:2], ["datum;equity", "2026-09-01;10000.0"])
+        self.assertEqual(len(text.splitlines()), 4)                       # nur angehaengt, nichts umgeschrieben
+
+    def test_in_excel_gespeichertes_konto_wird_richtig_gelesen(self):
+        """Fund der zweiten Gegenpruefung (mittel): '01.09.2026' wurde als Monat.Tag gelesen. Aus dem
+        1. September wurde der 9. Januar, ohne jede Meldung; mit einem Tag nach dem 12. stuerzte das
+        Mitschreiben ab, und der Verfalls-Check fiel jeden Abend aus."""
+        datei = pt.ORDNER / pt.KONTO_DATEI
+        datei.write_bytes("\ufeffdatum;equity\r\n01.09.2026;10000,5\r\n02.09.2026;10.012,37\r\n"
+                          "14.09.2026;10100.0\r\n9/15/2026;10200\r\n16.09.2026;abc\r\n".encode("utf-8"))
+        reihe = pt.konto_lesen()
+        self.assertEqual(reihe.to_dict(), {pd.Timestamp("2026-09-01"): 10000.5, pd.Timestamp("2026-09-02"): 10012.37,
+                                           pd.Timestamp("2026-09-14"): 10100.0})
+        self.assertEqual(reihe.attrs["unlesbar"], 2)                      # nicht geraten, aber gezaehlt
+        aus = io.StringIO()
+        with contextlib.redirect_stdout(aus):
+            neu = pt.konto_merken(dt.date(2026, 9, 17), 10300.0)
+        self.assertEqual(neu.index[-1], pd.Timestamp("2026-09-17"))
+        self.assertIn("2 Zeile(n) von paper_konto.csv lassen sich nicht lesen", aus.getvalue())
+        self.assertIn(b"9/15/2026;10200", datei.read_bytes())             # die alte Zeile bleibt, wie sie ist
+
+    def test_konto_mit_halber_zeile_nach_einem_abbruch(self):
+        datei = pt.ORDNER / pt.KONTO_DATEI
+        datei.write_bytes(b"datum;equity\n2026-09-01;10000.0\n2026-09-0")
+        reihe = pt.konto_merken(dt.date(2026, 9, 3), 10020.0)
+        self.assertEqual(list(reihe.index), [pd.Timestamp("2026-09-01"), pd.Timestamp("2026-09-03")])
+
+    def test_konto_mit_fremder_kopfzeile_gibt_eine_deutsche_meldung(self):
+        (pt.ORDNER / pt.KONTO_DATEI).write_text("Spalte1;Spalte2\nx;y\n", encoding="utf-8")
+        with self.assertRaises(ValueError) as fehler:
+            pt.konto_lesen()
+        self.assertIn("erwartete Kopfzeile", str(fehler.exception))
+
+    def test_handels_protokoll_eine_zeile_je_aktion(self):
+        aktion = {"zeit": "2026-09-01 22:15", "symbol": "US500", "aktion": "KAUF", "lots": 0.1, "kurs": 5000.0,
+                  "stop": 4900.0, "info": "Zeile 1\nZeile 2; mit Semikolon"}
+        pt.protokoll([aktion])
+        pt.protokoll([dict(aktion, aktion="VERKAUF")])
+        kopf, zeilen, kaputt = rg.protokoll_zeilen(pt.ORDNER / "paper_protokoll.csv")
+        self.assertEqual((kopf, kaputt), (pt.PROTOKOLL_SPALTEN, []))
+        self.assertEqual([(z[2], z[6]) for z in zeilen], [("KAUF", "Zeile 1 Zeile 2; mit Semikolon"),
+                                                          ("VERKAUF", "Zeile 1 Zeile 2; mit Semikolon")])
+        with self.assertRaises(ValueError):
+            pt.protokoll([dict(aktion, fremd=1)])
+
+    def test_stimmen_werden_beim_handeln_mitgeschrieben(self):
+        self.regeln(True)
+        pt.mt5 = FakeMT5(trend=+1)
+        pt.tageslauf(handeln=True, heute=dt.date.today())
+        self.assertTrue((pt.ORDNER / pt.STIMMEN_DATEI).exists())
 
     def test_lots_runden(self):
         info = NS(volume_step=0.01, volume_min=0.01, volume_max=50)

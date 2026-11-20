@@ -148,11 +148,7 @@ Unter 10 Ereignissen ist auch ein „auffälliges" Ergebnis kaum belastbar. Das 
 
 ## Wie lese ich das Ergebnis?
 
-Wie bei den Gold-Signalen: Jede Strategie durchläuft Zukunfts-Test, Walk-Forward (4 Jahre lernen, 1 Jahr testen), doppelte Kosten, Vergleich mit „Ziel halten", Zufalls-Timing-Test und am Ende den Deflated-Sharpe-Test über **alle** Varianten. „Kandidat" heißt nur: lohnt Paper Trading. Die letzten 20 % der Zeit bleiben weggeschlossen. Den Holdout öffnest du **einmal** pro Signal:
-
-```powershell
-python -m alternativ.starten --holdout "76b Oel-Knappheit (USO)"
-```
+Wie bei den Gold-Signalen: Jede Strategie durchläuft Zukunfts-Test, Walk-Forward (4 Jahre lernen, 1 Jahr testen), doppelte Kosten, Vergleich mit „Ziel halten", Zufalls-Timing-Test und am Ende den Deflated-Sharpe-Test über **alle** Varianten. „Kandidat" heißt nur: lohnt Paper Trading. Die letzten 20 % der Zeit bleiben weggeschlossen. Seit dem 20.11.2026 gibt es dafür nur noch **eine Tür**, und zwar für alle Regeln dieselbe: `python regeln_pruefen.py --holdout "Regelname"`. Sie geht nur für Regeln auf, die alle fünf Prüfungen bestanden haben, und für jede Regel nur einmal (siehe `ANLEITUNG_REGELN.md`, Abschnitt „Die Schlussprüfung“). Der Schalter `--holdout` von `alternativ.starten` läuft deshalb nur noch zusammen mit `--demo` (Funktionstest mit künstlichen Daten).
 
 Mit den künstlichen Daten aus `--demo` darf **kein** Signal ein echter Kandidat sein (sie enthalten keinen Zusammenhang). Ein Test baut absichtlich einen Zusammenhang ein und prüft, dass die Validierung ihn dann findet.
 

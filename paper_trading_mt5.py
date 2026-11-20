@@ -2,10 +2,14 @@
 17  Paper Trading Laboratory - ueber dein MetaTrader-5-DEMOkonto
 ==============================================================
 
-Dieselbe SMA-Regel wie im Backtest, aber jetzt mit echten Kursen, echten Spreads und
-echter Order-Abwicklung, nur mit Spielgeld. Jede Order laeuft durch risiko.py.
+Gehandelt wird nur, was die Regel-Zentrale (regeln.py) FREIGEGEBEN hat: Eine Regel muss vorher
+in  python regeln_pruefen.py  alle fuenf Pruefungen bestehen. Nicht freigegebene Regeln rechnen
+trotzdem jeden Tag mit und werden in regeln_stimmen.csv mitgeschrieben (Schattenbetrieb).
+Gibt es fuer ein Symbol keine freigegebene Regel, wird dort nichts Neues gekauft und eine eigene
+offene Position geschlossen. Jede Order laeuft durch risiko.py.
 
 Voraussetzungen (einmalig):
+  0. python regeln_pruefen.py   (schreibt regeln_freigabe.json; danach etwa einmal im Monat wiederholen)
   1. MetaTrader 5 ist geoeffnet und mit dem DEMOkonto eingeloggt.
   2. In MT5: Extras -> Optionen -> Expert Advisors -> "Algorithmischen Handel erlauben" anhaken
      und oben in der Leiste den Knopf "Algo Trading" einschalten (gruen).
@@ -23,7 +27,6 @@ Sicherheit: Liegt eine Datei NOTAUS.txt im Ordner, wird nichts Neues eroeffnet (
 """
 from __future__ import annotations
 
-import csv
 import datetime as dt
 import json
 import math
@@ -35,6 +38,7 @@ import pandas as pd
 
 from risiko import (Order, Position, RisikoEinstellungen, RisikoManager, atr,
                     lade_termine)
+import regeln as rg
 import validierung as v
 from vorhersagen import VorhersageGedaechtnis
 
@@ -45,8 +49,9 @@ SYMBOLE = {
     "US500": "Aktien USA",       # S&P 500 (oft auch "SPX500", "US500.cash", "USA500")
     "XAUUSD": "Rohstoffe",       # Gold
 }
-SMA_TAGE = 200
-STRATEGIE = "SMA200"
+SMA_TAGE = 200                   # nur noch fuer die Mindest-Datenmenge und den Verfalls-Check
+STRATEGIE = "REGELN"             # Name fuer die Risiko-Schicht (Exposure-Budget je Strategie)
+STIMMEN_DATEI = "regeln_stimmen.csv"
 MAGIC = 200200                   # Kennzahl: so erkennt das Programm SEINE Positionen
 MAX_ABWEICHUNG_PUNKTE = 50       # akzeptierte Kursabweichung bei Ausfuehrung (in Punkten)
 VORHERSAGE_TAGE = 20             # 18: jeder Einstieg wird als Vorhersage "in 20 Handelstagen hoeher" gespeichert
@@ -142,7 +147,8 @@ def zustand_laden(risiko: RisikoManager) -> dict:
 
 
 def zustand_speichern(risiko: RisikoManager, offen: list[str], ausgestoppt: list[str]):
-    ZUSTAND.write_text(json.dumps({
+    """In einem Schritt schreiben (erst Nachbardatei, dann umbenennen): nie eine halbe Datei."""
+    v.schreibe_sicher(ZUSTAND, json.dumps({
         "hoechststand": risiko.hoechststand,
         "letzter_kontostand": risiko.letzter_kontostand,
         "letztes_datum": str(risiko.letztes_datum) if risiko.letztes_datum else None,
@@ -150,28 +156,65 @@ def zustand_speichern(risiko: RisikoManager, offen: list[str], ausgestoppt: list
         "dd_gesperrt": risiko.dd_gesperrt,
         "tagesverlust_sperre_bis": str(risiko.tagesverlust_sperre_bis) if risiko.tagesverlust_sperre_bis else None,
         "offen": sorted(offen), "ausgestoppt": sorted(ausgestoppt),
-    }, indent=2), encoding="utf-8")
+    }, indent=2))
+
+
+PROTOKOLL_SPALTEN = ["zeit", "symbol", "aktion", "lots", "kurs", "stop", "info"]
+KONTO_DATEI = "paper_konto.csv"
+KONTO_SPALTEN = ["datum", "equity"]
 
 
 def protokoll(zeilen: list[dict]):
-    datei = ORDNER / "paper_protokoll.csv"
-    neu = not datei.exists()
-    with open(datei, "a", encoding="utf-8", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=["zeit", "symbol", "aktion", "lots", "kurs", "stop", "info"],
-                           delimiter=";")
-        if neu:
-            w.writeheader()
-        w.writerows(zeilen)
+    """Die Aktionen des Abends an paper_protokoll.csv haengen (eine Zeile je Aktion)."""
+    fremd = sorted({k for z in zeilen for k in z} - set(PROTOKOLL_SPALTEN))
+    if fremd:
+        raise ValueError(f"Unbekannte Spalte(n) fuer paper_protokoll.csv: {', '.join(fremd)}")
+    rg.protokoll_anhaengen(ORDNER / "paper_protokoll.csv",
+                           [[" ".join(str(z.get(s_, "")).split()) if s_ == "info" else z.get(s_, "")
+                             for s_ in PROTOKOLL_SPALTEN] for z in zeilen], PROTOKOLL_SPALTEN)
 
 
-def konto_merken(datum: dt.date, equity: float):
-    datei = ORDNER / "paper_konto.csv"
-    alt = pd.read_csv(datei, sep=";", parse_dates=["datum"]) if datei.exists() else \
-        pd.DataFrame(columns=["datum", "equity"])
-    alt = alt[alt["datum"].astype(str).str[:10] != str(datum)]
-    neu = pd.concat([alt, pd.DataFrame([{"datum": pd.Timestamp(datum), "equity": equity}])])
-    neu.to_csv(datei, sep=";", index=False)
-    return neu.set_index("datum")["equity"]
+def konto_lesen(datei: Path | None = None) -> pd.Series:
+    """paper_konto.csv als Reihe: Tag -> Kontostand, nach Tagen geordnet. Steht ein Tag mehrfach da,
+    zaehlt die letzte Zeile.
+
+    Gelesen werden nur die festen Schreibweisen JJJJ-MM-TT und TT.MM.JJJJ (so schreibt ein deutsches
+    Excel beim Speichern). Geraten wird nie: pandas wuerde '01.09.2026' sonst still als 9. Januar lesen.
+    Zeilen, die sich nicht lesen lassen, fallen weg; wie viele, steht in  .attrs["unlesbar"]."""
+    datei = Path(datei) if datei is not None else ORDNER / KONTO_DATEI
+    leer = pd.Series([], index=pd.DatetimeIndex([], name="datum"), name="equity", dtype=float)
+    leer.attrs["unlesbar"] = 0
+    if not datei.exists():
+        return leer
+    kopf, zeilen, kaputt = rg.protokoll_zeilen(datei)
+    if not kopf:
+        return leer
+    fehlt = [s_ for s_ in KONTO_SPALTEN if s_ not in kopf]
+    if fehlt:
+        raise ValueError(f"{datei.name} hat nicht mehr die erwartete Kopfzeile (es fehlt: {', '.join(fehlt)}). "
+                         "Wurde die Datei in einem anderen Programm veraendert und gespeichert (z. B. Excel)?")
+    roh = pd.DataFrame(zeilen, columns=kopf, dtype=object)
+    tag, _ = rg.protokoll_zeit(roh["datum"], rg.DATUM_FORMATE + rg.ZEIT_FORMATE)
+    stand = rg.protokoll_zahl(roh["equity"])
+    gut = tag.notna() & stand.notna()
+    reihe = pd.Series(stand[gut].to_numpy(dtype=float), index=pd.DatetimeIndex(tag[gut].dt.normalize(), name="datum"),
+                      name="equity")
+    reihe = reihe[~reihe.index.duplicated(keep="last")].sort_index()
+    reihe.attrs["unlesbar"] = len(kaputt) + int((~gut).sum())
+    return reihe
+
+
+def konto_merken(datum: dt.date, equity: float) -> pd.Series:
+    """Den Kontostand des Abends an paper_konto.csv haengen. Es wird nur angehaengt, nie die ganze Datei
+    neu geschrieben: Ein Abbruch oder eine veraenderte alte Zeile kostet so nie die bisherigen Tage.
+    Rueckgabe: die ganze Reihe (siehe konto_lesen)."""
+    datei = ORDNER / KONTO_DATEI
+    rg.protokoll_anhaengen(datei, [[f"{pd.Timestamp(datum):%Y-%m-%d}", repr(float(equity))]], KONTO_SPALTEN)
+    reihe = konto_lesen(datei)
+    if reihe.attrs.get("unlesbar"):
+        print(f"\n  HINWEIS: {reihe.attrs['unlesbar']} Zeile(n) von {KONTO_DATEI} lassen sich nicht lesen und "
+              "zaehlen nicht mit. Wurde die Datei in Excel gespeichert? Bitte nur ansehen, nie speichern.")
+    return reihe
 
 
 # ---- Order senden -------------------------------------------------------------
@@ -185,6 +228,46 @@ def senden(anfrage: dict, handeln: bool, risiko: RisikoManager):
         risiko.fehler_melden(f"{anfrage['symbol']}: Order abgelehnt, Code {ergebnis.retcode} {ergebnis.comment}")
         return None
     return ergebnis
+
+
+# ---- Regeln fragen ------------------------------------------------------------
+def regel_entscheidungen(symbole: list[str]) -> tuple[dict, list[dict]]:
+    """Fragt die Regel-Zentrale: Was sagen die FREIGEGEBENEN Regeln heute je Symbol?
+    Rueckgabe: ({symbol: Entscheidung}, alle Stimmen inkl. Schattenregeln).
+    Tests ersetzen diese Funktion durch eine Attrappe."""
+    freigabe = rg.freigabe_laden()
+    if not freigabe:
+        print("  HINWEIS: regeln_freigabe.json fehlt. Erst  python regeln_pruefen.py  starten.")
+        print("           Bis dahin ist keine Regel freigegeben: es wird nichts Neues gekauft.")
+    elif freigabe.get("kuenstlich"):
+        print("  HINWEIS: regeln_freigabe.json stammt aus einem --demo-Lauf und wird ignoriert.")
+        freigabe = {}
+    else:
+        print(f"  Freigabe-Liste vom {freigabe.get('geprueft_am', '?')}")
+        alter = rg.tage_seit(freigabe.get("geprueft_am"))
+        if alter is not None and alter > rg.WARN_ALTER_FREIGABE_TAGE:
+            print(f"  HINWEIS: Die Freigabe-Liste ist {alter} Tage alt. Bitte neu pruefen:  python regeln_pruefen.py")
+        # Eine Freigabe, die nur stehen blieb, weil die Regel nicht pruefbar war, verfaellt nach 45 Tagen -
+        # auch wenn seither kein Gesamt-Lauf mehr lief
+        freigabe, verfallen = rg.freigabe_heute(freigabe)
+        if verfallen:
+            print(f"  ACHTUNG: Freigabe verfallen (seit ueber {rg.MAX_TAGE_OHNE_PRUEFUNG} Tagen nicht neu geprueft): "
+                  f"{', '.join(verfallen)}")
+            print("           Diese Regeln stimmen nicht mehr mit. Neu pruefen:  python regeln_pruefen.py")
+        # Wer in der Schlusspruefung (Holdout) durchgefallen ist, handelt nicht - auch wenn die Liste das
+        # noch nicht weiss, weil die Schlusspruefung vor dem zweiten Speicherschritt abgebrochen ist
+        freigabe, gesperrt = rg.holdout_sperren(freigabe)
+        if gesperrt:
+            print(f"  ACHTUNG: In der Schlusspruefung (Holdout) durchgefallen, stimmt nicht mehr mit: "
+                  f"{', '.join(gesperrt)}")
+            print("           Die Freigabe-Liste wusste das noch nicht. Nachtragen:  python regeln_pruefen.py")
+    regeln, hinweise = rg.sammeln()
+    for h in hinweise:
+        if h.regeln == "alle":                       # ein ganzer Bereich konnte nicht geladen werden
+            print(f"  HINWEIS: Bereich {h.bereich} konnte nicht geladen werden ({h.grund})")
+    stimmen = rg.stimmen_heute(regeln, freigabe)
+    # Fehlt eine Regel, die abstimmen muesste (Quelle ausgefallen), wird ihr Symbol "unklar" statt "raus"
+    return rg.entscheiden(stimmen, symbole, rg.erwartete_regeln(freigabe)), stimmen
 
 
 # ---- Ein Tageslauf ------------------------------------------------------------
@@ -230,14 +313,25 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
             w = geld_pro_kurspunkt(infos[s])
             positionen[s] = Position(s, p.volume, p.price_open * w, p.sl * w,
                                      SYMBOLE[s], STRATEGIE, kurs=p.price_current * w)
+    try:
+        entscheidungen, stimmen = regel_entscheidungen(list(kerzen))
+    except Exception as e:                           # noqa: BLE001 - lieber nichts tun als falsch handeln
+        print(f"  Regel-Zentrale nicht erreichbar ({type(e).__name__}: {e}) -> heute nichts Neues")
+        entscheidungen, stimmen = {}, []
     closes = pd.DataFrame({s: k["Close"] for s, k in kerzen.items()}).dropna()
     korrelationen = closes.pct_change().tail(risiko.e.korrelation_tage).corr() if len(closes) else None
+
+    def merken():
+        """Zustand sofort festhalten. Er entscheidet morgen, ob eine fehlende Position ein Stop war, und
+        traegt die Sperren der Risiko-Schicht. Deshalb nach JEDER ausgefuehrten Order, nicht erst am Ende:
+        Bricht der Lauf danach ab, ist die Order trotzdem gemerkt."""
+        if handeln:
+            zustand_speichern(risiko, [s_ for s_ in meine if s_ in SYMBOLE], list(ausgestoppt))
 
     aktionen = []
     gedaechtnis = VorhersageGedaechtnis(ORDNER)
     for s, k in kerzen.items():
         info, close = infos[s], k["Close"]
-        sma = close.rolling(SMA_TAGE).mean().iloc[-1]
         a = atr(k["High"], k["Low"], close, risiko.e.atr_tage).iloc[-1]
         kurs = float(close.iloc[-1])
         tick = mt5.symbol_info_tick(s)
@@ -245,24 +339,34 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
             status[s] = "aktueller Kurs fehlt oder unplausibel -> uebersprungen (siehe Risiko-Zeilen)"
             continue
         risiko.erfolg_melden()
-        ueber = kurs > sma
-        lage = f"Schluss {kurs:.2f} {'UEBER' if ueber else 'unter'} SMA{SMA_TAGE} {sma:.2f}"
+        e = entscheidungen.get(s) or rg.Entscheidung(s, None, "keine Antwort der Regel-Zentrale")
+        investiert = e.investiert                    # True = rein/halten, False = raus, None = unklar
+        lage = f"Schluss {kurs:.2f}, Regeln: {e.text}"
         status[s] = lage
-        if not ueber:
+        if investiert is False:
             ausgestoppt.discard(s)
         w = geld_pro_kurspunkt(info)
 
         if s in meine:
             p = meine[s]
-            if not ueber:                                             # Verkaufssignal
+            if investiert is False:                                   # Verkaufssignal
                 anfrage = dict(action=mt5.TRADE_ACTION_DEAL, symbol=s, volume=p.volume,
                                type=mt5.ORDER_TYPE_SELL, position=p.ticket, price=tick.bid,
-                               deviation=MAX_ABWEICHUNG_PUNKTE, magic=MAGIC, comment="SMA raus",
+                               deviation=MAX_ABWEICHUNG_PUNKTE, magic=MAGIC, comment="Regeln raus",
                                type_time=mt5.ORDER_TIME_GTC, type_filling=fuellart(info))
                 aktionen.append({"zeit": zeit, "symbol": s, "aktion": "SCHLIESSEN", "lots": p.volume,
-                                 "kurs": tick.bid, "stop": "", "info": f"Schluss {kurs} unter SMA {sma:.2f}"})
-                senden(anfrage, handeln, risiko)
+                                 "kurs": tick.bid, "stop": "", "info": e.text})
+                ergebnis = senden(anfrage, handeln, risiko)
                 status[s] = f"{lage} -> Position wird geschlossen"
+                if ergebnis is not None:
+                    # Selbst verkauft: nicht mehr offen. Sonst hielte der naechste Lauf die fehlende
+                    # Position fuer einen Stop und wuerde den Wiedereinstieg sperren.
+                    del meine[s]
+                    positionen.pop(s, None)
+                    merken()
+                elif handeln:
+                    status[s] = (f"{lage} -> Schliessen NICHT ausgefuehrt (siehe Risiko-Zeilen), "
+                                 "Position bleibt offen")
                 continue
             neu_sl = round(risiko.stop_kurs(kurs, a), info.digits)          # 3 Trailing Stop
             if neu_sl > p.sl:
@@ -276,11 +380,15 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
                 status[s] = f"{lage} -> Position halten (Stop {p.sl} bleibt)"
             continue
 
-        if not ueber:
-            status[s] = f"{lage} -> kein Einstieg (Regel: nur kaufen, wenn ueber SMA)"
+        if investiert is None:
+            status[s] = f"{lage} -> kein Einstieg (Lage unklar, lieber nichts tun)"
+            continue
+        if not investiert:
+            status[s] = f"{lage} -> kein Einstieg"
             continue
         if s in ausgestoppt:
-            status[s] = f"{lage} -> kein Einstieg, wurde ausgestoppt (erst wieder nach Fall unter SMA)"
+            status[s] = (f"{lage} -> kein Einstieg, wurde ausgestoppt (erst wieder, nachdem die Regeln einmal "
+                         "'raus' sagten)")
             continue
 
         # Einstieg: Vorschlag an die Risiko-Schicht
@@ -301,7 +409,7 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
             continue
         anfrage = dict(action=mt5.TRADE_ACTION_DEAL, symbol=s, volume=lots, type=mt5.ORDER_TYPE_BUY,
                        price=preis, sl=stop, deviation=MAX_ABWEICHUNG_PUNKTE, magic=MAGIC,
-                       comment="SMA rein", type_time=mt5.ORDER_TIME_GTC, type_filling=fuellart(info))
+                       comment="Regeln rein", type_time=mt5.ORDER_TIME_GTC, type_filling=fuellart(info))
         aktionen.append({"zeit": zeit, "symbol": s, "aktion": "KAUF", "lots": lots, "kurs": preis,
                          "stop": stop, "info": "; ".join(ent.gruende)})
         status[s] = f"{lage} -> KAUF {lots} Lot, Stop {stop}"
@@ -310,15 +418,20 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
             risiko.pruefe_fill(Order(s, +1, preis), ergebnis.price)            # 7 Slippage-Kontrolle
             positionen[s] = Position(s, lots, ergebnis.price * w, stop * w, SYMBOLE[s], STRATEGIE)
             meine[s] = True
+            merken()
             ziel = (pd.Timestamp(heute) + pd.offsets.BDay(VORHERSAGE_TAGE)).date()
             gedaechtnis.speichern(STRATEGIE, s, close.index[-1], kurs, ziel, +1,
-                                  kommentar=f"Einstieg Paper, Stop {stop}")
+                                  kommentar=f"Einstieg Paper, Stop {stop}, Regeln: {' + '.join(e.regeln)}")
 
     # Ausgabe und Protokolle
     print()
     print("Status je Symbol:")
     for s_, text in status.items():
         print(f"  {s_:<10} {text}")
+    schatten = [z for z in stimmen if not z["freigegeben"] and z["gewicht"] is not None]
+    if schatten:
+        print(f"\nSchattenregeln (nicht freigegeben, handeln NICHT, nur mitgeschrieben): "
+              f"{sum(rg._anteil(z) >= 0.5 for z in schatten)} von {len(schatten)} wuerden heute investieren")
     print()
     for a_ in aktionen:
         print(f"  {a_['symbol']:<10} {a_['aktion']:<16} Lots {a_['lots']:<8} Kurs {a_['kurs']:<10} "
@@ -329,14 +442,40 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
         print("  Risiko:", zeile)
 
     if handeln:
-        protokoll(aktionen)
-        offen = [s for s in meine if s in SYMBOLE]
-        zustand_speichern(risiko, offen, list(ausgestoppt))
-        equity = konto_merken(heute, mt5.account_info().equity)
+        merken()                                     # zuerst der Zustand, dann erst die Protokolle
+
+        def mitschreiben(datei: str, schreiben):
+            """Ein Protokoll darf den Lauf nicht abbrechen (z. B. Datei gerade in Excel offen)."""
+            try:
+                return schreiben()
+            except Exception as e:                   # noqa: BLE001
+                print(f"\n  WARNUNG: {datei} konnte nicht geschrieben werden ({type(e).__name__}: {e}).")
+                print("           Ist die Datei in einem anderen Programm offen (z. B. Excel)? Bitte schliessen.")
+                print("           Gehandelt wurde trotzdem wie oben gezeigt, der Zustand ist gespeichert.")
+                return None
+
+        mitschreiben("paper_protokoll.csv", lambda: protokoll(aktionen))
+        if stimmen:
+            ziel = mitschreiben(STIMMEN_DATEI, lambda: rg.stimmen_protokollieren(stimmen, ORDNER / STIMMEN_DATEI))
+            if ziel is not None and ziel.name != STIMMEN_DATEI:
+                print(f"\n  WARNUNG: {STIMMEN_DATEI} konnte nicht geschrieben werden. Ist die Datei in einem anderen "
+                      "Programm offen (z. B. Excel)? Bitte schliessen.")
+                print(f"           Die Stimmen von heute stehen in {ziel.name} und werden beim naechsten Lauf "
+                      "einsortiert. Nichts ist verloren.")
+        equity = mitschreiben(KONTO_DATEI, lambda: konto_merken(heute, mt5.account_info().equity))
         neu = gedaechtnis.auswerten({s: k["Close"] for s, k in kerzen.items()})
         if neu:
             print(f"\n18: {neu} Vorhersage(n) ausgewertet: {gedaechtnis.statistik()}")
-        verfall_check(equity, kerzen, risiko)
+        genutzt = [r for e_ in entscheidungen.values() for r in e_.regeln]
+        nur_sma = bool(genutzt) and all(r.startswith("SMA 200") for r in genutzt)
+        if equity is None:
+            print("\n20: Verfalls-Check heute uebersprungen (paper_konto.csv nicht lesbar).")
+        elif nur_sma:
+            mit_regel = {s: k for s, k in kerzen.items() if entscheidungen.get(s) and entscheidungen[s].regeln}
+            verfall_check(equity, mit_regel, risiko)
+        else:
+            print("\n20: Verfalls-Check vergleicht bisher nur mit dem SMA-200-Backtest; "
+                  "fuer andere freigegebene Regeln folgt er spaeter.")
     mt5.shutdown()
     return aktionen
 

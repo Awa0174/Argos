@@ -1,0 +1,752 @@
+"""
+ALLE Regeln mit denselben Massstaeben pruefen und die Freigabe-Liste schreiben.
+================================================================================
+
+Start (aus trading_ki, mit aktivierter .venv):
+  python regeln_pruefen.py               echte Daten (Yahoo + deine Schluessel), schreibt regeln_freigabe.json
+  python regeln_pruefen.py --demo        kuenstliche Daten, nur Funktionstest (schreibt regeln_freigabe_demo.json)
+  python regeln_pruefen.py --nur Gold-Signale Grundregel     Teil-Lauf: nur diese Bereiche, nur zum Anschauen
+                                                             (Namen siehe regeln.QUELLEN)
+  python regeln_pruefen.py --holdout "Regelname"             Schlusspruefung: den Holdout fuer EINE freigegebene
+                                                             Regel EINMAL oeffnen (siehe unten)
+  python regeln_pruefen.py --vergessen "Regelname"           eine Regel, die es mit Absicht nicht mehr gibt, aus
+                                                             der Freigabe-Liste nehmen
+
+Fuer JEDE Regel dieselben fuenf Pruefungen (nur auf den Entwicklungsdaten, der Holdout bleibt zu):
+  1  Walk-Forward haelt                       (12: Vorteil im Training UND in den Testjahren bleibt
+                                                  mindestens die Haelfte davon uebrig)
+  2  Sharpe > 0 bei doppelten Kosten         (14: ueberlebt sie teurere Ausfuehrung?)
+  3  besser als den Wert einfach zu halten   (15: lohnt sich der Aufwand?)
+  4  Timing besser als Zufall, p < 0,05      (19: steckt der Gewinn im Timing oder nur im Markt?)
+  5  Deflated Sharpe signifikant             (19: Huerde steigt mit der Zahl ALLER getesteten Varianten)
+Alle fuenf messen dieselbe Spur: die Testjahre des Walk-Forward, in jedem Jahr mit dem Parameter, der
+im Training davor am besten war. Genau so wird eine freigegebene Regel auch gehandelt.
+Vorher: Blick-in-die-Zukunft-Check (11). Wer da durchfaellt, ist sofort raus. Regeln, die ein vorab
+gebautes Merkmal mitbringen (Makro-Score, Konflikt-Index), muessen zusaetzlich zeigen, dass es sich
+aus den Rohdaten von damals genauso ergibt (Bau-Check). Ohne Bau-Check werden sie nicht geprueft.
+Noch davor: Die Regel braucht einen Eintrag in HYPOTHESEN.md (erst die Idee, dann der Test).
+
+Freigegeben wird eine Regel nur, wenn sie ALLE fuenf besteht (MIN_PUNKTE).
+"Freigegeben" heisst NICHT "macht Gewinn", sondern: darf im Paper Trading mit Spielgeld handeln.
+Ergebnis auch in regeln_bericht.txt.
+
+Konnte eine bisher freigegebene Regel diesmal nicht geprueft werden (kein Internet, Schluessel fehlt, ein
+Kurs fehlt, Fehler beim Rechnen, oder sie wurde einfach nicht gefunden), bleibt ihre Freigabe vorerst stehen
+und wird als "nicht neu geprueft" markiert. Das gilt hoechstens 45 Tage ab dem ersten Lauf, der sie nicht
+pruefen konnte. Danach verfaellt die Freigabe, auch wenn kein Gesamt-Lauf mehr laeuft (der Abendlauf achtet
+selbst darauf). Eine Freigabe wird also nie still entzogen: entweder durch eine echte Pruefung, durch den
+Verfall oder bewusst mit --vergessen.
+
+Das Versuchsbuch (versuchsbuch.json): Jede Variante, die je mit echten Daten gerechnet wurde, wird
+dort eingetragen und zaehlt fuer immer bei Pruefung 5 mit. Deshalb vergibt und entzieht nur der
+Gesamt-Lauf (ohne --nur) Freigaben; ein Teil-Lauf laesst regeln_freigabe.json unveraendert.
+Wird eine Regel unter gleichem Namen umgebaut (sie rechnet in vergangenen Jahren deutlich anders),
+bleibt ihr alter Stand als eigener Versuch im Buch. Daneben liegt pruefung5_stand.json: welche
+Varianten je im Buch standen und wie hoch die Huerde schon einmal war. Fehlen im Buch Varianten von
+frueher, wird nichts freigegeben, und die Huerde faellt nie unter ihren bisherigen Hoechstwert.
+Bewusst neu anfangen heisst: pruefung5_stand.json umbenennen (regeln_freigabe.json NICHT loeschen).
+
+Die Schlusspruefung (--holdout): Die letzten 20 % der Zeit sieht keine der fuenf Pruefungen. Erst wenn
+eine Regel freigegeben ist, darf dieser Rest fuer sie EINMAL geoeffnet werden. Das hier ist die einzige
+Tuer dafuer (die aelteren Pruefprogramme oeffnen ihn mit echten Daten nicht mehr). Der Massstab steht
+vorher fest: Sharpe im Holdout ueber 0 UND mindestens die Haelfte des Sharpe aus den Testjahren.
+Wer durchfaellt, verliert die Freigabe und bleibt gesperrt. Jeder Blick steht in holdout_tresor.json.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+from pathlib import Path
+from typing import Callable
+
+import pandas as pd
+
+import regeln as rg
+import validierung as v
+
+KOSTEN = v.KostenModell()
+HOLDOUT_ANTEIL = 0.2          # dieselbe Grenze wie in den anderen Pruefprogrammen
+MIN_PUNKTE = 5                # so viele der 5 Pruefungen muessen bestanden sein
+ZUFALL_DURCHLAEUFE = 300
+VERSUCHSBUCH = "versuchsbuch.json"   # liegt neben regeln_freigabe.json, entsteht lokal
+STAND = "pruefung5_stand.json"       # Gedaechtnis neben dem Buch: welche Varianten es je gab, hoechste Huerde
+MAX_TAGE_OHNE_PRUEFUNG = rg.MAX_TAGE_OHNE_PRUEFUNG   # so lange bleibt eine Freigabe ohne neue Pruefung stehen
+# Grund im Vermerk, wenn eine bisher freigegebene Regel fehlt und KEINE Quelle einen Ausfall gemeldet hat
+OHNE_MELDUNG = "Regel wurde nicht gefunden, keine Quelle hat einen Ausfall gemeldet"
+
+# --- Schlusspruefung auf dem Holdout (alles hier ist VOR dem ersten Blick festgelegt) ---
+TRESOR = rg.TRESOR                    # merkt sich jeden Blick in den Holdout (liegt lokal)
+TRESOR_DEMO = rg.TRESOR_DEMO
+TUER = rg.TUER                        # so sind im Tresor die Blicke markiert, die ueber diese Tuer gingen
+HOLDOUT_MIN_TAGE = 252               # ist der Holdout kuerzer, sagt er nichts: dann bleibt er lieber zu
+HOLDOUT_SHARPE_ANTEIL = 0.5          # so viel vom Sharpe der Testjahre muss im Holdout uebrig bleiben
+HOLDOUT_WORT = "OEFFNEN"             # dieses Wort tippt man zur Bestaetigung
+
+bericht: list[str] = []
+
+
+def sag(text: str = ""):
+    print(text)
+    bericht.append(str(text))
+
+
+def ueberschrift(text: str):
+    sag()
+    sag("=" * 78)
+    sag(text)
+    sag("=" * 78)
+
+
+def leeres_ergebnis(regel: rg.Regel) -> dict:
+    """Der Teil des Ergebnisses, der schon vor jeder Rechnung feststeht."""
+    e = {"bereich": regel.bereich, "ziel": regel.ziel, "mt5": regel.mt5_symbol,
+         "handelbar": regel.handelbar, "freigegeben": False, "punkte": 0}
+    if regel.ziele:
+        e["maerkte"] = regel.maerkte
+    return e
+
+
+def lookahead_varianten(regel: rg.Regel) -> list[dict]:
+    """Alle Parameter-Saetze, mit denen die Regel je rechnen kann: der Standard und jede Variante des
+    Gitters. Der Walk-Forward darf jede davon waehlen, also muss jede den Check bestehen."""
+    return list({json.dumps(p, sort_keys=True, default=str): p for p in [regel.standard, *regel.gitter]}.values())
+
+
+def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int, seed: int = 0) -> dict:
+    """Eine Regel pruefen. Rueckgabe: Zwischenergebnis (Deflated Sharpe kommt am Ende dazu).
+    Jede gerechnete Variante wird ins Versuchsbuch eingetragen.
+    seed: Startwert fuer die Stichproben-Tage im Blick-in-die-Zukunft-Check (main nimmt jeden Tag einen anderen)."""
+    if regel.ziele:                                  # Korb-Regel: viele Maerkte, ein Portfolio
+        ueberschrift(f"{regel.name}   [{regel.bereich}, handelt {len(regel.maerkte)} Maerkte als ein Portfolio: "
+                     f"{', '.join(regel.maerkte)}]")
+    else:
+        ueberschrift(f"{regel.name}   [{regel.bereich}, handelt {regel.ziel} -> MT5 {regel.mt5_symbol or 'keins'}]")
+    ergebnis = leeres_ergebnis(regel)
+    entw, holdout_start = v.teile_holdout(regel.daten, HOLDOUT_ANTEIL)
+    ergebnis["holdout_start"] = str(holdout_start.date())      # ab hier hat die Pruefung NICHTS gesehen
+    index = entw[regel.ziel].index
+    jahre = len(index) / 252
+    nutzbar = len(index) - regel.vorlauf             # nur die Tage NACH dem Vorlauf kann der Walk-Forward nutzen
+    training = 4 if jahre >= 7 and nutzbar >= 5 * 252 else 2
+    if jahre < 4 or nutzbar < (training + 1) * 252:
+        sag(f"  zu wenig Entwicklungsdaten ({jahre:.1f} Jahre, davon {max(nutzbar, 0) / 252:.1f} nach dem "
+            f"Vorlauf) - nicht pruefbar")
+        return {**ergebnis, "urteil": "zu wenig Daten"}
+
+    # JEDE Variante pruefen, nicht nur den Standard: Schaut nur eine in die Zukunft, hat sie den besten
+    # Sharpe, der Walk-Forward waehlt genau sie, und sie stuende als Parameter in der Freigabe-Liste.
+    varianten, verglichen = lookahead_varianten(regel), 0
+    for p in varianten:
+        fehler = v.pruefe_lookahead(regel.strategie, entw, p, stichproben=regel.lookahead_stichproben, seed=seed)
+        verglichen += fehler.verglichen
+        if fehler:
+            sag(f"  11 FEHLER Blick in die Zukunft (Variante {p}):\n    " + "\n    ".join(fehler[:3]))
+            return {**ergebnis, "urteil": "durchgefallen: Blick in die Zukunft"}
+    umfang = (f"{len(varianten)} Variante{'n' if len(varianten) != 1 else ''}, zusammen {verglichen} Tage "
+              f"verglichen, Startwert {seed}")
+    if regel.bau_check is not None:
+        # Das Merkmal dieser Regel wurde VOR der Pruefung aus Rohdaten gebaut und steckt fertig in der
+        # Strategie. Kurse kuerzen reicht da nicht: Es wird aus den Rohdaten von damals nachgebaut.
+        fehler = regel.bau_check()
+        if fehler:
+            sag("  11 FEHLER Blick in die Zukunft beim Bauen des Merkmals:\n    " + "\n    ".join(fehler[:3]))
+            return {**ergebnis, "urteil": "durchgefallen: Blick in die Zukunft"}
+        sag(f"  11 Kein Blick in die Zukunft: OK ({umfang}; auch das vorab gebaute Merkmal: aus den Rohdaten")
+        sag("     von damals nachgebaut)")
+    elif v.traegt_fertige_daten(regel.strategie):
+        sag("  11 NICHT PRUEFBAR: Die Regel bringt fertig gerechnete Daten mit. Ob darin ein Blick in die "
+            "Zukunft steckt,")
+        sag("     sieht der Check so nicht. Sie braucht einen Bau-Check (bau_check in regeln.py) und wird "
+            "bis dahin nicht geprueft.")
+        return {**ergebnis, "urteil": "nicht geprueft: Bau-Check fehlt"}
+    else:
+        sag(f"  11 Kein Blick in die Zukunft: OK ({umfang})")
+
+    gemerkt = {}
+
+    def gewichte(p):                                 # jede Variante nur einmal rechnen
+        k = json.dumps(p, sort_keys=True)
+        if k not in gemerkt:
+            gemerkt[k] = regel.strategie(entw, p)
+        return gemerkt[k]
+
+    def bewerte(p):
+        return v.simuliere(entw, gewichte(p), KOSTEN).renditen
+
+    wf = v.walk_forward(bewerte, regel.gitter, index, training_jahre=training, test_jahre=1,
+                        vorlauf_tage=regel.vorlauf)
+    oos = wf.oos_renditen
+    for schluessel, r in wf.renditen_je_param.items():
+        nach_vorlauf = r.loc[index[regel.vorlauf]:]
+        buch.eintragen(regel.name, json.loads(schluessel), v.sharpe(nach_vorlauf), v.jahres_renditen(nach_vorlauf))
+    von, bis = oos.index[0], oos.index[-1]
+    params = json.loads(wf.tabelle["bester_Param"].iloc[-1])
+    ueb = wf.uebertragung()
+    sag(f"  12 Walk-Forward {von.date()} bis {bis.date()} ({training} Jahre lernen, 1 testen): "
+        f"Sharpe im Training {ueb.training:.2f}, in den Testjahren {ueb.test:.2f} -> {ueb.text}")
+    sag(f"     zuletzt gewaehlt {params}")
+
+    # Pruefung 2 und 4 messen dieselbe Spur wie 1, 3 und 5 und wie spaeter der Handel: die Testjahre,
+    # in jedem Jahr mit dem Parameter, der im Training davor gewonnen hat (nicht mehr den Standard-
+    # Parameter ueber die ganze Zeit). Wechselt der Parameter zwischen zwei Jahren, kostet das mit.
+    spur = v.gewichte_der_testjahre(wf, gewichte, index)
+    kosten1 = v.sharpe(v.simuliere(entw, spur, KOSTEN).renditen.loc[von:bis])
+    kosten2 = v.sharpe(v.simuliere(entw, spur, KOSTEN.mal(2)).renditen.loc[von:bis])
+    sag(f"  14 Sharpe der Testjahre bei normalen / doppelten Kosten: {kosten1:.2f} / {kosten2:.2f}")
+
+    # Vergleich fuer Pruefung 3: normal "den Wert einfach halten", bei Korb-Regeln ihr eigener Vergleich
+    # (derselbe Korb mit denselben festen Gewichten, nur ohne die Regel)
+    if regel.vergleich is not None:
+        g_vergleich, vergleich_name = regel.vergleich(entw, regel.standard), regel.vergleich_name or "Vergleich"
+    else:
+        g_vergleich, vergleich_name = v.halten_strategie({regel.ziel: entw[regel.ziel]}), f"{regel.ziel} halten"
+    halten = v.simuliere(entw, g_vergleich, KOSTEN).renditen.loc[von:bis]
+    k_oos, k_halten = v.kennzahlen(oos), v.kennzahlen(halten)
+    sag(f"  15 Regel: Sharpe {k_oos['Sharpe']:.2f}, CAGR {k_oos['CAGR']:.1%}, MaxDD {k_oos['MaxDD']:.1%}   |   "
+        f"{vergleich_name}: Sharpe {k_halten['Sharpe']:.2f}, CAGR {k_halten['CAGR']:.1%}, "
+        f"MaxDD {k_halten['MaxDD']:.1%}")
+
+    zufall = v.zufallstest(entw, spur, KOSTEN, durchlaeufe=zufall_laeufe)
+    sag(f"  19 Timing besser als Zufall? p = {zufall.p_wert:.3f} ({zufall.beschreibung})")
+    belegt = spur[regel.maerkte].abs().sum(axis=1)
+    if regel.ziele:
+        sag(f"     In den Testjahren mindestens ein Markt belegt an {(belegt > 0).mean():.0%} der Tage, "
+            f"im Mittel {belegt.mean():.0%} des Kontos investiert")
+    else:
+        sag(f"     In den Testjahren investiert an {(belegt > 0).mean():.0%} der Tage")
+
+    return {**ergebnis, "params": params, "_oos": oos,
+            "werte": {"wf_training": round(ueb.training, 3), "wf_test": round(ueb.test, 3),
+                      "wf_bestanden": ueb.bestanden, "sharpe_kosten_x2": round(kosten2, 3),
+                      "sharpe_oos": round(float(k_oos["Sharpe"]), 3),
+                      "sharpe_halten": round(float(k_halten["Sharpe"]), 3),
+                      "cagr_oos": round(float(k_oos["CAGR"]), 4), "maxdd_oos": round(float(k_oos["MaxDD"]), 4),
+                      "zufall_p": round(float(zufall.p_wert), 4)}}
+
+
+def urteil(e: dict, alle_sharpes: list[float], freigabe_erlaubt: bool = True,
+           gruppen: list[str] | None = None, mindest_huerde: float = 0.0) -> dict:
+    """Die fuenf Pruefungen auswerten (braucht die Sharpes ALLER Varianten fuer die Deflated Sharpe).
+    freigabe_erlaubt=False: Punkte werden gezaehlt, aber es gibt keine Freigabe (Versuchsbuch unvollstaendig).
+    gruppen: je Variante der Name ihrer Regel (siehe validierung.erwartetes_maximum).
+    mindest_huerde: so hoch war die Huerde von Pruefung 5 schon einmal. Darunter wird nie gerechnet."""
+    w = e["werte"]
+    dsr = v.deflated_sharpe(e["_oos"], alle_sharpes, gruppen, mindest_huerde)
+    w["deflated_p"] = round(float(dsr.p_wert), 4)
+    # Nur zur Einordnung: so viel Sharpe haette die Regel in ihren Testjahren fuer Pruefung 5 gebraucht
+    huerde = v.huerde_mit_hoechststand(alle_sharpes, gruppen, mindest_huerde)
+    w["sharpe_noetig"] = round(float(v.mindest_sharpe(e["_oos"], huerde)), 3)
+    pruefungen = {
+        "walk_forward": bool(w["wf_bestanden"]),
+        "doppelte_kosten": bool(w["sharpe_kosten_x2"] > 0),
+        "besser_als_halten": bool(w["sharpe_oos"] > w["sharpe_halten"]),
+        "timing_kein_zufall": bool(w["zufall_p"] < 0.05),
+        "deflated_sharpe": bool(dsr.signifikant),
+    }
+    punkte = sum(pruefungen.values())
+    bestanden = punkte >= MIN_PUNKTE
+    frei = bestanden and freigabe_erlaubt
+    text = f"{punkte}/5"
+    if frei:
+        text += " -> FREIGEGEBEN fuer Paper Trading"
+    elif bestanden:
+        text += " (keine Freigabe: Versuchsbuch unvollstaendig)"
+    return {**{k: x for k, x in e.items() if not k.startswith("_")}, "pruefungen": pruefungen,
+            "punkte": punkte, "freigegeben": frei, "urteil": text}
+
+
+KURZ = {"walk_forward": "1 WF", "doppelte_kosten": "2 Kosten", "besser_als_halten": "3 Halten",
+        "timing_kein_zufall": "4 Timing", "deflated_sharpe": "5 Deflated"}
+
+
+def gesamt_tabelle(ergebnisse: dict) -> pd.DataFrame:
+    """Eine Zeile je Regel: welche der fuenf Pruefungen bestanden sind und wie weit Pruefung 5 weg ist."""
+    def zahl(wert) -> str:                           # uebernommene alte Eintraege haben nicht jede Zahl
+        return "" if wert is None else f"{wert:.2f}"
+    zeilen = []
+    for name, e in ergebnisse.items():
+        z = {"Regel": name, "Urteil": e["urteil"]}
+        if "pruefungen" in e:
+            z.update({KURZ[k]: "ja" if ok else "-" for k, ok in e["pruefungen"].items() if k in KURZ})
+            z["Sharpe Test"] = zahl(e.get("werte", {}).get("sharpe_oos"))
+            z["noetig fuer 5"] = zahl(e.get("werte", {}).get("sharpe_noetig"))
+            z["Idee vorab"] = "ja" if e.get("hypothese_vorab") else "nein"
+        zeilen.append(z)
+    spalten = ["Regel", *KURZ.values(), "Sharpe Test", "noetig fuer 5", "Idee vorab", "Urteil"]
+    return pd.DataFrame(zeilen).reindex(columns=spalten).fillna("")
+
+
+def ausgefallene_uebernehmen(ergebnisse: dict, alt: dict, hinweise: list, heute: dt.date,
+                             nicht_pruefbar: dict[str, str] | None = None) -> tuple[list, list]:
+    """Eine Freigabe darf nie still verschwinden, nur weil die Regel diesmal nicht geprueft werden konnte.
+
+    Stand eine Regel bisher als freigegeben in der Liste und wurde in diesem Lauf NICHT wirklich geprueft,
+    bleibt ihr alter Eintrag stehen, mit dem Vermerk 'nicht neu geprueft seit ...'. Das gilt in drei Faellen:
+      1. Eine Quelle hat einen Ausfall gemeldet (kein Internet, Schluessel, Datei oder ein Kurs fehlt).
+      2. Die Regel fehlt, OHNE dass jemand einen Ausfall gemeldet hat (Sicherheitsnetz: z. B. ein Kurs,
+         den Yahoo nur heute nicht liefert). Gibt es die Regel mit Absicht nicht mehr, nimmt
+         --vergessen sie aus der Liste (siehe vergessen()).
+      3. Die Regel wurde geladen, aber die Pruefung kam nicht zu Ende (nicht_pruefbar: Regelname -> Grund,
+         z. B. Fehler beim Rechnen oder diesmal zu wenig Daten erhalten).
+    Der Vermerk gilt hoechstens MAX_TAGE_OHNE_PRUEFUNG Tage ab dem ERSTEN Lauf, der die Regel nicht pruefen
+    konnte. Danach verfaellt die Freigabe: Eine Regel, die sich nicht mehr pruefen laesst, soll nicht ewig
+    handeln duerfen. Auch das Ergebnis einer Schlusspruefung (Holdout) bleibt so erhalten.
+    Traegt die Eintraege in 'ergebnisse' ein. Rueckgabe: (behalten, verfallen), die Namen fuer den Bericht."""
+    nicht_pruefbar = nicht_pruefbar or {}
+    behalten, verfallen = [], []
+    for name, e in alt.get("regeln", {}).items():
+        if not (e.get("freigegeben") or e.get("holdout")):
+            continue
+        if name in ergebnisse:
+            if not (e.get("freigegeben") and name in nicht_pruefbar):
+                continue                             # wurde in diesem Lauf wirklich neu geprueft
+            grund = nicht_pruefbar[name]
+        elif e.get("entfernt_am"):                   # mit --vergessen bewusst aus der Liste genommen
+            if e.get("holdout"):                     # nur die Schlusspruefung bleibt als Sperre stehen
+                ergebnisse[name] = e
+            continue
+        else:
+            grund = next((h.grund for h in hinweise if h.bereich == e.get("bereich") and (
+                h.ausfall == "bereich" or (h.ausfall == "regel" and h.regeln == name))), OHNE_MELDUNG)
+        seit = e.get("nicht_neu_geprueft_seit") or str(heute)
+        basis = str(e.get("urteil", "")).split(" | nicht neu geprueft")[0]
+        neu = {**e, "nicht_neu_geprueft_seit": seit, "urteil": f"{basis} | nicht neu geprueft seit {seit} ({grund})"}
+        tage = rg.tage_seit(seit, heute)
+        if e.get("freigegeben") and (tage is None or tage > MAX_TAGE_OHNE_PRUEFUNG):
+            neu.update(freigegeben=False, urteil=f"{basis} | nicht neu geprueft seit {seit}: Freigabe verfallen")
+            verfallen.append(name)
+        elif e.get("freigegeben"):
+            behalten.append(name)
+        ergebnisse[name] = neu
+    return behalten, verfallen
+
+
+def vergessen(name: str, demo: bool = False) -> dict | None:
+    """Eine Regel, die es mit Absicht nicht mehr gibt, aus der Freigabe-Liste nehmen (--vergessen).
+
+    Wozu: Fehlt eine bisher freigegebene Regel, haelt der Gesamt-Lauf ihre Freigabe bis zu 45 Tage fest
+    (es koennte ja nur ein Ausfall sein), und abends ist ihr Markt so lange 'unklar'. Hast du die Regel
+    selbst entfernt oder umbenannt, beendest du das hiermit sofort. Die Freigabe ist dann weg: Abends
+    gilt fuer ihren Markt 'keine freigegebene Regel', eine offene Position wird verkauft.
+    Das Ergebnis einer Schlusspruefung (Holdout) bleibt stehen, eine Sperre laesst sich so nicht loeschen.
+    Rueckgabe: der geaenderte Eintrag, oder None, wenn nichts geaendert wurde."""
+    datei = rg.FREIGABE_DEMO if demo else rg.FREIGABE_DATEI
+    try:
+        liste = rg.freigabe_laden(datei)
+    except ValueError as ex:
+        print(ex)
+        return None
+    e = liste.get("regeln", {}).get(name)
+    if e is None:
+        frei = [n for n, x in liste.get("regeln", {}).items() if x.get("freigegeben")]
+        print(f'"{name}" steht nicht in {datei.name}. Bitte den Namen genau so schreiben wie im Bericht.')
+        print("Freigegeben sind dort: " + (", ".join(frei) if frei else "keine Regel"))
+        return None
+    if e.get("entfernt_am"):
+        print(f'"{name}" wurde schon am {e["entfernt_am"]} entfernt.')
+        return None
+    war_frei = bool(e.get("freigegeben"))
+    heute = str(dt.date.today())
+    basis = str(e.get("urteil", "")).split(" | nicht neu geprueft")[0]
+    e = {**e, "freigegeben": False, "entfernt_am": heute, "urteil": f"{basis} | auf Wunsch entfernt am {heute}"}
+    e.pop("nicht_neu_geprueft_seit", None)
+    liste["regeln"][name] = e
+    v.schreibe_sicher(datei, json.dumps(liste, indent=2, ensure_ascii=False))
+    print(f'"{name}" ist aus der Freigabe-Liste genommen ({datei.name}).')
+    if war_frei:
+        print("Ihre Freigabe ist damit weg. Der naechste Abendlauf verkauft eine offene Position dieser Regel,")
+        print("wenn keine andere freigegebene Regel fuer denselben Markt 'investiert' sagt.")
+    if e.get("holdout"):
+        print("Das Ergebnis ihrer Schlusspruefung (Holdout) bleibt gespeichert.")
+    print("Gibt es die Regel doch noch im Code, prueft der naechste Gesamt-Lauf sie wieder ganz normal.")
+    return e
+
+
+def holdout_blicke(tresor: Path) -> dict[str, dict]:
+    """Regelname -> Ergebnis ihrer Schlusspruefung, gelesen aus dem Tresor (siehe regeln.holdout_blicke)."""
+    return rg.holdout_blicke(tresor)
+
+
+def holdout_eintragen(e: dict, h: dict) -> None:
+    """Das Ergebnis einer Schlusspruefung in den Eintrag einer Regel schreiben. Wer im Holdout
+    durchgefallen ist, verliert die Freigabe und bleibt gesperrt - egal, was die fuenf Pruefungen sagen."""
+    e["holdout"] = h
+    basis, _, vermerk = str(e.get("urteil", "")).partition(" | nicht neu geprueft")
+    basis = basis.split(" | Holdout")[0]
+    vermerk = " | nicht neu geprueft" + vermerk if vermerk else ""      # siehe ausgefallene_uebernehmen()
+    if h["bestanden"]:
+        e["urteil"] = f"{basis} | Holdout bestanden{vermerk}"
+    else:
+        e["freigegeben"] = False
+        e["urteil"] = (basis.replace(" -> FREIGEGEBEN fuer Paper Trading", "")
+                       + " | Holdout NICHT bestanden: gesperrt" + vermerk)
+
+
+def _bleibt_zu(grund: str) -> None:
+    sag(f"\n  Der Holdout bleibt ZU: {grund}")
+    sag("  Es wurde nichts gerechnet und nichts gespeichert.")
+
+
+def _holdout_zeigen(h: dict, vergleich: str, warnungen: list[str], demo: bool, gespeichert: str) -> None:
+    """Ergebnis einer Schlusspruefung anzeigen und an holdout_bericht.txt anhaengen. Das passiert immer
+    ZULETZT: Erst wenn Tresor und Freigabe-Liste stimmen, bekommt jemand das Ergebnis zu sehen."""
+    sag(f"\n  ERGEBNIS: Sharpe im Holdout {h['sharpe']:.2f} (noetig waren mehr als 0 und mindestens "
+        f"{h['noetig']:.2f})  ->  {'BESTANDEN' if h['bestanden'] else 'NICHT BESTANDEN'}")
+    sag(f"            Rendite pro Jahr {h['cagr']:+.1%}, groesster Rueckgang {h['maxdd']:.1%}.   {vergleich}")
+    if h["bestanden"]:
+        sag("  Die Regel bleibt freigegeben. Das ist KEIN Gewinnversprechen: Es heisst nur, dass sie auch auf")
+        sag("  Daten, die beim Bauen und Pruefen niemand gesehen hat, nicht zusammengebrochen ist.")
+    else:
+        sag("  Die Regel verliert ihre Freigabe und bleibt gesperrt. Im Schattenbetrieb schreibt sie weiter mit.")
+        sag("  Bitte jetzt NICHT an der Regel drehen und noch einmal schauen: Dann waere der Holdout nur noch")
+        sag("  eine weitere Stellschraube. Ehrlich ist ab hier nur noch neue Zeit (python schatten_auswerten.py).")
+    for w in warnungen:
+        sag(f"  Hinweis vom Tresor: {w}")
+    name_bericht = "holdout_bericht_demo.txt" if demo else "holdout_bericht.txt"
+    try:
+        with (rg.ORDNER / name_bericht).open("a", encoding="utf-8") as f:
+            f.write("\n".join(bericht) + "\n")
+        print(f"\nGespeichert: {gespeichert} und {name_bericht}")
+    except OSError as ex:                             # der Bericht ist nur eine Kopie fuer dich zum Nachlesen
+        print(f"\nGespeichert: {gespeichert}. {name_bericht} liess sich nicht schreiben ({type(ex).__name__}), "
+              "das Ergebnis ist trotzdem sicher gespeichert.")
+
+
+def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str] | None = None) -> dict | None:
+    """Die Schlusspruefung: den weggeschlossenen Holdout fuer EINE freigegebene Regel EINMAL oeffnen.
+
+    Ablauf: erst alle Gruende pruefen, aus denen er zu bleibt. Dann zeigen, was passieren wird, und
+    eine getippte Bestaetigung verlangen. Erst danach wird gerechnet und sofort gespeichert.
+    Rueckgabe: das Ergebnis (so steht es auch in der Freigabe-Liste) oder None, wenn nicht geoeffnet wurde."""
+    eingabe = eingabe or input
+    bericht.clear()
+    datei = rg.FREIGABE_DEMO if demo else rg.FREIGABE_DATEI
+    tresor = rg.ORDNER / (TRESOR_DEMO if demo else TRESOR)
+    ueberschrift(f"HOLDOUT-Schlusspruefung fuer: {name}"
+                 + ("   (KUENSTLICHE Daten, nur Funktionstest)" if demo else ""))
+    try:
+        freigabe = rg.freigabe_laden(datei)
+    except ValueError as ex:
+        return _bleibt_zu(str(ex))
+    eintraege = freigabe.get("regeln", {})
+
+    # ---- 1. Alles, was den Holdout zu haelt. Bis zur Bestaetigung wird nichts gerechnet. ----
+    if not eintraege:
+        return _bleibt_zu(f"{datei.name} gibt es noch nicht oder sie ist leer. Erst kommt der Gesamt-Lauf:  "
+                          f"python regeln_pruefen.py{' --demo' if demo else ''}")
+    if bool(freigabe.get("kuenstlich")) != demo:
+        return _bleibt_zu(f"{datei.name} passt nicht zu diesem Lauf (kuenstliche und echte Daten nie mischen).")
+    if name not in eintraege:
+        frei = [n for n, x in eintraege.items() if x.get("freigegeben")]
+        return _bleibt_zu(f'Eine Regel mit genau dem Namen "{name}" steht nicht in {datei.name}. '
+                          f"Freigegeben sind: {', '.join(frei) if frei else 'keine'}.")
+    e = eintraege[name]
+    blick = holdout_blicke(tresor).get(name)
+    if blick and not e.get("holdout"):
+        # Der Blick steht im Tresor, fehlt aber in der Liste: Der Lauf damals ist zwischen den zwei
+        # Speicherschritten abgebrochen. Jetzt nachtragen - sonst bliebe eine durchgefallene Regel freigegeben.
+        holdout_eintragen(e, blick)
+        v.schreibe_sicher(datei, json.dumps(freigabe, indent=2, ensure_ascii=False))
+        sag(f"  Der Holdout wurde fuer diese Regel schon am {blick['am']} geoeffnet. Das Ergebnis stand im Tresor,")
+        sag(f"  fehlte aber in {datei.name}: Der Lauf damals ist vor dem zweiten Speichern abgebrochen.")
+        sag("  Es ist jetzt nachgetragen. Gerechnet wurde nichts neu.")
+        _holdout_zeigen(blick, f"Sharpe des Vergleichs: {blick['sharpe_vergleich']:.2f}.", [], demo, datei.name)
+        return blick
+    frueher = blick or e.get("holdout")
+    if frueher:
+        ausgang = "bestanden" if frueher["bestanden"] else "nicht bestanden"
+        return _bleibt_zu(f"Er wurde fuer diese Regel schon am {frueher['am']} geoeffnet (Sharpe "
+                          f"{frueher['sharpe']:.2f}, {ausgang}). Ein zweiter Blick waere kein ehrlicher Test mehr.")
+    if not e.get("freigegeben"):
+        return _bleibt_zu(f"{name} ist nicht freigegeben ({e.get('urteil', 'kein Urteil')}). Geoeffnet wird nur fuer "
+                          f"Regeln, die alle fuenf Pruefungen bestanden haben.")
+    if e.get("nicht_neu_geprueft_seit"):
+        return _bleibt_zu(f"{name} konnte im letzten Gesamt-Lauf nicht neu geprueft werden (Daten fehlten seit "
+                          f"{e['nicht_neu_geprueft_seit']}). Erst den Gesamt-Lauf wiederholen:  "
+                          f"python regeln_pruefen.py")
+    sharpe_test = e.get("werte", {}).get("sharpe_oos")
+    if sharpe_test is None:
+        return _bleibt_zu(f"In {datei.name} fehlt der Sharpe der Testjahre. Bitte den Gesamt-Lauf neu starten.")
+
+    try:
+        regeln, _ = rg.sammeln(demo=demo, nur=[e["bereich"]])
+    except ValueError as ex:                         # z. B. zwei Regeln mit demselben Namen
+        return _bleibt_zu(str(ex))
+    regel = next((r for r in regeln if r.name == name), None)
+    if regel is None:
+        return _bleibt_zu("Die Regel konnte nicht geladen werden (Internet, Schluessel oder Datei fehlt).")
+    _, start = v.teile_holdout(regel.daten, HOLDOUT_ANTEIL)
+    if e.get("holdout_start"):                       # nie frueher beginnen, als die Pruefung aufgehoert hat
+        start = max(start, pd.Timestamp(e["holdout_start"]))
+    index = regel.daten[regel.ziel].index
+    tage = int((index >= start).sum())
+    if tage < HOLDOUT_MIN_TAGE:
+        return _bleibt_zu(f"Er ist fuer diese Regel erst {tage} Handelstage lang. Unter {HOLDOUT_MIN_TAGE} sagt die "
+                          f"Schlusspruefung nichts, und der eine Blick waere verschenkt.")
+    params = e.get("params") or regel.standard
+    noetig = max(0.0, HOLDOUT_SHARPE_ANTEIL * float(sharpe_test))
+    begonnen = rg.holdout_begonnen(tresor).get(name)     # Blick vermerkt, aber nie ein Ergebnis gespeichert
+
+    # ---- 2. Zeigen, was passiert, und bestaetigen lassen ----
+    sag(f"  Regel:        {name}   [{regel.bereich}, handelt {', '.join(regel.maerkte)}], Parameter {params}")
+    sag(f"  Freigegeben:  im Gesamt-Lauf vom {str(freigabe.get('geprueft_am', '?')).replace('T', ' ')}, "
+        f"Sharpe in den Testjahren {float(sharpe_test):.2f}")
+    sag(f"  Holdout:      {start.date()} bis {index[-1].date()}, {tage} Handelstage ({tage / 252:.1f} Jahre). "
+        f"Diese Tage hat noch keine Pruefung gesehen.")
+    sag(f"  Massstab:     Bestanden ist nur, wenn der Sharpe im Holdout ueber 0 liegt UND mindestens {noetig:.2f}")
+    sag("                erreicht (die Haelfte des Sharpe aus den Testjahren). Das steht fest, bevor jemand hinschaut.")
+    sag(f"  Ehrlich dazu: {tage / 252:.1f} Jahre sind wenig. Ein gemessener Sharpe ist hier nur auf etwa "
+        f"+/- {v.sharpe_unsicherheit(float(sharpe_test), tage):.1f} genau.")
+    sag("                Auch diese Pruefung kann also eine gute Regel ablehnen oder eine schlechte durchlassen.")
+    sag("  Folgen:       Faellt die Regel durch, verliert sie die Freigabe und bleibt gesperrt.")
+    sag("                Das geht nur EINMAL. Danach ist der Holdout fuer diese Regel verbraucht.")
+    if begonnen:
+        sag(f"  Hinweis:      Dieser Blick wurde schon am {begonnen['zeit']} begonnen, aber nicht zu Ende gebracht.")
+        sag("                Damals wurde kein Ergebnis gespeichert und keines angezeigt. Er wird jetzt zu Ende")
+        sag("                gerechnet und zaehlt weiter als der eine Blick.")
+    for blick in v.HoldoutTresor(tresor).bisherige_blicke()[-3:]:
+        if blick is not begonnen and not (begonnen and blick["strategie"] == name):
+            sag(f"  Schon geoeffnet: {blick['zeit']} fuer {blick['strategie']}")
+    sag(f"\n  Wenn du sicher bist: Tippe {HOLDOUT_WORT} und druecke Enter. Alles andere bricht ab.")
+    try:
+        antwort = eingabe("  > ")
+    except EOFError:
+        antwort = ""
+    if antwort.strip().upper() not in (HOLDOUT_WORT, "\u00d6FFNEN"):
+        return _bleibt_zu("nicht bestaetigt.")
+
+    # ---- 3. Erst den Blick im Tresor vermerken, dann rechnen (Regel mit den freigegebenen Parametern,
+    #         Kosten wie immer), dann das Ergebnis speichern, ZULETZT zeigen. So gibt es nie ein Ergebnis
+    #         ohne Eintrag, und niemand sieht ein Ergebnis, das nicht gespeichert ist. ----
+    tresor_buch, warnungen = v.HoldoutTresor(tresor), []
+    if not begonnen:
+        try:
+            warnungen = tresor_buch.oeffnen(name, params, start, {
+                "tuer": TUER, "status": "begonnen", "am": dt.datetime.now().strftime("%Y-%m-%d %H:%M")})
+        except OSError as ex:                        # Tresor nicht beschreibbar: dann lieber gar nicht schauen
+            return _bleibt_zu(str(ex))
+    r = v.simuliere(regel.daten, regel.strategie(regel.daten, params), KOSTEN).renditen.loc[start:]
+    if regel.vergleich is not None:
+        g_vergleich, vergleich_name = regel.vergleich(regel.daten, regel.standard), regel.vergleich_name or "Vergleich"
+    else:
+        g_vergleich = v.halten_strategie({regel.ziel: regel.daten[regel.ziel]})
+        vergleich_name = f"{regel.ziel} halten"
+    k = v.kennzahlen(r)
+    kh = v.kennzahlen(v.simuliere(regel.daten, g_vergleich, KOSTEN).renditen.loc[start:])
+    sharpe = float(k["Sharpe"])
+    bestanden = bool(sharpe > 0 and sharpe >= noetig)
+    h = {"am": dt.datetime.now().strftime("%Y-%m-%d %H:%M"), "start": str(start.date()),
+         "bis": str(r.index[-1].date()), "tage": len(r), "sharpe": round(sharpe, 3), "noetig": round(noetig, 3),
+         "bestanden": bestanden, "cagr": round(float(k["CAGR"]), 4), "maxdd": round(float(k["MaxDD"]), 4),
+         "sharpe_vergleich": round(float(kh["Sharpe"]), 3)}
+    tresor_buch.nachtragen(name, {"tuer": TUER, **h}, TUER, params, start)     # zuerst der Tresor ...
+    freigabe = rg.freigabe_laden(datei)
+    holdout_eintragen(freigabe["regeln"][name], h)
+    v.schreibe_sicher(datei, json.dumps(freigabe, indent=2, ensure_ascii=False))     # ... dann die Liste
+    _holdout_zeigen(h, f"Zum Vergleich {vergleich_name}: Sharpe {kh['Sharpe']:.2f}, Rendite pro Jahr "
+                       f"{kh['CAGR']:+.1%}.", warnungen, demo, f"{tresor.name}, {datei.name}")
+    return h
+
+
+def main(argv=None):
+    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    a.add_argument("--demo", action="store_true")
+    a.add_argument("--nur", nargs="*", help="nur diese Bereiche, z. B. --nur Grundregel Gold-Signale")
+    a.add_argument("--zufall", type=int, default=ZUFALL_DURCHLAEUFE, help="Durchlaeufe Zufallstest")
+    a.add_argument("--holdout", metavar="REGELNAME",
+                   help="Schlusspruefung: den Holdout fuer EINE freigegebene Regel EINMAL oeffnen")
+    a.add_argument("--vergessen", metavar="REGELNAME",
+                   help="eine Regel, die es mit Absicht nicht mehr gibt, aus der Freigabe-Liste nehmen")
+    args = a.parse_args(argv)
+    if args.holdout is not None or args.vergessen is not None:
+        if args.nur or (args.holdout is not None and args.vergessen is not None):
+            a.error("--holdout, --vergessen und --nur passen nicht zusammen")
+        if args.vergessen is not None:
+            return vergessen(args.vergessen, args.demo)
+        try:
+            return holdout_oeffnen(args.holdout, args.demo)
+        except PermissionError as ex:                # eine Datei liess sich nicht ersetzen (Windows-Sperre)
+            raise SystemExit(f"\nAbbruch: {ex}\nStarte den Befehl danach einfach noch einmal. Es wird nichts "
+                             "doppelt gezaehlt: Was schon im Tresor steht, wird nur nachgetragen.") from ex
+    bericht.clear()
+
+    sag(f"Regel-Pruefung {dt.datetime.now():%Y-%m-%d %H:%M}, Daten: "
+        f"{'KUENSTLICH (nur Funktionstest)' if args.demo else 'echt (Yahoo und deine Quellen)'}")
+    teil_lauf = bool(args.nur) and not args.demo
+    try:
+        regeln, hinweise = rg.sammeln(demo=args.demo, nur=args.nur)
+    except ValueError as ex:                         # z. B. zwei Regeln mit demselben Namen
+        raise SystemExit(f"Abbruch, es wurde nichts geprueft und nichts gespeichert: {ex}") from ex
+    sag(f"{len(regeln)} Regeln geladen.")
+
+    # Demo-Laeufe rechnen mit einem Buch im Speicher: kuenstliche Versuche gehoeren nicht ins echte Buch
+    try:
+        buch = v.Versuchsbuch(None if args.demo else rg.ORDNER / VERSUCHSBUCH)
+    except ValueError as ex:                         # Buch UND Sicherung nicht lesbar
+        raise SystemExit(f"Abbruch, es wurde nichts geprueft und nichts gespeichert.\n{ex}") from ex
+    if buch.hinweis:
+        sag(f"HINWEIS: {buch.hinweis}")
+    vorher = len(buch)
+    datei = rg.FREIGABE_DEMO if args.demo else rg.FREIGABE_DATEI
+    try:
+        alt = rg.freigabe_laden(datei)
+    except ValueError as ex:                         # halbe Datei nach einem abgebrochenen Lauf
+        sag(f"HINWEIS: {ex}\n         Dieser Lauf schreibt sie neu.")
+        alt = {}
+    # Das Gedaechtnis neben dem Buch (eigene Datei): welche Varianten es je gab und wie hoch die Huerde
+    # schon einmal war. Demo-Laeufe haben nichts davon auf der Platte. Aeltere Laeufe fuehrten die Zahl der
+    # Varianten in der Freigabe-Liste: Sie wird einmal uebernommen. Eine Liste von diesem Programmstand
+    # ('stand_datei') ist dafuer keine Quelle mehr, sonst liesse sich nie bewusst neu anfangen.
+    stand = v.VersuchsStand(None) if args.demo else v.VersuchsStand(
+        rg.ORDNER / STAND, 0 if alt.get("stand_datei") else int(alt.get("versuche_gezaehlt", 0) or 0),
+        float(alt.get("deflated_huerde", 0.0) or 0.0))
+
+    hypothesen = rg.hypothesen_laden()
+    # Der Blick-in-die-Zukunft-Check zieht Stichproben. Jeden Tag andere: So wird ueber viele Laeufe immer
+    # mehr abgedeckt, und ein Fehler, der einmal durchrutscht, rutscht nicht jedes Mal durch.
+    seed = (dt.date.today() - dt.date(2020, 1, 1)).days
+    zwischen = {}
+    nicht_pruefbar = {}              # Regelname -> Grund: Die Pruefung kam diesmal nicht zu Ende
+    for r in regeln:
+        leer = leeres_ergebnis(r)
+        eintrag = rg.hypothese_fuer(r.name, hypothesen)
+        if eintrag is None or not hypothesen[eintrag]["vollstaendig"]:
+            # Erst die Idee aufschreiben, dann testen: ohne Eintrag sieht die Regel keine Kurse
+            grund = "keine Hypothese hinterlegt" if eintrag is None else "Hypothese unvollstaendig"
+            sag(f"\n{r.name}: {grund} -> nicht geprueft (siehe {rg.HYPOTHESEN_DATEI.name})")
+            zwischen[r.name] = {**leer, "urteil": f"nicht geprueft: {grund}"}
+            continue
+        try:
+            zwischen[r.name] = pruefe(r, buch, args.zufall, seed)
+            zwischen[r.name]["hypothese_vorab"] = hypothesen[eintrag]["vorab"]
+            if zwischen[r.name].get("urteil") == "zu wenig Daten":
+                nicht_pruefbar[r.name] = "diesmal zu wenig Daten erhalten"
+        except Exception as ex:                      # noqa: BLE001 - eine kaputte Regel stoppt nicht alle
+            sag(f"  Fehler: {type(ex).__name__}: {ex}")
+            zwischen[r.name] = {**leer, "urteil": f"Fehler: {ex}"}
+            nicht_pruefbar[r.name] = f"Fehler bei der Pruefung: {type(ex).__name__}"
+
+    buch.speichern()
+    alle_sharpes, gruppen = buch.sharpes(), buch.regeln()
+    # Fehlen im Buch Varianten, die schon einmal gezaehlt wurden (Datei geloescht?), waere die Huerde von
+    # Pruefung 5 zu niedrig. Lieber nichts freigeben als zu leicht freigeben. Die Luecke laesst sich nicht
+    # mit anderen Varianten auffuellen, und sie gilt in jedem Lauf, bis sie behoben ist.
+    luecke = stand.luecke(buch)
+    buch_vollstaendig = not luecke
+    # Die Huerde darf durch zusaetzliche Versuche nie sinken: mindestens ihr bisheriger Hoechstwert.
+    mindest_huerde = stand.huerde
+    berechnet = v.erwartetes_maximum(alle_sharpes, gruppen)
+    try:
+        stand.fortschreiben(buch, berechnet)         # JEDER Lauf, auch der Teil-Lauf
+    except OSError as ex:
+        sag(f"HINWEIS: {STAND} liess sich nicht schreiben ({type(ex).__name__}). Der naechste Lauf holt das nach.")
+    ergebnisse = {n: (urteil(e, alle_sharpes, buch_vollstaendig, gruppen, mindest_huerde) if "_oos" in e else e)
+                  for n, e in zwischen.items()}
+    # Bisher freigegeben, diesmal aber nicht ladbar (Ausfall): Der alte Eintrag bleibt vorerst stehen
+    behalten, verfallen = ([], []) if teil_lauf else ausgefallene_uebernehmen(
+        ergebnisse, alt, hinweise, dt.date.today(), nicht_pruefbar)
+    # Fruehere Schlusspruefungen gelten weiter: Wer im Holdout durchgefallen ist, bleibt gesperrt.
+    # Zwei Quellen (Tresor und alte Freigabe-Liste), damit eine geloeschte Datei die Sperre nicht aufhebt.
+    blicke = holdout_blicke(rg.ORDNER / (TRESOR_DEMO if args.demo else TRESOR))
+    for n, e in ergebnisse.items():
+        h = blicke.get(n) or alt.get("regeln", {}).get(n, {}).get("holdout")
+        if h:
+            holdout_eintragen(e, h)
+    behalten = [n for n in behalten if ergebnisse[n]["freigegeben"]]
+
+    huerde = v.huerde_mit_hoechststand(alle_sharpes, gruppen, mindest_huerde)
+    ueberschrift(f"Gesamturteil (Pruefung 5 zaehlt {len(alle_sharpes)} Varianten aus dem Versuchsbuch, "
+                 f"davon {len(alle_sharpes) - vorher} neu; Huerde: Sharpe {huerde:.2f})")
+    sag(gesamt_tabelle(ergebnisse).to_string(index=False) if ergebnisse else "  keine Regel geprueft")
+    sag("\n  Lesehilfe: 'Sharpe Test' = Sharpe der Regel in den Testjahren. 'noetig fuer 5' = so hoch "
+        "haette er fuer Pruefung 5 sein muessen.")
+    sag("             'Idee vorab' = Die Idee stand in HYPOTHESEN.md, BEVOR die Regel echte Kurse gesehen hat.")
+    if berechnet < mindest_huerde - 0.005:
+        sag(f"\n  HINWEIS: Aus dem Buch von heute ergaebe sich nur die Huerde {berechnet:.2f}. Gerechnet wird mit "
+            f"ihrem bisherigen")
+        sag(f"  Hoechstwert {mindest_huerde:.2f}: Zusaetzliche Versuche duerfen Pruefung 5 nie leichter machen.")
+    if buch.umgebaut:
+        sag(f"\n  HINWEIS: {len(buch.umgebaut)} Variante(n) rechnen in vergangenen Jahren anders als beim letzten "
+            "Mal (Regel umgebaut,")
+        sag("  andere Daten oder anderer Markt). Ihr alter Stand bleibt als eigener Versuch im Buch und zaehlt "
+            "bei Pruefung 5 mit:")
+        for zeile in buch.umgebaut[:5]:
+            sag(f"    {zeile}")
+        if len(buch.umgebaut) > 5:
+            sag(f"    ... und {len(buch.umgebaut) - 5} weitere")
+    if not buch_vollstaendig:
+        sag(f"\n  ACHTUNG: Das Versuchsbuch ist unvollstaendig. {luecke}")
+        sag(f"  Wurde {VERSUCHSBUCH} geloescht? Solange das so ist, wird nichts freigegeben - auch in spaeteren "
+            "Laeufen nicht.")
+        sag("  Die Luecke laesst sich nicht mit anderen Varianten auffuellen.")
+        sag(f"  Ausweg 1: eine Kopie von {VERSUCHSBUCH} zurueckspielen.")
+        sag(f"  Ausweg 2 (bewusster Neuanfang): {STAND} umbenennen (nicht loeschen). Die Freigabe-Liste "
+            f"{datei.name}")
+        sag("  dabei NICHT loeschen: Ohne sie verkauft der Abendlauf offene Positionen.")
+        sag("  Bei Ausweg 2 sind die fehlenden Versuche vergessen und Pruefung 5 ist ab dann zu leicht. "
+            "Bitte aufschreiben.")
+    frei = [n for n, e in ergebnisse.items() if e["freigegeben"]]
+    if teil_lauf:
+        sag(f"\n  TEIL-LAUF (--nur): nur zum Anschauen. 5 von 5 haetten: {', '.join(frei) if frei else 'keine'}.")
+        sag("  Freigaben vergibt und entzieht nur der Gesamt-Lauf:  python regeln_pruefen.py")
+    else:
+        sag(f"\n  Freigegeben: {', '.join(frei) if frei else 'KEINE - dann eroeffnet das Paper Trading nichts Neues.'}")
+        ohne_mt5 = [n for n in frei if not ergebnisse[n].get("handelbar", bool(ergebnisse[n]["mt5"]))]
+        if ohne_mt5:
+            sag(f"  Freigegeben, aber bei MT5 noch nicht handelbar (Symbole fehlen): {', '.join(ohne_mt5)}")
+        if behalten:
+            sag(f"\n  ACHTUNG: Diesmal NICHT neu geprueft: {', '.join(behalten)}")
+            for n in behalten:
+                sag(f"    {n}: {ergebnisse[n]['urteil'].split(' | nicht neu geprueft ')[-1]}")
+            sag(f"  Die Freigabe bleibt vorerst stehen (hoechstens {MAX_TAGE_OHNE_PRUEFUNG} Tage ab dem genannten "
+                "Datum). Bitte Internet,")
+            sag("  Schluessel und Dateien pruefen und den Lauf wiederholen.")
+            sag("  Gibt es eine dieser Regeln mit Absicht nicht mehr:  python regeln_pruefen.py --vergessen "
+                '"Regelname"')
+        if verfallen:
+            sag(f"\n  ACHTUNG: Freigabe verfallen, weil die Regel seit ueber {MAX_TAGE_OHNE_PRUEFUNG} Tagen nicht "
+                f"mehr geprueft werden konnte: {', '.join(verfallen)}")
+        verloren = [n for n, e in alt.get("regeln", {}).items() if e.get("freigegeben") and n not in verfallen
+                    and not ergebnisse.get(n, {}).get("freigegeben")]
+        if verloren and not args.demo:
+            sag("\n  ACHTUNG: Freigabe verloren seit dem letzten Gesamt-Lauf:")
+            for n in verloren:
+                sag(f"    {n}: {ergebnisse.get(n, {}).get('urteil', 'steht nicht mehr in der Liste')}")
+            sag("  Der naechste Abendlauf verkauft eine offene Position, wenn fuer ihren Markt keine andere "
+                "freigegebene Regel 'investiert' sagt.")
+
+    ueberschrift("Was (noch) nicht mitmacht")
+    for h in hinweise:
+        sag(f"  {h.bereich:<18} {h.regeln:<14} {h.grund}" + (f"  ->  {h.was_tun}" if h.was_tun else ""))
+    if args.demo:
+        sag("\n  ACHTUNG: Kuenstliche Kurse. Die Freigaben aus diesem Lauf zaehlen NICHT fuers Paper Trading.")
+
+    inhalt = {"geprueft_am": dt.datetime.now().isoformat(timespec="minutes"), "kuenstlich": args.demo,
+              "min_punkte": MIN_PUNKTE, "versuche_gezaehlt": max(len(buch), stand.anzahl),
+              "deflated_huerde": round(huerde, 3), "huerde_berechnet": round(berechnet, 3),
+              "stand_datei": None if args.demo else STAND,
+              "regeln": ergebnisse, "hinweise": [h.__dict__ for h in hinweise]}
+    name = "regeln_bericht_demo.txt" if args.demo else "regeln_bericht_teil.txt" if teil_lauf else "regeln_bericht.txt"
+    # Erst die Freigabe-Liste, dann der Bericht: Der Abendlauf liest die Liste. Stuende im Bericht schon
+    # "Freigegeben: KEINE", waehrend die alte Liste liegen bleibt, wuerde der Bericht luegen.
+    if not teil_lauf:
+        try:
+            v.schreibe_sicher(datei, json.dumps(inhalt, indent=2, ensure_ascii=False))
+        except PermissionError as ex:
+            raise SystemExit(f"\nAbbruch: {ex}\nDie alte Freigabe-Liste gilt weiter. {name} wurde NICHT neu "
+                             "geschrieben, damit Bericht und Liste zusammenpassen.") from ex
+    try:
+        (rg.ORDNER / name).write_text("\n".join(bericht), encoding="utf-8")
+    except OSError as ex:                             # der Bericht ist nur zum Nachlesen, die Liste zaehlt
+        print(f"\nHINWEIS: {name} liess sich nicht schreiben ({type(ex).__name__}). Ist die Datei offen?")
+        name = "(Bericht nicht gespeichert)"
+    if teil_lauf:
+        print(f"\nGespeichert: {name}. {datei.name} bleibt unveraendert (Teil-Lauf).")
+    else:
+        print(f"\nGespeichert: {datei.name} und {name}")
+    return inhalt
+
+
+if __name__ == "__main__":
+    main()

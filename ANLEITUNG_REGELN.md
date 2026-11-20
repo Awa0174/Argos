@@ -1,0 +1,248 @@
+# Regel-Zentrale: alle Regeln anschließen, nur geprüfte handeln
+
+## Was ist neu?
+
+Bisher hat das Paper Trading nur mit einer Regel gehandelt: SMA 200. Alle anderen Bausteine liefen für sich und schrieben nur Berichte.
+
+Jetzt gibt es eine **Regel-Zentrale** (`regeln.py`). Sie sammelt alle Regeln, die Kauf- oder Verkaufssignale geben, in einer Liste:
+
+| Bereich | Regeln | Braucht |
+|---|---|---|
+| Grundregel | SMA 200 für Gold und US-Aktien | nur Internet (Yahoo) |
+| Trend-Korb | eine Trendregel über zehn Märkte als ein Portfolio | nur Internet (Yahoo) |
+| Gold-Signale | 21, 22, 24, 25, 26, 27, 30 | nur Internet (Yahoo) |
+| Kombination | Gold-Paket: die sieben Gold-Signale als ein Paket | nur Internet (Yahoo) |
+| Makro | 31-35 als Makro-Score für Gold | `FRED_API_KEY` |
+| Geopolitik | 56 Konflikt-Index für Gold | `geopolitik_daten/gdelt_tage.csv` |
+| Alternative Daten | 75, 76, 78, 79 | `EIA_API_KEY`, `FRED_API_KEY`, eigene Trends-Dateien |
+| Prognosemodelle | 81-90 als eine Regel für Gold | nur Internet (Yahoo) |
+
+**Nicht angeschlossen:** Nachrichten (41-50), Geopolitik-Lageberichte (51-55, 57-60) und Firmenanalyse (61-68) geben keine Kauf- oder Verkaufssignale. Sie sind Werkzeuge und Berichte.
+
+## Der Ablauf
+
+1. **Prüfen** (etwa einmal im Monat):
+   `python regeln_pruefen.py`
+   Jede Regel muss fünf Prüfungen bestehen: Walk-Forward, doppelte Kosten, besser als Halten, Timing besser als Zufall, Deflated Sharpe (genau erklärt weiter unten). Das Ergebnis steht in `regeln_freigabe.json` und `regeln_bericht.txt`.
+2. **Handeln** (jeden Abend):
+   `python paper_trading_mt5.py` (Trockenlauf) oder `python paper_trading_mt5.py --handeln`.
+   - Nur **freigegebene** Regeln stimmen ab. Sagt die Mehrheit „investiert“, wird gekauft oder gehalten. Bei Gleichstand wird nicht investiert. Eine Regel sagt „investiert“, wenn ihr Platz mindestens zur Hälfte belegt ist (beim Gold-Paket also ab vier von sieben Signalen). Bis zum 20.11.2026 zählte stattdessen das Mittel der Gewichte. Das passte nicht zu diesem Satz und wurde angeglichen.
+   - Gibt es für ein Symbol keine freigegebene Regel, wird dort nichts gekauft und eine eigene offene Position geschlossen.
+   - Fehlen aktuelle Daten, passiert lieber nichts: kein Kauf, kein Verkauf, der Stop bleibt. Das gilt seit dem 20.11.2026 auch, wenn eine ganze Datenquelle ausfällt (zum Beispiel kein Internet). Vorher sah das aus wie „keine freigegebene Regel“, und eine offene Position wäre verkauft worden. In der Statuszeile steht dann „Regel konnte nicht geladen werden“ mit dem Namen der Regel.
+   - Alle anderen Regeln rechnen trotzdem mit und landen in `regeln_stimmen.csv` (Schattenbetrieb). So siehst du später, ob eine Regel gut gelegen hätte.
+
+Gehandelt werden kann nur, was ein MT5-Symbol hat: Gold-Regeln (GLD) als `XAUUSD`, US-Aktien-Regeln (SPY) als `US500`. Regeln für Öl, Erdgas, Mais oder Fracht werden geprüft, aber noch nicht gehandelt. Neue Zuordnungen kommen in `MT5_SYMBOL` in `regeln.py`.
+
+## Trend-Korb: eine Regel über viele Märkte
+
+Eine Trendregel auf einem einzelnen Markt hat einen kleinen und sehr unsicheren Vorteil. Der **Trend-Korb** (`trendkorb.py`) verteilt dieselbe einfache Regel auf zehn Märkte und wird als **ein** Portfolio geprüft:
+
+- Zehn große US-Fonds: Aktien (SPY, IWM, EFA, EEM, VNQ), Anleihen (IEF, TLT, LQD), Gold (GLD) und ein Rohstoff-Korb (DBC).
+- Jeder Markt hat einen festen Platz von einem Zehntel des Kontos.
+- Am ersten Handelstag jedes Monats wird nachgesehen: Liegt der Schlusskurs über dem Durchschnitt der letzten 200 Handelstage, wird der Platz belegt. Sonst bleibt er Cash.
+- Es gibt mit Absicht nur diese eine Variante. So gibt es nichts zu optimieren.
+
+Prüfung 3 vergleicht den Korb mit „denselben Korb einfach halten“. So zeigt sich nur, was die Trendregel bringt.
+
+Ansehen, welche Plätze heute belegt wären: `python trendkorb.py`
+
+Ehrlich dazu: Der Korb besteht wahrscheinlich nicht alle fünf Prüfungen. Halten war in den Testjahren sehr stark, und Prüfung 5 verlangt bei rund elf Testjahren einen Sharpe von etwa 1. Gehandelt wird der Korb auch bei einer Freigabe noch nicht, weil bei MT5 für die meisten der zehn Märkte die Symbole fehlen. Eine Korb-Regel gilt erst als handelbar, wenn mindestens 80 % ihrer Märkte ein MT5-Symbol haben. Bis dahin läuft sie im Schattenbetrieb mit.
+
+## Gold-Paket: sieben schwache Signale zusammen
+
+Am 19.11.2026 ist jedes der sieben Gold-Signale einzeln durchgefallen. Das **Gold-Paket** (`kombination.py`) prüft, ob sie zusammen besser sind:
+
+- Alle sieben Signale, jedes mit seinen Standard-Einstellungen. Es wird nichts nach den bekannten Ergebnissen ausgesucht.
+- Jedes Signal bekommt ein Siebtel des Platzes. Sind drei von sieben Signalen „drin“, ist das Paket zu drei Siebteln in Gold.
+- Im Paper Trading würde das Paket ab einem Gewicht von 0,5 als „investiert“ zählen, also wenn mindestens vier von sieben Signalen drin sind.
+
+Ansehen, welche Signale heute drin wären: `python kombination.py`
+
+Ehrlich dazu: Ein Paket ist höchstens so gut wie seine Teile, plus etwas Ausgleich. Aus sieben Teilen fast ohne Vorteil wird kein starkes Ganzes. Dazu kommt, dass jedes Umschalten eines Signals eine eigene kleine Order mit eigener Gebühr ist.
+
+## Prognosemodell: die Modelle 81 bis 90 als eine Regel
+
+Die Modellkette lief bisher nur als Bericht (`python -m modelle.starten`). Jetzt ist sie eine Regel wie jede andere (`modelle/regel.py`) und muss durch dieselben fünf Prüfungen:
+
+1. Merkmale je Tag: Kurs von Gold, Nachbarmärkte, Marktphasen und die Stellung der sieben Gold-Signale.
+2. Zwei Modelle schätzen die Wahrscheinlichkeit, dass Gold in fünf Handelstagen höher steht. Gelernt wird nur aus der Vergangenheit, neu trainiert wird jedes Quartal.
+3. Die Wahrscheinlichkeiten werden an früheren Treffern geeicht (Kalibrierung) und zu einer Prognose verbunden (Ensemble).
+4. Gehandelt wird nur, wenn die Wahrscheinlichkeit deutlich über 50 % liegt, die Modelle sich einig sind und ähnlich sichere Prognosen früher nachweislich öfter richtig lagen als Raten. Sonst bleibt die Regel in Cash (Enthaltung).
+
+Es gibt genau eine Variante. Im Unterschied zum Bericht wird am Ende kein Modell nach dem Gesamtergebnis ausgesucht, denn das wäre ein Blick in die Zukunft.
+
+Ehrlich dazu: Auf künstlichen Zufallskursen enthält sich die Regel an allen Tagen. So soll es sein. Mit echten Kursen ist deshalb zu erwarten, dass sie selten oder nie handelt und nicht besteht. Die Regel braucht für einen Durchlauf etwa eine halbe Minute. Die Prüfung und der tägliche Lauf dauern dadurch ein paar Minuten länger.
+
+## Erst die Idee, dann der Test (Hypothesen-Buch)
+
+Jede Regel braucht einen Eintrag in `HYPOTHESEN.md`: Welche Idee steckt dahinter, wer verliert dabei das Geld, was würde die Idee widerlegen, und welche Varianten werden getestet. Der Eintrag wird geschrieben, **bevor** die Regel echte Kurse sieht.
+
+- Ohne Eintrag prüft `regeln_pruefen.py` die Regel nicht und meldet „keine Hypothese hinterlegt“.
+- Die 15 ersten Regeln haben ihren Eintrag nachträglich bekommen. Im Gesamturteil steht deshalb bei ihnen „Idee vorab: nein“.
+- Neue Regel bauen heißt ab jetzt: zuerst den Eintrag schreiben, dann den Code, dann testen.
+
+## Die fünf Prüfungen
+
+Alle Prüfungen laufen nur auf den Entwicklungsdaten. Die letzten 20 % der Zeit (der Holdout, also der weggeschlossene Rest) bleiben zu.
+
+| Nr. | Prüfung | Bestanden, wenn |
+|---|---|---|
+| 1 | Walk-Forward hält | Sharpe im Training mindestens 0,25 **und** in den Testjahren bleibt mindestens die Hälfte davon übrig |
+| 2 | Doppelte Kosten | Sharpe bleibt über 0, wenn alle Kosten doppelt so hoch sind |
+| 3 | Besser als Halten | Sharpe der Regel in den Testjahren höher als „einfach kaufen und liegen lassen“ |
+| 4 | Timing besser als Zufall | weniger als 5 % der zufällig verschobenen Versionen sind gleich gut oder besser |
+| 5 | Deflated Sharpe | Ergebnis ist auch dann noch auffällig, wenn man alle getesteten Varianten mitzählt |
+
+Sharpe ist die Rendite geteilt durch die Schwankung, auf ein Jahr gerechnet. Walk-Forward heißt: auf einigen Jahren den besten Parameter suchen (Training), im Jahr danach unverändert testen, dann ein Jahr weiterrücken.
+
+### Davor: kein Blick in die Zukunft, auch nicht beim Bauen der Merkmale
+
+Vor den fünf Prüfungen kommt der Blick-in-die-Zukunft-Check. Er schneidet die Kurse an zufälligen Tagen ab und schaut, ob die Regel für diesen Tag dasselbe sagt wie mit allen Kursen. Sagt sie etwas anderes, hat sie Daten von später benutzt und ist sofort raus.
+
+Die zweite Gegenprüfung hat am 20.11.2026 zwei Schwächen dieses Checks gefunden, beide sind behoben:
+
+- **Jede Variante wird geprüft.** Früher lief der Check nur mit den Standard-Einstellungen einer Regel. Der Walk-Forward probiert aber alle Varianten aus und nimmt die beste. Hätte nur eine andere Variante in die Zukunft geschaut, wäre genau sie gewählt und freigegeben worden. Jetzt muss jede Variante den Check bestehen.
+- **200 Tage statt 15.** Der Check ist eine Stichprobe. Ein Fehler, der das Ergebnis nur an wenigen Tagen ändert, rutscht bei 15 Tagen oft durch. Im Versuch wurde ein typischer Fehler (Wochenwerte, die auf die Tage davor zurückgelegt werden) bei 15 Tagen in etwa jedem vierten Lauf übersehen, bei 200 Tagen nie. Jetzt sind es 200 Tage je Variante, bei den rechenintensiven Regeln aus den alternativen Daten 80 und beim Prognosemodell 4, weil dort jeder Tag die ganze Modellkette neu rechnet. Darunter sind immer ganze Handelswochen am Stück, weil manche Fehler nur an bestimmten Wochentagen sichtbar sind. Jeden Tag werden andere Tage gezogen. Im Bericht steht, wie viele Tage verglichen wurden.
+
+Ehrlich dazu: Es bleibt eine Stichprobe. Ein Fehler, der nur an einem von 500 Tagen wirkt, kann auch bei 200 Tagen durchrutschen. Beim Prognosemodell ist der Check mit 4 Tagen schwach, das ist der Preis für die lange Rechenzeit.
+
+Eine unabhängige Gegenprüfung hat am 20.11.2026 eine Lücke gefunden: Zwei Regeln rechnen ihr Merkmal nicht aus den Kursen, sondern bauen es **vorher** aus anderen Rohdaten. Das sind der Makro-Score (aus Wirtschaftszahlen) und der Konflikt-Index (aus Nachrichten). Das fertige Merkmal steckt dann schon in der Regel. Kurse abschneiden ändert daran nichts, der Check hätte also immer „OK“ gesagt, auch bei einem Fehler im Bau. Bei den heutigen Merkmalen wurde kein solcher Fehler gefunden. Es fehlte die Absicherung.
+
+Jetzt gibt es dafür den **Bau-Check**: Das Merkmal wird für einige Tage noch einmal gebaut, aber nur aus den Rohdaten, die es an dem Abend schon gab. Kommt etwas anderes heraus als im fertigen Merkmal, fällt die Regel durch. Bringt eine Regel fertig gerechnete Daten mit und hat keinen Bau-Check, wird sie gar nicht erst geprüft. Im Bericht steht dann „nicht geprueft: Bau-Check fehlt“.
+
+Ehrlich dazu: Der Bau-Check findet Rechenfehler mit Tagen. Er findet nicht, wenn eine Zahl am selben Tag erst nach Börsenschluss veröffentlicht wurde und trotzdem für diesen Tag zählt. Dafür gibt es bei den Makrodaten die Uhrzeiten der Veröffentlichung (siehe `ANLEITUNG_MAKRO.md`).
+
+### Prüfung 1 wurde am 20.11.2026 repariert
+
+Vorher wurde gerechnet: Mittel der Sharpes der einzelnen Testjahre geteilt durch das Mittel der Trainings-Sharpes, bestanden ab 0,5. Das hatte zwei Fehler:
+
+- War der Trainings-Sharpe fast null, wurde durch fast null geteilt. Dann kamen Werte wie 5,16 heraus, obwohl die Regel schon im Training nichts konnte.
+- Regeln, die selten investiert sind, haben in vielen Testjahren den Sharpe 0 und in einzelnen Jahren riesige Werte. Das Mittel solcher Jahreswerte sagt wenig.
+
+Jetzt zählt: Der Trainings-Sharpe muss mindestens 0,25 sein. Und der Sharpe über **alle Testjahre am Stück** muss mindestens halb so hoch sein wie der Trainings-Sharpe. Im Bericht steht dazu ein Satz, zum Beispiel „hält: 70 % des Trainings-Sharpe bleiben übrig“ oder „im Training kein nennenswerter Vorteil“.
+
+Ehrlich dazu: Die neue Rechnung wurde festgelegt, bevor die neuen Werte der 15 Regeln bekannt waren. Sie kann einzelne Punkte in beide Richtungen verschieben. In einer Simulation mit 2000 künstlichen Regeln je Fall lässt sie weniger Zufallsregeln durch (5,5 % statt 15,4 % bei einer Regel ohne Parameter-Auswahl) und erkennt echte Vorteile öfter (66,6 % statt 57,3 % bei wahrem Sharpe 0,5 und sechs Varianten). Sie ist nicht in jedem Fall strenger: Bei neun Varianten kommen etwas mehr Zufallsregeln durch (7,0 % statt 5,2 %), bei Regeln, die nur an 1 % der Tage investiert sind, ebenfalls (6,2 % statt 1,6 %). Gegen solche Zufallstreffer gibt es die Prüfungen 4 und 5.
+
+### Prüfung 2 und 4 messen seit dem 20.11.2026 dasselbe wie der Handel
+
+Eine unabhängige Gegenprüfung hat einen Widerspruch gefunden: Prüfung 2 (doppelte Kosten) und Prüfung 4 (Timing) haben mit dem **Standard-Parameter** über die ganze Zeit gerechnet. Gehandelt wird eine freigegebene Regel aber mit dem Parameter, den der Walk-Forward **zuletzt gewählt** hat. Die gehandelte Variante war also durch zwei der fünf Prüfungen nie gelaufen.
+
+Jetzt messen alle fünf Prüfungen dieselbe Spur: die Testjahre des Walk-Forward, in jedem Jahr mit dem Parameter, der im Training davor am besten war. Genau so würde die Regel auch gehandelt. Wechselt der Parameter zwischen zwei Jahren, zählen die Kosten für diesen Wechsel mit.
+
+Ehrlich dazu: Auch diese Änderung kann Punkte einzelner Regeln in beide Richtungen verschieben. An den Freigaben vom 19.11.2026 sollte sie nichts ändern, weil alle 15 Regeln deutlich an Prüfung 5 gescheitert sind und Prüfung 5 dadurch nicht leichter geworden ist. Sicher weiß man das erst nach dem nächsten Gesamt-Lauf. Bei Regeln ohne Stellschraube (Trend-Korb, Gold-Paket, Prognosemodell) ändert sich nur der Zeitraum: gemessen werden die Testjahre statt der ganzen Entwicklungszeit.
+
+### Prüfung 4 zieht seit dem 20.11.2026 jede Verschiebung
+
+Prüfung 4 verschiebt die Kauf- und Verkaufstage der Regel zufällig und schaut, wie oft die verschobene Version gleich gut oder besser ist. Bisher wurde nur um 10 % bis 90 % der Länge verschoben. Die zweite Gegenprüfung hat gezeigt, dass das ein Fehler war: Versionen, die nur ein paar Tage früher oder später handeln, sind der echten Regel am ähnlichsten und oft gleich gut. Ohne sie sah die echte Regel zu oft wie ein Ausreißer aus.
+
+Gemessen mit Zufallskursen und Signalen, die mit den Kursen nichts zu tun haben (je 4000 Wiederholungen): Bei lange gehaltenen Signalen meldete die alte Prüfung in 8 bis 10 % der Fälle „besser als Zufall“, erlaubt sind 5 %. Mit allen Verschiebungen sind es 4,0 bis 4,8 %. Bei kurz gehaltenen Signalen war der Fehler klein (5,7 bis 5,9 %).
+
+Ehrlich dazu: Die Änderung macht Prüfung 4 strenger, nicht leichter. Betroffen sind vor allem träge Regeln mit wenigen Testjahren (Makro-Score, Fracht, Wetter, Konflikt-Index). Sehr lange Kursreihen (10 Testjahre) wurden dabei nicht gemessen.
+
+### Das Versuchsbuch (für Prüfung 5)
+
+Wer viele Varianten ausprobiert, findet immer eine, die gut aussieht, auch bei reinem Zufall. Prüfung 5 verlangt deshalb umso mehr, je mehr Varianten getestet wurden. Damit dabei nichts vergessen wird, gibt es das **Versuchsbuch** (`versuchsbuch.json`, liegt nur auf deinem Rechner):
+
+- Jede Variante, die je mit echten Kursen gerechnet wurde, wird eingetragen und zählt für immer mit. Das gilt auch für Regeln, die es später nicht mehr gibt.
+- Die Datei bitte nie löschen. Daneben liegt immer eine Sicherung (`versuchsbuch_sicherung.json`). Beim Start werden immer beide gelesen und zusammengeführt: Was in einer der beiden steht, bleibt im Buch. Fehlt das Buch oder ist es beschädigt, nimmt das Programm die Sicherung und sagt das im Bericht.
+- Daneben liegt ein kleines **Gedächtnis** (`pruefung5_stand.json`). Es merkt sich, welche Varianten je im Buch standen und wie hoch die Hürde von Prüfung 5 schon einmal war. Jeder Lauf mit echten Kursen schreibt es fort, auch ein Teil-Lauf. Auch diese Datei bitte nie löschen.
+- **Fehlen Versuche, wird nichts freigegeben.** Sind Buch und Sicherung weg, kennt das Gedächtnis noch die Namen der fehlenden Varianten. Die Sperre gilt in jedem Lauf, bis genau diese Varianten wieder im Buch stehen. Im Bericht steht dazu eine Warnung mit den zwei Auswegen:
+  1. Eine Kopie von `versuchsbuch.json` zurückspielen.
+  2. Bewusst neu beginnen: `pruefung5_stand.json` umbenennen (nicht löschen). Die Freigabe-Liste `regeln_freigabe.json` dabei **nicht** löschen, denn ohne sie verkauft der Abendlauf offene Positionen. Nach einem Neuanfang ist Prüfung 5 zu leicht, weil die fehlenden Versuche vergessen sind. Das bitte aufschreiben.
+- Ist das Buch beschädigt und die Sicherung auch beschädigt oder weg, bricht das Programm ab, bevor es etwas prüft oder speichert. Die Meldung nennt beide Dateien und sagt, was zu tun ist.
+- **Die Hürde kann nur steigen.** Die Streuung der Sharpes wird auf drei Arten gemessen und die größte zählt: über alle Varianten, nur über Varianten, die je investiert waren, und zwischen den Regeln. So können weder viele nie investierte Varianten noch ein großes Gitter fast gleicher Varianten die Hürde senken. Zusätzlich rechnet Prüfung 5 nie mit weniger als ihrem bisherigen Höchstwert. Liegt die Hürde aus dem Buch von heute darunter, steht das als Hinweis im Bericht.
+- **Ein Umbau zählt als neuer Versuch.** Zu jeder Variante stehen auch ihre Ergebnisse je Kalenderjahr im Buch. Rechnet dieselbe Variante (gleicher Name, gleiche Einstellung) in vergangenen Jahren plötzlich deutlich anders, wurde die Regel umgebaut: anderer Code, andere Daten oder ein anderer Markt. Dann bleibt der alte Stand als eigener Versuch im Buch (mit dem Zusatz „Stand 1“), und der neue kommt dazu. Der Bericht nennt die betroffenen Varianten.
+- Ein **Teil-Lauf** (`--nur ...`) ist nur zum Anschauen. Er schreibt `regeln_bericht_teil.txt` und trägt seine Varianten ins Versuchsbuch ein, ändert aber die Freigabe-Liste nicht. Freigaben vergibt und entzieht nur der Gesamt-Lauf `python regeln_pruefen.py`.
+
+Die zweite Gegenprüfung hat am 20.11.2026 fünf Lücken im Versuchsbuch gefunden, alle sind behoben:
+
+- **Die Hürde konnte doch sinken.** Kamen neue Regeln mit mittelmäßigem Sharpe dazu, wurden alle drei Streuungen kleiner und die Hürde fiel. In einem Nachbau mit ausgedachten Zahlen fiel sie durch zwölf solche Varianten von 1,01 auf 0,80. In der Anleitung stand bis dahin das Gegenteil. Jetzt gilt der Höchstwert.
+- **Ein Umbau unter gleichem Namen überschrieb den alten Eintrag.** Wer eine Regel so lange umbaut, bis sie gut aussieht, hatte danach nur einen Versuch im Buch statt vieler. Jetzt bleibt jeder alte Stand stehen.
+- **Die Sperre zählte nur die Anzahl.** Nach einem gelöschten Buch reichte es, genug andere Varianten zu rechnen, bis die alte Zahl wieder erreicht war. Jetzt müssen genau die fehlenden Varianten zurück sein.
+- **Eine alte Kopie des Buchs überschrieb die Sicherung.** Wer ein älteres Buch zurückspielte, verlor die neueren Einträge in beiden Dateien. Jetzt werden Buch und Sicherung immer zusammengeführt.
+- **Buch und Sicherung beide beschädigt:** Die Meldung nannte nur eine Datei, und ihr Rat führte in dieselbe Meldung zurück. Jetzt nennt sie beide Dateien und den Weg heraus.
+
+Ehrlich dazu, was das Versuchsbuch **nicht** sehen kann:
+
+- Versuche außerhalb von `regeln_pruefen.py`. Wer eine Idee mit einem anderen Programm oder von Hand an echten Kursen ausprobiert und nur die beste Fassung als Regel einbaut, hat Versuche gemacht, die nirgends stehen. Dagegen hilft nur die Regel aus dem Hypothesen-Buch: erst aufschreiben, dann testen.
+- Einen sehr kleinen Umbau. „Deutlich anders“ heißt: Mindestens zwei und mehr als ein Fünftel der gemeinsamen vergangenen Jahre weichen um mehr als einen Prozentpunkt ab. Ändert ein Umbau nur ein einziges Jahr, fällt er nicht auf. Verglichen wird immer mit dem zuerst gemerkten Wert eines Jahres, viele kleine Schritte summieren sich also und fallen irgendwann auf.
+- Werden Buch, Sicherung und Gedächtnis alle drei gelöscht, weiß das Programm nichts mehr und beginnt bei null. Dasselbe gilt auf einem neuen Rechner, wenn die Dateien nicht mitgenommen werden.
+
+Im Gesamturteil steht je Regel, welche Prüfungen bestanden sind. Die Spalte „noetig fuer 5“ zeigt, wie hoch der Sharpe in den Testjahren für Prüfung 5 hätte sein müssen. So siehst du, wie weit eine Regel davon entfernt ist.
+
+## Die Zeit arbeiten lassen: Schattenbetrieb auswerten
+
+Alle Rückrechnungen haben eine Schwäche: Die Vergangenheit war beim Bauen der Regeln schon bekannt. Wirklich neue Tage gibt es nur in der Zukunft. Deshalb schreibt der tägliche Lauf `python paper_trading_mt5.py --handeln` in `regeln_stimmen.csv` mit, was **jede** Regel an diesem Abend gesagt hat, auch die nicht freigegebenen.
+
+`python schatten_auswerten.py` rechnet daraus nach, wie jede Regel seit Beginn des Mitschreibens gelaufen wäre, neben „die Märkte der Regel einfach halten“. Das Ergebnis steht auch in `schatten_bericht.txt`.
+
+- Das Programm entscheidet nichts und ändert keine Freigabe.
+- Ein paar Wochen sagen nichts. Nach einem Vierteljahr liegt die Unsicherheit des Sharpe bei etwa plus/minus 4. Die Tabelle zeigt die Unsicherheit immer mit an.
+- Brauchbar wird die Auswertung frühestens nach einem Jahr. Bis dahin bitte keine Regel wegen dieser Tabelle ändern.
+- Voraussetzung: Der tägliche Lauf muss wirklich jeden Handelstag laufen. Ohne ihn entsteht `regeln_stimmen.csv` nicht.
+- Gezählt werden nur Tage, die durch Einträge gedeckt sind. Schreibt eine Regel nicht mehr mit (umbenannt, entfernt, Datenquelle dauerhaft weg), endet ihre Auswertung am letzten Eintrag, und in der Spalte „Hinweis“ steht „seit TT.MM.JJJJ kein Eintrag mehr“. Bei einer Korb-Regel gilt das schon, wenn nur einer ihrer Märkte verstummt. Bis zum 20.11.2026 lief die letzte Stimme endlos weiter und sah aus wie ein Ergebnis der Regel.
+- Die Warnung „zu kurz“ am Ende richtet sich nach den Regeln, die noch mitschreiben. Schreibt gar keine Regel mehr mit, steht dort die Frage, ob der tägliche Lauf noch läuft.
+- Die Unsicherheit war bis zum 20.11.2026 falsch gerechnet: Bei einem großen gemessenen Sharpe war der Bereich bis zu dreimal zu breit. Jetzt stimmt die Formel mit einer Simulation überein. Sie nimmt an, dass die Tage voneinander unabhängig sind. Bei echten Kursen ist der Bereich eher noch etwas breiter.
+- `regeln_stimmen.csv` bitte in Excel nur ansehen, nie speichern (siehe `ANLEITUNG_PAPER_TRADING.md`). Zeilen, die das Programm nicht sicher lesen kann, lässt es weg und nennt ihre Zahl oben im Bericht. Es rät nie.
+- Gab es an einem Tag mehrere Läufe, zählt der letzte. Der Bericht vergleicht mit ETF-Kursen zur nächsten Eröffnung und mit Modell-Kosten. Der Handel mit Spielgeld läuft dagegen abends über MT5 mit Risiko-Schicht und Stops. Die beiden Ergebnisse sind deshalb nicht gleich.
+
+## Die Schlussprüfung: der Holdout, einmal und nur über eine Tür
+
+Die letzten 20 % der Zeit sieht keine der fünf Prüfungen. Dieser weggeschlossene Rest heißt Holdout. Er ist die letzte Kontrolle für eine Regel, die schon freigegeben ist: Hält sie auch auf Tagen, die beim Bauen und Prüfen niemand gesehen hat?
+
+```powershell
+python regeln_pruefen.py --holdout "SMA 200 (GLD)"
+```
+
+Den Namen schreibst du genau so, wie er im Bericht steht. Das Programm zeigt zuerst, was passieren wird, und rechnet erst, wenn du `OEFFNEN` tippst.
+
+- **Nur eine Tür:** Mit echten Daten geht der Holdout nur noch über diesen Befehl auf. Die älteren Programme (`validierung_starten.py`, `signale_validieren.py`, `makro_starten.py`, `alternativ.starten`, `geopolitik_starten`) brechen bei `--holdout` mit echten Daten ab.
+- **Nur für freigegebene Regeln:** Wer nicht alle fünf Prüfungen bestanden hat, bekommt den Holdout nicht zu sehen. Sonst würde man ihn für Regeln verbrauchen, die ohnehin nicht handeln dürfen.
+- **Nur einmal je Regel:** Jeder Blick steht in `holdout_tresor.json`. Ein zweiter Versuch wird abgelehnt. Die Datei bitte nie löschen.
+- **Der Maßstab steht vorher fest:** Bestanden ist nur, wenn der Sharpe im Holdout über 0 liegt und mindestens halb so hoch ist wie der Sharpe aus den Testjahren. Das ist dieselbe Idee wie bei Prüfung 1.
+- **Durchgefallen heißt gesperrt:** Die Regel verliert die Freigabe und bekommt sie auch in späteren Gesamt-Läufen nicht zurück. Sie schreibt im Schattenbetrieb weiter mit.
+- **Zu kurzer Holdout bleibt zu:** Unter 252 Handelstagen sagt die Schlussprüfung nichts, dann wird gar nicht erst geöffnet.
+- **Ein Abbruch mittendrin richtet keinen Schaden an:** Der Blick wird im Tresor vermerkt, bevor gerechnet wird. Danach kommt das Ergebnis in den Tresor, dann in die Freigabe-Liste, und erst zuletzt siehst du es. Bricht das Programm dazwischen ab (Strom weg, Datei gesperrt), startest du denselben Befehl einfach noch einmal. Er rechnet zu Ende oder trägt nach, was fehlt. Es bleibt bei dem einen Blick.
+- **Der Abendlauf schaut selbst in den Tresor:** Eine Regel, die dort als durchgefallen steht, stimmt abends nicht mehr mit, auch wenn die Freigabe-Liste das wegen eines Abbruchs noch nicht weiß.
+
+Diese zwei Punkte hat die zweite Gegenprüfung am 20.11.2026 gefunden. Vorher konnte ein Abbruch zwischen den beiden Speicherschritten eine durchgefallene Regel freigegeben lassen, und sie hätte abends weiter gehandelt.
+
+**Wenn sich eine Datei nicht ersetzen lässt:** Unter Windows kann ein anderes Programm eine Datei kurz festhalten (Virenscanner, OneDrive, ein Editor). Das Programm versucht es dann ein paar Mal. Klappt es nicht, sagt es dir, welche Datei gemeint ist. Schließe sie und starte den Lauf noch einmal. Der Gesamt-Lauf schreibt zuerst die Freigabe-Liste und dann den Bericht. So kann im Bericht nie etwas anderes stehen als in der Liste, die abends gilt.
+
+Ehrlich dazu: Auch diese Prüfung ist unsicher. Der Holdout ist meist nur etwa vier Jahre lang. In so kurzer Zeit ist ein gemessener Sharpe nur auf etwa plus/minus 1 genau. Eine gute Regel kann also durchfallen und eine schlechte kann bestehen. Die Schlussprüfung fängt grobe Fälle ab, mehr nicht. Und sie verliert an Wert, je mehr Regeln man durch sie schickt.
+
+Nach einer durchgefallenen Schlussprüfung bitte **nicht** an der Regel drehen und noch einmal schauen. Dann wäre der Holdout nur noch eine weitere Stellschraube. Ehrlich ist ab da nur noch neue Zeit, siehe Abschnitt davor.
+
+## Wichtig
+
+- „Freigegeben“ heißt **nicht** „macht Gewinn“. Es heißt nur: Die Regel hat die Prüfung bestanden und darf mit Spielgeld zeigen, was sie kann.
+- Wenn keine Regel besteht, handelt das Paper Trading nichts. Das ist ein ehrliches Ergebnis und kein Fehler.
+- `python regeln_pruefen.py --demo` prüft mit künstlichen Kursen, nur als Funktionstest. Diese Freigaben zählen nie.
+- **Eine Freigabe verschwindet nie still.** Konnte eine bisher freigegebene Regel in einem Gesamt-Lauf nicht geprüft werden, bleibt ihr alter Eintrag stehen. Im Bericht steht dann eine Warnung und beim Urteil „nicht neu geprueft seit ...“ mit dem Grund. Das gilt in drei Fällen: Eine Datenquelle ist ausgefallen (kein Internet, ein Schlüssel oder eine Datei fehlt, Yahoo liefert einen einzelnen Kurs nicht). Oder die Regel wurde gar nicht gefunden, ohne dass jemand einen Ausfall gemeldet hat. Oder die Prüfung ist mit einem Fehler abgebrochen. Abends gilt die Regel so lange weiter als freigegeben. Lässt sie sich auch abends nicht laden, heißt das für ihren Markt: halten, nichts kaufen und nichts verkaufen, der Stop bleibt.
+- **Die Frist dafür sind 45 Tage,** gezählt ab dem ersten Lauf, der die Regel nicht prüfen konnte (das Datum steht im Vermerk). Danach verfällt die Freigabe, denn eine Regel, die sich nicht mehr prüfen lässt, soll nicht ewig handeln dürfen. Auch der Abendlauf achtet selbst darauf. Die Freigabe verfällt also auch dann, wenn `regeln_pruefen.py` gar nicht mehr läuft.
+- **Eine Regel mit Absicht entfernen:** Hast du eine freigegebene Regel selbst gelöscht oder umbenannt, sag es dem Programm: `python regeln_pruefen.py --vergessen "Regelname"`. Dann ist ihre Freigabe sofort weg, und der Abendlauf wartet nicht mehr auf sie. Das Ergebnis einer Schlussprüfung bleibt dabei gespeichert. Eine Sperre lässt sich so nicht löschen.
+- **Verliert eine Regel ihre Freigabe durch eine echte Prüfung,** steht das im Bericht unter „Freigabe verloren seit dem letzten Gesamt-Lauf“. Der nächste Abendlauf verkauft dann eine offene Position, wenn keine andere freigegebene Regel für denselben Markt „investiert“ sagt.
+- Ist die Freigabe-Liste älter als 35 Tage, erinnert der Abendlauf daran, neu zu prüfen. Das ist nur ein Hinweis, er ändert nichts.
+- Nur einzelne Bereiche anschauen: `python regeln_pruefen.py --nur Grundregel Gold-Signale` (Teil-Lauf, ändert keine Freigabe)
+
+## Rückgängig machen
+
+Die alte Version liegt als `paper_trading_mt5_vorher.py` im Ordner. Umbenennen genügt, um wieder nur mit SMA 200 zu handeln.
+
+## Tests
+
+`python -m unittest test_regeln.py test_trendkorb.py test_kombination.py test_schatten.py test_paper_trading.py -v`
+
+Die Modell-Regel hat eigene Tests, sie dauern etwa eine Minute: `python -m unittest modelle.test_regel -v`
+
+## Schlüssel
+
+Die Schlüssel stehen in `schluessel.env` im Ordner `trading_ki` (eine Zeile je Schlüssel, z. B. `FRED_API_KEY=...`). `schluessel.py` liest die Datei automatisch. Durch `*.env` in `.gitignore` kommt sie nie ins Repo. Ein mit `setx` gesetzter Schlüssel hat Vorrang. Neuen Schlüssel bekommen: einfach die Zeile in der Datei ersetzen.
+
+## Übungsregel
+
+Weil am 19.11.2026 keine Regel bestanden hat, handelt **SMA 200 (SPY) auf US500 als Übung** mit Spielgeld. Das ist keine Gewinnerwartung, sondern dient dazu, Orders, Spreads, Stops und die Risiko-Schicht echt kennenzulernen. In der Statuszeile steht dann `[UEBUNG: ...]`. Abschalten: in `regeln.py` die Zeile `UEBUNGSREGELN = {"SMA 200 (SPY)"}` durch `UEBUNGSREGELN = set()` ersetzen.
+
+Die Übungsregel entscheidet nur, solange es für ihren Markt **keine** Regel gibt, die die Prüfung bestanden hat. Sobald eine bestandene Regel für denselben Markt da ist, schweigt die Übungsregel: Sie darf eine geprüfte Regel nie überstimmen und auch kein Unentschieden erzeugen. In der Statuszeile steht dann `[Uebungsregel stimmt nicht mit: ...]`. Bis zum 20.11.2026 zählte ihre Stimme gleich viel wie die einer geprüften Regel.
+
+Im Protokoll `regeln_stimmen.csv` steht die Übungsregel mit `freigegeben = 0` und `uebung = 1`, im Schatten-Bericht mit „Uebung“. Bis zum 20.11.2026 stand sie dort als freigegeben und war von einer Regel, die die Prüfung bestanden hat, nicht zu unterscheiden.

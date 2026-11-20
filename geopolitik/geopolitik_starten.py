@@ -10,7 +10,8 @@ Start (PowerShell, im Ordner trading_ki, .venv aktiv):
   python -m geopolitik.geopolitik_starten --daten geopolitik_daten --gdelt 20250610*.export.CSV.zip
         GDELT-Dateien einlesen und an geopolitik_daten/gdelt_tage.csv anhaengen.
   ... --validieren      Konfliktindex-Gold-Strategie durch die Validierung (Walk-Forward usw.)
-  ... --holdout         zusaetzlich EINMALIG den weggeschlossenen Holdout pruefen
+  ... --holdout         Holdout-Schalter, nur noch mit --demo als Funktionstest.
+                        Mit echten Daten: python regeln_pruefen.py --holdout "Regelname"
 
 Ergebnis steht auch in geopolitik_bericht.txt.
 """
@@ -272,7 +273,7 @@ def abschnitt_validierung(index: pd.Series, demo: bool, holdout: bool):
     if holdout:
         params = json.loads(wf.tabelle["bester_Param"].iloc[-1])
         ho = v.simuliere(kurse, strategie(kurse, params), kosten).renditen.loc[holdout_start:]
-        tresor = v.HoldoutTresor(ORDNER / "holdout_tresor.json")
+        tresor = v.HoldoutTresor(ORDNER / "holdout_tresor_demo.json")
         sag(f"  HOLDOUT: {v.kennzahlen(ho)}")
         for w in tresor.oeffnen("Konflikt-Gold", params, holdout_start, v.kennzahlen(ho)):
             sag(f"  WARNUNG: {w}")
@@ -288,6 +289,9 @@ def main(argv=None):
     ap.add_argument("--holdout", action="store_true")
     ap.add_argument("--bericht", default=str(ORDNER / "geopolitik_bericht.txt"), help="wohin der Bericht geht")
     args = ap.parse_args(argv)
+    if args.holdout:
+        import validierung as v
+        v.holdout_tuer_pruefen(args.demo)            # mit echten Daten: nur noch ueber regeln_pruefen.py
     bericht.clear()
 
     ordner = BEISPIEL if args.demo else (ORDNER / args.daten if not Path(args.daten).is_absolute() else Path(args.daten))

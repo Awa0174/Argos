@@ -50,6 +50,8 @@ python -m modelle.starten --horizont 20   # Prognose über einen Monat
 python -m modelle.starten --schnell       # ohne Ablation und Boosting-Auswahl
 ```
 
+**Der Holdout bleibt zu.** Die letzten 20 % der Zeit schneidet das Programm gleich nach dem Laden ab. Die Abschnitte 1 bis 8 rechnen nur mit den Kursen davor, oben im Bericht steht, ab welchem Tag alles zu bleibt. Bis zum 20.11.2026 lief der Bericht über die ganze Zeit. Damit hätte man bei jedem Lauf gesehen, wie die Modelle in den letzten 20 % abgeschnitten haben, und die Schlussprüfung der Regel „81-90 Prognosemodell“ wäre kein blinder Test mehr gewesen. Das hat die zweite Gegenprüfung gefunden. Soweit bekannt, war das Programm bis dahin noch nie mit echten Kursen gelaufen (auf dem Laptop lag kein `modelle_bericht.txt`).
+
 Danach `modelle_bericht.txt` öffnen. So liest du ihn:
 
 1. **Abschnitt 3:** `logloss_skill` und `brier_skill` über 0 heißt besser als „immer die Basisrate sagen“. Entscheidend ist die Zeile „gegen Basisrate“: Nur wenn das 95-%-Intervall komplett über 0 liegt, ist der Vorteil belegt. Bei Tagesdaten auf Gold ist ein Skill von 0,5 bis 1 % schon viel.
@@ -58,6 +60,7 @@ Danach `modelle_bericht.txt` öffnen. So liest du ihn:
 4. **Abschnitt 6:** `Abdeckung` ist der Anteil Tage mit Signal. Die Abdeckungs-Kurve muss mit höherer Stufe treffsicherer werden, sonst ist die „Sicherheit“ des Modells bedeutungslos.
 5. **Abschnitt 7:** Handel mit Kosten gegen „Gold halten“. Erst hier zeigt sich, ob Treffer auch Geld bringen.
 6. **Abschnitt 8:** Urteil je Merkmalsgruppe. `kein Nachweis` oder `schadet` heißt: Diese Quelle bekommt keine Rolle.
+7. **Abschnitt 9:** Das Signal von heute. Nur hier werden alle Kurse bis heute benutzt, und zwar mit der festen Kette der Regel „81-90 Prognosemodell“, so wie sie abends abstimmt. Gezeigt wird nur „Signal“ oder „kein Signal“ mit der Wahrscheinlichkeit. Wie oft frühere Prognosen getroffen haben, steht dort mit Absicht nicht, weil ein Teil davon im Holdout liegt.
 
 ## Was die Bausteine genau tun
 

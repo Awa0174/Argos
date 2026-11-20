@@ -6,8 +6,9 @@ Start (PowerShell, im Ordner trading_ki, .venv aktiv). WICHTIG: mit "-m" und Pun
   python -m alternativ.starten               echte Daten (EIA braucht EIA_API_KEY, Cass braucht FRED_API_KEY)
   python -m alternativ.starten --lage        nur das heutige Lagebild (schnell)
   python -m alternativ.starten --neu-laden   Zwischenspeicher alternativ/cache/ ignorieren
-  python -m alternativ.starten --holdout "76b Oel-Knappheit (USO)"
-                                             EINMALIG den weggeschlossenen Holdout fuer EIN Signal pruefen
+  python -m alternativ.starten --demo --holdout "76b Oel-Knappheit (USO)"
+                                             Holdout-Schalter, nur noch mit --demo als Funktionstest.
+                                             Mit echten Daten: python regeln_pruefen.py --holdout "Regelname"
   python -m alternativ.starten --rauschen a.csv b.csv
                                              79: zwei Google-Trends-Downloads desselben Begriffs vergleichen
 
@@ -251,6 +252,8 @@ def main(argv: list[str] | None = None):
         return speichern()
 
     demo = "--demo" in argv
+    if "--holdout" in argv:
+        v.holdout_tuer_pruefen(demo)                 # mit echten Daten: nur noch ueber regeln_pruefen.py
     zufall_laeufe = 60 if "--schnell" in argv else 300
     kurse, quellen, portwatch, hinweise = lade(demo, "--neu-laden" in argv)
     sag(f"Daten: {'KUENSTLICH (--demo) - Ergebnisse sagen nichts ueber echte Maerkte' if demo else 'echt'}")
@@ -336,7 +339,7 @@ def holdout_pruefen(argv, katalog, kurse, quellen):
     sag(f"  Parameter (nur aus der Entwicklungszeit): {params}")
     sag(f"  Holdout ab {holdout_start.date()}: Sharpe {k['Sharpe']:.2f} (halten {kh['Sharpe']:.2f}), "
         f"CAGR {k['CAGR']:.1%}, MaxDD {k['MaxDD']:.1%}")
-    for w in v.HoldoutTresor(b.ORDNER / "holdout_tresor.json").oeffnen(name, params, holdout_start, k):
+    for w in v.HoldoutTresor(b.ORDNER / "holdout_tresor_demo.json").oeffnen(name, params, holdout_start, k):
         sag(f"  WARNUNG: {w}")
 
 

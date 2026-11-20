@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from risiko import (Order, Position, RisikoEinstellungen, RisikoManager, atr,
+from risiko import (Order, Position, RisikoEinstellungen, RisikoManager, atr, handelstag_danach,
                     lade_termine)
 
 HEUTE = dt.date(2026, 11, 17)
@@ -45,6 +45,23 @@ class TestRisiko(unittest.TestCase):
                                              HEUTE + dt.timedelta(days=1), {}, 9_600).erlaubt)
         # Nach der Pause wieder frei
         self.assertTrue(self.rm.pruefe_order(kauf(), HEUTE + dt.timedelta(days=3), {}, 9_600).erlaubt)
+
+    def test_2_pause_nach_verlust_am_freitag_gilt_am_montag(self):
+        """Fund der zweiten Gegenpruefung: Die Pause zaehlte Kalendertage. Nach einem Verlust am Freitag
+        war sie am Samstag vorbei und galt am Montag, dem naechsten Handelstag, nie."""
+        freitag = dt.date(2024, 3, 8)
+        self.assertEqual(freitag.weekday(), 4)
+        self.rm.update(freitag - dt.timedelta(days=1), 10_000)
+        self.rm.update(freitag, 9_600)                              # -4 % am Freitag
+        montag = freitag + dt.timedelta(days=3)
+        e = self.rm.pruefe_order(kauf(), montag, {}, 9_600)
+        self.assertFalse(e.erlaubt)
+        self.assertIn(f"Tagesverlust-Sperre bis {montag}", e.gruende[0])
+        self.assertTrue(self.rm.pruefe_order(kauf(), montag + dt.timedelta(days=1), {}, 9_600).erlaubt)
+        # Unter der Woche wie bisher: Verlust am Mittwoch sperrt bis Donnerstag
+        self.assertEqual(handelstag_danach(dt.date(2024, 3, 6), 1), dt.date(2024, 3, 7))
+        self.assertEqual(handelstag_danach(dt.date(2024, 3, 9), 1), dt.date(2024, 3, 11))    # Samstag -> Montag
+        self.assertEqual(handelstag_danach(freitag, 0), freitag)
 
     # 3 Volatility-Aware Stops
     def test_3_stop_folgt_volatilitaet(self):

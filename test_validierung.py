@@ -5,6 +5,7 @@ Wichtig: Hier wird auch geprueft, dass die Pruefungen ECHTE Fehler finden
 (z. B. eine Strategie, die absichtlich in die Zukunft schaut).
 """
 import datetime as dt
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -40,6 +41,89 @@ class TestReplay(unittest.TestCase):          # 11
 
     def test_schummel_strategie_wird_erwischt(self):
         self.assertTrue(v.pruefe_lookahead(schummel_strategie, kurse(), {}))
+
+    def test_stichproben_enthalten_ganze_handelswochen(self):
+        tage = v.stichproben_tage(4000, 200, seed=3)
+        self.assertEqual(len(tage), 200)
+        self.assertEqual(len(set(tage)), 200)
+        self.assertGreaterEqual(min(tage), 1000)                 # das erste Viertel ist fast nur Anlauf
+        self.assertLess(max(tage), 3999)                         # der letzte Tag sieht ohnehin alle Daten
+        am_stueck = sum(all(t + k in tage for k in range(v.BLOCK_TAGE)) for t in tage)
+        self.assertGreaterEqual(am_stueck, 200 // 15)            # je 15 Stichproben eine Woche am Stueck
+        self.assertNotEqual(tage, v.stichproben_tage(4000, 200, seed=4))     # anderer Startwert, andere Tage
+        self.assertEqual(tage, v.stichproben_tage(4000, 200, seed=3))        # gleicher Startwert, gleiche Tage
+        # Kleine Faelle: nie mehr Tage als es gibt, nie ein Fehler
+        self.assertEqual(v.stichproben_tage(1, 15), [])
+        self.assertEqual(v.stichproben_tage(0, 15), [])
+        self.assertEqual(v.stichproben_tage(3, 15), [0, 1])
+        self.assertEqual(len(v.stichproben_tage(40, 200)), 29)   # Positionen 10 bis 38
+        self.assertEqual(len(v.stichproben_tage(4000, 4)), 4)    # teure Regel: nur Einzeltage
+
+    def test_wochenwerte_zurueckgelegt_werden_mit_vielen_stichproben_gefunden(self):
+        """Fund der zweiten Gegenpruefung: Wochen-Schlusskurse, mit bfill auf die Tage davor gelegt.
+        Montag kennt dann schon den Freitag. Das aendert das Gewicht nur an wenigen Tagen."""
+        daten = kurse(tage=3000, ticker=("A",))
+
+        def wochenwert(daten, params):
+            c = daten["A"]["Close"]
+            woche = c.resample("W-FRI").last().reindex(c.index, method="bfill")     # der Fehler
+            return pd.DataFrame({"A": (woche > c.rolling(50).mean()).astype(float)}, index=c.index)
+        voll = wochenwert(daten, {})
+        anders = 0                                               # wie oft waere das Gewicht ehrlich anders?
+        for i in range(2000, 2200):
+            t = voll.index[i]
+            anders += float(wochenwert(v.daten_bis(daten, t), {}).loc[t, "A"]) != float(voll.loc[t, "A"])
+        self.assertGreater(anders, 0)
+        self.assertLess(anders, 40)                              # selten: wenige Stichproben uebersehen das oft
+        fund = v.pruefe_lookahead(wochenwert, daten, {}, stichproben=200, seed=1)
+        self.assertTrue(fund)
+        self.assertEqual(fund.verglichen, 200)
+
+    def test_pruefe_bau_findet_ein_merkmal_das_die_zukunft_kennt(self):
+        roh = kurse(ticker=("A",))["A"]["Close"]
+
+        def ehrlich(t):                              # Mittel der letzten 20 Tage: nur Vergangenheit
+            return (roh if t is None else roh.loc[:t]).rolling(20).mean()
+
+        def schummel(t):                             # zentriertes Mittel: braucht die naechsten 10 Tage
+            return (roh if t is None else roh.loc[:t]).rolling(21, center=True).mean().reindex(roh.index)
+        self.assertEqual(v.pruefe_bau(ehrlich), [])
+        fehler = v.pruefe_bau(schummel)
+        self.assertEqual(len(fehler), 8)             # jede der acht Stichproben weicht ab
+        self.assertIn("Rohdaten von damals", fehler[0])
+        # Ein Merkmal fast ohne Werte ist kein "OK": Dann gibt es nichts, was man pruefen koennte
+        self.assertTrue(v.pruefe_bau(lambda t: pd.Series(np.nan, index=roh.index)))
+
+    def test_traegt_fertige_daten_erkennt_mitgebrachte_zeitreihen(self):
+        import functools
+        reihe = kurse(ticker=("A",))["A"]["Close"]
+
+        def bauer(mitgebracht):
+            def strategie(daten, params):
+                return mitgebracht
+            return strategie
+
+        def mit_vorgabe(daten, params, fertig=reihe):
+            return fertig
+
+        class Modell:                                # z. B. ein fertig trainiertes Modell
+            def __init__(self):
+                self.gewichte = np.zeros(200)
+
+            def __call__(self, daten, params):
+                return self.gewichte
+
+        for name, f in {"Reihe in der Funktion": bauer(reihe), "dict mit Reihen": bauer({"alle": reihe}),
+                        "Funktion in der Funktion": bauer(bauer([reihe])), "Vorgabewert": mit_vorgabe,
+                        "partial": functools.partial(v.sma_strategie, fertig=reihe.to_frame()),
+                        "Objekt mit Zahlenreihe": Modell(), "Methode eines Objekts": Modell().__call__,
+                        "Objekt in der Funktion": bauer(Modell())}.items():
+            self.assertTrue(v.traegt_fertige_daten(f), name)
+        for name, f in {"rechnet nur aus daten": v.sma_strategie, "Einstellungen": bauer({"ticker": "GLD", "n": 3}),
+                        "kurze Liste von Gewichten": bauer(np.array([0.5, 0.3, 0.2])),
+                        "leere Tabelle": bauer(reihe.iloc[:0]),
+                        "Funktion ohne Daten": bauer(v.sma_strategie)}.items():
+            self.assertFalse(v.traegt_fertige_daten(f), name)
 
     def test_handel_erst_am_naechsten_tag(self):
         d = kurse(ticker=("A",))
@@ -104,6 +188,101 @@ class TestWalkForward(unittest.TestCase):     # 12
         with self.assertRaises(ValueError):
             v.walk_forward(lambda p: pd.Series(0.0, index=index), [{}], index)
 
+    def test_gewichte_der_testjahre_sind_die_des_jeweils_gewaehlten_parameters(self):
+        d = kurse(tage=252 * 7, ticker=("A",), seed=5)       # Seed 5: in jedem Fenster gewinnt ein anderer
+        index = d["A"].index
+        gitter = v.parameter_gitter(sma=[20, 60, 150])
+        merker = {}
+
+        def gewichte(p):
+            return merker.setdefault(p["sma"], v.sma_strategie(d, p))
+        wf = v.walk_forward(lambda p: v.simuliere(d, gewichte(p), v.KEINE_KOSTEN).renditen, gitter, index,
+                            training_jahre=2, test_jahre=1, vorlauf_tage=160)
+        self.assertGreater(wf.tabelle["bester_Param"].nunique(), 1)       # sonst prueft der Test nichts
+        self.assertEqual(len(wf.fenster), len(wf.tabelle))
+        spur = v.gewichte_der_testjahre(wf, gewichte, index)
+        von, bis = wf.oos_renditen.index[0], wf.oos_renditen.index[-1]
+        self.assertEqual(spur.index[0], index[index.get_loc(von) - 1])    # ein Tag Anlauf davor
+        self.assertEqual(spur.index[-1], bis)
+        # Gehalten wird an jedem Testtag genau die Position des dort gewaehlten Parameters
+        gehalten = spur.shift(1)
+        for schluessel, a, b in wf.fenster:
+            soll = gewichte(json.loads(schluessel)).shift(1).loc[a:b]
+            pd.testing.assert_frame_equal(gehalten.loc[a:b], soll)
+        # Ohne Kosten ergibt die Spur dieselben Renditen wie der Walk-Forward. Ausnahme ist der erste Tag
+        # jedes Testfensters: Ueber Nacht haelt die Spur noch die Position des ALTEN Parameters (so waere
+        # es wirklich gewesen), der Walk-Forward rechnet dort schon mit der des neuen.
+        r = v.simuliere(d, spur, v.KEINE_KOSTEN).renditen.loc[von:bis]
+        mitten = ~r.index.isin([a for _, a, _ in wf.fenster])
+        np.testing.assert_allclose(r[mitten].values, wf.oos_renditen[mitten].values, atol=1e-12)
+        self.assertEqual(int((~mitten).sum()), len(wf.fenster))
+        # Mit Kosten ist die Spur nie besser: Der Wechsel des Parameters kostet zusaetzlich
+        mit = v.simuliere(d, spur, v.KostenModell()).renditen.loc[von:bis]
+        self.assertLess(mit.sum(), r.sum())
+        # Immer investiert -> die Spur ist an jedem Tag 1, auch am letzten (kein erfundener Verkauf)
+        wf1 = v.walk_forward(lambda p: v.simuliere(d, v.halten_strategie(d), v.KEINE_KOSTEN).renditen, [{}],
+                             index, training_jahre=2, test_jahre=1)
+        self.assertTrue((v.gewichte_der_testjahre(wf1, lambda p: v.halten_strategie(d), index) == 1.0).all().all())
+
+
+def _wf_ergebnis(training, test_renditen):
+    """Kleines Walk-Forward-Ergebnis von Hand: Trainings-Sharpes je Fenster + alle Test-Renditen."""
+    index = pd.bdate_range("2012-01-02", periods=len(test_renditen))
+    oos = pd.Series(test_renditen, index=index)
+    je_fenster = [v.sharpe(oos.iloc[i:i + 252]) for i in range(0, len(oos), 252)][:len(training)]
+    tabelle = pd.DataFrame({"bester_Param": "{}", "Sharpe_Training": training, "Sharpe_Test": je_fenster})
+    return v.WalkForwardErgebnis(tabelle, oos, {}, 1)
+
+
+class TestUebertragung(unittest.TestCase):    # 12, robuste Fassung der Walk-Forward-Pruefung
+    def setUp(self):
+        rng = np.random.default_rng(5)
+        self.gut = rng.normal(0.0008, 0.01, 252 * 4)          # Test-Sharpe deutlich ueber 0
+        self.null = rng.normal(0.0, 0.01, 252 * 4) - 0.0002   # in den Testjahren kein Gewinn
+
+    def test_vorteil_bleibt_erhalten(self):
+        wf = _wf_ergebnis([1.0, 1.2, 0.9, 1.1], self.gut)
+        u = wf.uebertragung()
+        self.assertAlmostEqual(u.training, 1.05)
+        self.assertAlmostEqual(u.test, v.sharpe(wf.oos_renditen))
+        self.assertGreater(u.test, 0.5 * u.training)
+        self.assertTrue(u.bestanden)
+        self.assertIn("haelt:", u.text)
+
+    def test_vorteil_verschwindet_im_test(self):
+        u = _wf_ergebnis([1.0, 1.2, 0.9, 1.1], self.null).uebertragung()
+        self.assertFalse(u.bestanden)
+        self.assertIn("haelt nicht", u.text)
+
+    def test_fast_null_im_training_besteht_nicht_mehr(self):
+        # Der alte Fehler: Training fast null -> Quotient riesig -> "bestanden", obwohl die Regel
+        # im Training gar nichts konnte.
+        wf = _wf_ergebnis([0.05, -0.02, 0.03, 0.02], self.gut)
+        self.assertGreater(wf.effizienz, 0.5)                 # alte Kennzahl: sieht glaenzend aus
+        u = wf.uebertragung()
+        self.assertFalse(u.bestanden)
+        self.assertIn("kein nennenswerter Vorteil", u.text)
+
+    def test_negatives_training_besteht_nicht(self):
+        wf = _wf_ergebnis([-0.5, -0.2, 0.1, -0.3], self.gut)
+        self.assertTrue(np.isnan(wf.effizienz))               # alte Kennzahl: gar keine Zahl
+        self.assertFalse(wf.uebertragung().bestanden)
+
+    def test_selten_investiert_zaehlt_als_ganzes(self):
+        # Regel, die nur im dritten Testjahr investiert war: Die Jahres-Sharpes sind 0, 0, hoch, 0.
+        # Gemessen wird der Sharpe ueber ALLE Testjahre am Stueck, nicht das Mittel der Jahreswerte.
+        r = np.zeros(252 * 4)
+        r[600:640] = np.random.default_rng(1).normal(0.004, 0.01, 40)
+        wf = _wf_ergebnis([0.6, 0.6, 0.6, 0.6], r)
+        u = wf.uebertragung()
+        self.assertAlmostEqual(u.test, v.sharpe(pd.Series(r)))
+        self.assertNotAlmostEqual(u.test, wf.tabelle["Sharpe_Test"].mean(), places=2)
+
+    def test_grenzen_sind_einstellbar(self):
+        wf = _wf_ergebnis([0.2, 0.2, 0.2, 0.2], self.gut)
+        self.assertFalse(wf.uebertragung().bestanden)                       # unter 0,25
+        self.assertTrue(wf.uebertragung(mindest_training=0.1).bestanden)
+
 
 class TestMonteCarlo(unittest.TestCase):      # 13
     def test_nur_gewinntage_keine_verluste(self):
@@ -136,6 +315,52 @@ class TestHoldout(unittest.TestCase):         # 16
             self.assertIn("nicht mehr unberuehrt", t.oeffnen("SMA", {"sma": 100}, "2021-01-01", {})[0])
             self.assertEqual(len(t.bisherige_blicke()), 3)
 
+    def test_tresor_traegt_das_ergebnis_in_den_ersten_eintrag_nach(self):
+        """Ein Blick wird zuerst als 'begonnen' vermerkt, das Ergebnis kommt danach in DENSELBEN Eintrag."""
+        with tempfile.TemporaryDirectory() as ordner:
+            t = v.HoldoutTresor(Path(ordner) / "tresor.json")
+            t.oeffnen("SMA", {"sma": 200}, "2021-01-01", {"tuer": "T", "status": "begonnen"})
+            t.oeffnen("Andere", {}, "2021-01-01", {"tuer": "T", "status": "begonnen"})
+            self.assertTrue(t.nachtragen("SMA", {"tuer": "T", "sharpe": 0.5, "bestanden": True}, "T",
+                                         {"sma": 100}, pd.Timestamp("2021-06-01")))
+            self.assertFalse(t.nachtragen("Gibt es nicht", {"tuer": "T"}, "T"))
+            self.assertFalse(t.nachtragen("SMA", {"tuer": "X"}, "andere Tuer"))
+            blicke = t.bisherige_blicke()
+            self.assertEqual(len(blicke), 2)
+            self.assertEqual(blicke[0]["ergebnis"], {"tuer": "T", "sharpe": 0.5, "bestanden": True})
+            self.assertEqual((blicke[0]["params"], blicke[0]["holdout_start"]), ({"sma": 100}, "2021-06-01"))
+            self.assertEqual(blicke[1]["ergebnis"], {"tuer": "T", "status": "begonnen"})
+
+    def test_schreibe_sicher_wartet_kurze_sperren_ab_und_meldet_lange_auf_deutsch(self):
+        """Fund der zweiten Gegenpruefung: Unter Windows scheitert das Ersetzen einer Datei, solange ein
+        anderes Programm sie festhaelt. Das wurde nirgends abgefangen: Es gab nur einen englischen Absturz."""
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as ordner:
+            pfad = Path(ordner) / "liste.json"
+            pfad.write_text("alt", encoding="utf-8")
+            echt, versuche = v.os.replace, []
+
+            def gesperrt(wie_oft):
+                def ersetzen(quelle, ziel):
+                    versuche.append(ziel)
+                    if len(versuche) <= wie_oft:
+                        raise PermissionError(13, "Der Zugriff wurde verweigert")
+                    return echt(quelle, ziel)
+                return ersetzen
+            with mock.patch.object(v.os, "replace", gesperrt(2)), mock.patch.object(v.time, "sleep") as pause:
+                v.schreibe_sicher(pfad, "neu")                   # zwei kurze Sperren, dann klappt es
+            self.assertEqual(pfad.read_text(encoding="utf-8"), "neu")
+            self.assertEqual((len(versuche), pause.call_count), (3, 2))
+            versuche.clear()
+            with mock.patch.object(v.os, "replace", gesperrt(99)), mock.patch.object(v.time, "sleep"), \
+                    self.assertRaises(PermissionError) as fehler:
+                v.schreibe_sicher(pfad, "noch neuer")
+            self.assertEqual(len(versuche), v.ERSETZEN_VERSUCHE)
+            self.assertIn("liste.json laesst sich nicht ersetzen", str(fehler.exception))
+            self.assertIn("Bitte dort schliessen", str(fehler.exception))
+            self.assertEqual(pfad.read_text(encoding="utf-8"), "neu")                # die alte Datei ist heil
+            self.assertEqual((Path(ordner) / "liste.json.neu").read_text(encoding="utf-8"), "noch neuer")
+
 
 class TestBenchmark(unittest.TestCase):       # 15
     def test_tabelle_und_vorteil(self):
@@ -147,6 +372,38 @@ class TestBenchmark(unittest.TestCase):       # 15
         self.assertGreater(t.loc["stark", "Sharpe"], t.loc["markt", "Sharpe"])
         self.assertTrue(v.vorteil_gegen(stark, pd.Series(markt, index=index)).signifikant)
         self.assertFalse(v.vorteil_gegen(pd.Series(markt, index=index), stark).signifikant)
+
+
+class TestSharpeUnsicherheit(unittest.TestCase):
+    """Fund der zweiten Gegenpruefung (mittel): Die Faustformel nach Lo war fuer den Sharpe je Tag
+    gebaut, wurde aber mit dem Jahres-Sharpe gefuettert. Bei grossem Sharpe war der Bereich bis zu
+    dreimal zu breit. Hier wird die Formel gegen eine Simulation gehalten."""
+
+    @staticmethod
+    def gemessene_breite(sharpe_wahr: float, tage: int, laeufe: int = 4000) -> float:
+        """1,96 mal die Streuung des gemessenen Jahres-Sharpe ueber viele kuenstliche Reihen."""
+        rng = np.random.default_rng(7)
+        r = rng.normal(sharpe_wahr / np.sqrt(v.TAGE_PRO_JAHR) * 0.01, 0.01, size=(laeufe, tage))
+        gemessen = r.mean(axis=1) / r.std(axis=1, ddof=1) * np.sqrt(v.TAGE_PRO_JAHR)
+        return float(1.96 * gemessen.std(ddof=1))
+
+    def test_formel_passt_zur_simulation_auch_bei_grossem_sharpe(self):
+        for sharpe_wahr, tage in ((0.0, 252), (1.0, 252), (2.0, 252), (3.0, 63), (4.0, 1008)):
+            with self.subTest(sharpe=sharpe_wahr, tage=tage):
+                simuliert = self.gemessene_breite(sharpe_wahr, tage)
+                formel = v.sharpe_unsicherheit(sharpe_wahr, tage)
+                self.assertAlmostEqual(formel / simuliert, 1.0, delta=0.08)   # alte Formel: bis 2,9
+
+    def test_bekannte_werte(self):
+        self.assertAlmostEqual(v.sharpe_unsicherheit(0.0, 252), 1.96, places=6)       # ein Jahr, Sharpe 0
+        self.assertAlmostEqual(v.sharpe_unsicherheit(1.0, 4 * 252), 0.98, delta=0.005)  # Beispiel im Docstring
+        self.assertAlmostEqual(v.sharpe_unsicherheit(2.0, 2 * 252), 1.39, delta=0.01)   # frueher 2,4
+        self.assertAlmostEqual(v.sharpe_unsicherheit(0.5, 63), 3.92, delta=0.01)      # ein Vierteljahr
+        self.assertTrue(np.isnan(v.sharpe_unsicherheit(1.0, 0)))
+
+    def test_grosser_sharpe_macht_den_bereich_kaum_breiter(self):
+        """Vorher wuchs der Bereich mit dem gemessenen Sharpe stark an (Sharpe 4: fast dreimal so breit)."""
+        self.assertLess(v.sharpe_unsicherheit(4.0, 252) / v.sharpe_unsicherheit(0.0, 252), 1.02)
 
 
 class TestSignifikanz(unittest.TestCase):     # 19
@@ -166,6 +423,275 @@ class TestSignifikanz(unittest.TestCase):     # 19
         viele = v.deflated_sharpe(r, list(np.random.default_rng(9).normal(0, 0.5, 100)))
         self.assertGreater(viele.p_wert, einer.p_wert)
 
+    def test_huerde_und_mindest_sharpe_passen_zusammen(self):
+        rng = np.random.default_rng(2)
+        r = pd.Series(rng.normal(0.0004, 0.01, 2520))
+        sharpes = list(rng.normal(0, 0.4, 40))
+        huerde = v.erwartetes_maximum(sharpes)
+        self.assertIn(f"{huerde:.2f}", v.deflated_sharpe(r, sharpes).beschreibung)
+        self.assertEqual(v.erwartetes_maximum([0.7]), 0.0)                 # ein Versuch: keine Huerde
+        # Genau beim Mindest-Sharpe liegt der p-Wert auf der Grenze 0,05
+        noetig = v.mindest_sharpe(r, huerde)
+        self.assertGreater(noetig, huerde)
+        r2 = r - r.mean() + noetig / np.sqrt(252) * r.std()
+        self.assertAlmostEqual(v.sharpe_test(r2, huerde).p_wert, 0.05, places=3)
+
+    def test_huerde_sinkt_nicht_durch_nie_investierte_varianten(self):
+        rng = np.random.default_rng(1)
+        echte = list(rng.normal(0.1, 0.33, 30))
+        ohne = v.erwartetes_maximum(echte)
+        mit_nullen = v.erwartetes_maximum(echte + [0.0] * 60)        # 60 Varianten, die nie gehandelt haben
+        self.assertGreater(mit_nullen, ohne)                         # mehr Versuche: Huerde steigt leicht
+        self.assertLess(mit_nullen, ohne * 1.3)
+        self.assertEqual(v.erwartetes_maximum([0.0] * 50), 0.0)      # nur Nullen: keine Streuung, keine Huerde
+        # Nie niedriger als die einfache Formel ueber alle Varianten - auch wenn die Nullen weit weg liegen
+        from statistics import NormalDist
+        for liste in (echte + [0.0] * 60, [0.5, 0.52, 0.48, 0.0, 0.0, 0.0], [0.4] + [0.0] * 50):
+            n, gamma, normal = len(liste), 0.5772156649, NormalDist()
+            einfach = float(np.std(liste, ddof=1)) * ((1 - gamma) * normal.inv_cdf(1 - 1 / n)
+                                                      + gamma * normal.inv_cdf(1 - 1 / (n * np.e)))
+            self.assertGreaterEqual(v.erwartetes_maximum(liste) + 1e-12, einfach)
+        self.assertGreater(v.erwartetes_maximum([0.4] + [0.0] * 50), 0.0)
+
+    def test_huerde_sinkt_nicht_durch_ein_grosses_gitter_fast_gleicher_varianten(self):
+        rng = np.random.default_rng(2)
+        sharpes = list(rng.normal(0.1, 0.33, 30))
+        gruppen = [f"Regel {i}" for i in range(30)]
+        ohne = v.erwartetes_maximum(sharpes, gruppen)
+        self.assertAlmostEqual(ohne, v.erwartetes_maximum(sharpes))  # je Regel eine Variante: kein Unterschied
+        gitter = list(rng.normal(0.3, 0.01, 300))                    # EINE neue Regel mit 300 fast gleichen Varianten
+        mit = v.erwartetes_maximum(sharpes + gitter, gruppen + ["Neue Regel"] * 300)
+        self.assertGreater(mit, ohne * 0.97)
+        # Ohne die Gruppen wuerde dasselbe Gitter die Huerde um ein Drittel druecken
+        self.assertLess(v.erwartetes_maximum(sharpes + gitter), ohne * 0.75)
+
+    def test_versuchsbuch_merkt_sich_die_regel_je_variante(self):
+        b = v.Versuchsbuch()
+        b.eintragen("Regel | mit Strich", {"x": 1}, 0.5)
+        b.eintragen("Regel | mit Strich", {"x": 2}, 0.4)
+        b.eintragen("Andere", {}, 0.0)
+        self.assertEqual(b.regeln(), ["Regel | mit Strich", "Regel | mit Strich", "Andere"])
+        b.varianten["Alt | {\"x\": 3}"] = {"sharpe": 0.1}             # Eintrag ohne das Feld 'regel'
+        self.assertEqual(b.regeln()[-1], "Alt")
+        self.assertEqual(len(b.regeln()), len(b.sharpes()))
+
+    def test_versuchsbuch_vergisst_nichts(self):
+        with tempfile.TemporaryDirectory() as ordner:
+            pfad = Path(ordner) / "buch.json"
+            b = v.Versuchsbuch(pfad)
+            b.eintragen("Regel A", {"x": 1, "y": 2}, 0.5)
+            b.eintragen("Regel A", {"y": 2, "x": 1}, 0.6)                # dieselbe Variante, neuer Wert
+            b.eintragen("Regel B", {}, -0.1)
+            self.assertEqual(len(b), 2)
+            b.speichern()
+            wieder = v.Versuchsbuch(pfad)
+            self.assertEqual(sorted(wieder.sharpes()), [-0.1, 0.6])
+            self.assertEqual(wieder.hinweis, "")
+            self.assertEqual(list(Path(ordner).glob("*.neu")), [])       # keine Zwischendatei bleibt liegen
+            # Beschaedigtes oder geloeschtes Buch: Die Sicherung daneben springt ein und sagt das auch
+            for kaputt in ("{kaputt", None):
+                pfad.write_text(kaputt, encoding="utf-8") if kaputt else pfad.unlink()
+                gerettet = v.Versuchsbuch(pfad)
+                self.assertEqual(sorted(gerettet.sharpes()), [-0.1, 0.6])
+                self.assertIn("wiederhergestellt", gerettet.hinweis)
+            # Ohne Sicherung darf ein beschaedigtes Buch die Huerde nicht still senken: lieber anhalten.
+            # Das gilt auch fuer Dateien, die lesbar sind, aber die falsche Form haben.
+            wieder.sicherung.unlink()
+            for kaputt in ("{kaputt", "", '{"varianten": null}', '{"varianten": []}', '{"andere": {}}',
+                           '{"varianten": {"x | {}": {}}}', '{"varianten": {"x | {}": {"sharpe": "viel"}}}'):
+                pfad.write_text(kaputt, encoding="utf-8")
+                with self.assertRaises(ValueError, msg=kaputt) as ex:
+                    v.Versuchsbuch(pfad)
+                self.assertIn("beschaedigt", str(ex.exception))
+            pfad.unlink()
+            self.assertEqual(len(v.Versuchsbuch(pfad)), 0)               # gar keine Datei: leeres, neues Buch
+
+    def test_kleineres_buch_ueberschreibt_die_sicherung_nicht(self):
+        """Fund der zweiten Gegenpruefung (niedrig): War das Buch lesbar, aber kleiner als die Sicherung
+        (alte Kopie zurueckgespielt), galt still das kleine Buch, und der naechste Lauf schrieb es ueber
+        die einzige vollstaendige Kopie."""
+        with tempfile.TemporaryDirectory() as ordner:
+            pfad = Path(ordner) / "buch.json"
+            b = v.Versuchsbuch(pfad)
+            for i in range(12):
+                b.eintragen(f"Regel {i % 4}", {"x": i}, i / 10)
+            b.speichern()
+            for klein in ({"varianten": {k: e for k, e in list(b.varianten.items())[:3]}}, {"varianten": {}}):
+                pfad.write_text(json.dumps(klein), encoding="utf-8")       # alte Kopie ueber das Buch
+                wieder = v.Versuchsbuch(pfad)
+                self.assertEqual(len(wieder), 12)                            # frueher: 3 und 0
+                self.assertIn("fehlten", wieder.hinweis)
+                wieder.speichern()
+                self.assertEqual(len(json.loads(wieder.sicherung.read_text(encoding="utf-8"))["varianten"]), 12)
+                self.assertEqual(len(json.loads(pfad.read_text(encoding="utf-8"))["varianten"]), 12)
+            self.assertEqual(v.Versuchsbuch(pfad).hinweis, "")               # danach passen beide wieder zusammen
+
+    def test_bei_gleichem_schluessel_zaehlt_der_neuere_stand(self):
+        with tempfile.TemporaryDirectory() as ordner:
+            pfad = Path(ordner) / "buch.json"
+            b = v.Versuchsbuch(pfad)
+            b.eintragen("Regel A", {"x": 1}, 0.5)
+            b.speichern()
+            k = b.schluessel("Regel A", {"x": 1})
+            alt = {"varianten": {k: {**b.varianten[k], "sharpe": 0.1, "zuletzt": "2020-01-01"}}}
+            pfad.write_text(json.dumps(alt), encoding="utf-8")
+            self.assertEqual(v.Versuchsbuch(pfad).sharpes(), [0.5])          # die Sicherung ist neuer
+            b.sicherung.write_text(json.dumps(alt), encoding="utf-8")
+            b.speichern()
+            self.assertEqual(v.Versuchsbuch(pfad).sharpes(), [0.5])
+
+    def test_buch_und_sicherung_kaputt_die_meldung_nennt_beide_dateien(self):
+        """Fund (niedrig): Die Meldung nannte nur das Buch. Wer es wie verlangt umbenannte, bekam dieselbe
+        Meldung wieder, weil die kaputte Sicherung noch dalag."""
+        with tempfile.TemporaryDirectory() as ordner:
+            pfad = Path(ordner) / "versuchsbuch.json"
+            sicherung = Path(ordner) / "versuchsbuch_sicherung.json"
+            pfad.write_text("{kaputt", encoding="utf-8")
+            sicherung.write_text("{auch kaputt", encoding="utf-8")
+            with self.assertRaises(ValueError) as ex:
+                v.Versuchsbuch(pfad)
+            text = str(ex.exception)
+            self.assertIn("versuchsbuch.json ist beschaedigt", text)
+            self.assertIn("versuchsbuch_sicherung.json ist beschaedigt", text)
+            self.assertIn("versuchsbuch.json UND versuchsbuch_sicherung.json umbenennen", text)
+            pfad.rename(Path(ordner) / "kaputt_versuchsbuch.json")           # nur das Buch umbenannt
+            with self.assertRaises(ValueError) as ex:
+                v.Versuchsbuch(pfad)
+            text = str(ex.exception)
+            self.assertIn("versuchsbuch.json fehlt", text)                   # frueher: '... ist beschaedigt'
+            self.assertIn("Sonst: versuchsbuch_sicherung.json umbenennen", text)
+            sicherung.rename(Path(ordner) / "kaputt_versuchsbuch_sicherung.json")
+            self.assertEqual(len(v.Versuchsbuch(pfad)), 0)                   # jetzt beginnt ein neues Buch
+
+    def test_buch_mit_bom_ist_lesbar(self):
+        with tempfile.TemporaryDirectory() as ordner:
+            pfad = Path(ordner) / "buch.json"
+            pfad.write_text(json.dumps({"varianten": {"A | {}": {"sharpe": 0.3}}}), encoding="utf-8-sig")
+            self.assertEqual(v.Versuchsbuch(pfad).sharpes(), [0.3])
+
+    def test_jahres_renditen_ohne_erstes_und_letztes_jahr(self):
+        index = pd.bdate_range("2019-06-03", "2023-03-31")
+        r = pd.Series(0.0, index=index)
+        r[index.year == 2020] = 0.001
+        r[index.year == 2021] = -0.001
+        jahre = v.jahres_renditen(r)
+        self.assertEqual(list(jahre), ["2020", "2021", "2022"])              # 2019 und 2023 sind angebrochen
+        self.assertAlmostEqual(jahre["2020"], 1.001 ** (index.year == 2020).sum() - 1, places=4)
+        self.assertLess(jahre["2021"], 0)
+        self.assertEqual(v.jahres_renditen(pd.Series(dtype=float)), {})
+
+    def test_umbau_bleibt_als_eigener_versuch_im_buch(self):
+        """Fund der zweiten Gegenpruefung (mittel): Wer eine Regel umbaute, aber Name und Gitter gleich
+        liess, ueberschrieb den alten Eintrag. Die Zahl der Versuche stieg nicht."""
+        alt = {str(j): 0.05 for j in range(2008, 2020)}
+        b = v.Versuchsbuch()
+        b.eintragen("Meine Idee", {"x": 0}, 0.57, alt)
+        b.eintragen("Meine Idee", {"x": 0}, 0.58, {**alt, "2019": 0.08, "2020": 0.02})     # ein Jahr anders, eins neu
+        self.assertEqual((len(b), b.umgebaut), (1, []))                      # neue Kurse sind kein Umbau
+        k = b.schluessel("Meine Idee", {"x": 0})
+        self.assertEqual((b.varianten[k]["jahre"]["2019"], b.varianten[k]["jahre"]["2020"]), (0.05, 0.02))
+        b.eintragen("Meine Idee", {"x": 0}, 0.16, {j: w - 0.04 for j, w in alt.items()})   # anderer Code
+        self.assertEqual(len(b), 2)
+        self.assertEqual(sorted(b.sharpes()), [0.16, 0.58])                  # der alte Sharpe ist nicht weg
+        self.assertEqual(b.varianten[k]["sharpe"], 0.16)
+        self.assertEqual(b.varianten[k + " | Stand 1"]["sharpe"], 0.58)
+        self.assertEqual(b.regeln(), ["Meine Idee", "Meine Idee (Stand 1)"])  # zaehlt als eigene Regel
+        self.assertIn("12 von 12 vergangenen Jahren rechnen anders", b.umgebaut[0])
+        b.eintragen("Meine Idee", {"x": 0}, 0.30, {j: w + 0.09 for j, w in alt.items()})   # noch ein Umbau
+        self.assertEqual(sorted(e["sharpe"] for e in b.varianten.values()), [0.16, 0.30, 0.58])
+        self.assertIn(k + " | Stand 2", b.varianten)
+
+    def test_umbau_erkennung_grenzen(self):
+        alt = {str(j): 0.05 for j in range(2010, 2020)}                      # 10 gemeinsame Jahre
+        b = v.Versuchsbuch()
+        b.eintragen("R", {}, 0.5, alt)
+        b.eintragen("R", {}, 0.5, {**alt, "2012": 0.20, "2015": -0.10})      # 2 von 10 anders: noch kein Umbau
+        self.assertEqual(len(b), 1)
+        # Umbau in kleinen Schritten: Verglichen wird mit dem ZUERST gemerkten Stand, nicht mit dem letzten
+        b.eintragen("R", {}, 0.5, {**alt, "2012": 0.20, "2015": -0.10, "2017": 0.0})   # 3 von 10
+        self.assertEqual(len(b), 2)
+        ohne = v.Versuchsbuch()
+        ohne.eintragen("R", {}, 0.5)                                         # aelterer Eintrag ohne Jahre
+        ohne.eintragen("R", {}, 0.1, alt)
+        self.assertEqual((len(ohne), ohne.varianten["R | {}"]["jahre"]), (1, alt))
+        ohne.eintragen("R", {}, 0.2)                                         # ohne Jahre: die alten bleiben stehen
+        self.assertEqual(ohne.varianten["R | {}"]["jahre"], alt)
+        fremd = v.Versuchsbuch()
+        fremd.eintragen("R", {}, 0.5, {"2001": 0.1, "2002": 0.1})
+        fremd.eintragen("R", {}, 0.5, {"2011": 0.1, "2012": 0.1})            # ganz andere Daten
+        self.assertEqual(len(fremd), 2)
+
+    def test_stand_merkt_fehlende_varianten_und_laesst_sich_nicht_auffuellen(self):
+        """Fund (mittel): Die Sperre nach einem verlorenen Buch verglich nur zwei Zahlen. Beliebige neue
+        Varianten fuellten die Zahl wieder auf, und die verlorenen Versuche waren still vergessen."""
+        with tempfile.TemporaryDirectory() as ordner:
+            pfad = Path(ordner) / "pruefung5_stand.json"
+            buch = v.Versuchsbuch()
+            for i in range(6):
+                buch.eintragen("Regel A", {"x": i}, i / 10)
+            stand = v.VersuchsStand(pfad)
+            self.assertEqual(stand.luecke(buch), "")
+            stand.fortschreiben(buch, 0.8)
+            neu = v.Versuchsbuch()                                           # Buch und Sicherung verloren
+            for i in range(9):
+                neu.eintragen("Regel B", {"y": i}, 0.1)                      # mehr Varianten als vorher, aber andere
+            stand = v.VersuchsStand(pfad)
+            self.assertIn("fehlen 6 Varianten", stand.luecke(neu))
+            stand.fortschreiben(neu, 0.3)
+            stand = v.VersuchsStand(pfad)
+            self.assertIn("fehlen 6 Varianten", stand.luecke(neu))            # haelt auch im naechsten Lauf
+            self.assertEqual((stand.anzahl, stand.huerde), (15, 0.8))        # die Huerde sinkt nicht mit
+            for i in range(6):
+                neu.eintragen("Regel A", {"x": i}, i / 10)                   # genau die fehlenden sind zurueck
+            self.assertEqual(stand.luecke(neu), "")
+
+    def test_stand_beschaedigt_sperrt_und_wird_nicht_ueberschrieben(self):
+        with tempfile.TemporaryDirectory() as ordner:
+            pfad = Path(ordner) / "pruefung5_stand.json"
+            buch = v.Versuchsbuch()
+            buch.eintragen("Regel A", {}, 0.5)
+            for kaputt in ("{halb", '{"schluessel": "x", "anzahl": 1, "huerde": 0.5}',
+                           '{"schluessel": [], "anzahl": true, "huerde": 0.5}',
+                           '{"schluessel": [], "anzahl": 1, "huerde": NaN}', "[]"):
+                pfad.write_text(kaputt, encoding="utf-8")
+                stand = v.VersuchsStand(pfad)
+                self.assertIn("nicht lesbar", stand.luecke(buch), kaputt)
+                stand.fortschreiben(buch, 0.9)
+                self.assertEqual(pfad.read_text(encoding="utf-8"), kaputt)   # das entscheidet der Besitzer
+
+    def test_stand_uebernimmt_die_zahlen_aus_aelteren_laeufen(self):
+        buch = v.Versuchsbuch()
+        buch.eintragen("Regel A", {}, 0.5)
+        stand = v.VersuchsStand(None, anzahl_vorher=6, huerde_vorher=0.7)
+        self.assertIn("nur 1 Varianten, es waren aber schon einmal 6", stand.luecke(buch))
+        self.assertEqual(stand.huerde, 0.7)
+        stand.fortschreiben(buch, float("nan"))                              # keine Zahl: der Hoechstwert bleibt
+        self.assertEqual(stand.huerde, 0.7)
+
+    def test_huerde_faellt_nie_unter_ihren_hoechstwert(self):
+        """Fund (mittel): Neue Regeln mit mittelmaessigem Sharpe senkten die Huerde (im Beispiel von 1,01
+        auf 0,80), und im selben Lauf wurde mit der niedrigeren Huerde freigegeben."""
+        sharpes = [1.2, -0.5, 0.9, -0.3, 0.6, 0.1, 0.8, -0.6]
+        gruppen = ["A", "A", "B", "B", "C", "C", "D", "E"]
+        vorher = v.erwartetes_maximum(sharpes, gruppen)
+        neue = list(np.round(np.random.default_rng(1).normal(np.mean(sharpes), 0.03, 12), 3))
+        alle, alle_gruppen = sharpes + neue, gruppen + [f"N{i}" for i in range(12)]
+        self.assertLess(v.erwartetes_maximum(alle, alle_gruppen), vorher * 0.85)       # die Formel allein sinkt
+        self.assertEqual(v.huerde_mit_hoechststand(alle, alle_gruppen, vorher), vorher)
+        self.assertEqual(v.huerde_mit_hoechststand(sharpes, gruppen, 0.2), vorher)     # steigen darf sie
+        self.assertTrue(np.isnan(v.huerde_mit_hoechststand([0.1, float("nan")], None, 0.5)))   # NaN bleibt NaN
+        r = pd.Series(np.random.default_rng(3).normal(0.0006, 0.01, 2520))             # Sharpe um 1
+        mit = v.deflated_sharpe(r, alle, alle_gruppen, mindest_huerde=vorher)
+        ohne = v.deflated_sharpe(r, alle, alle_gruppen)
+        self.assertGreater(mit.p_wert, ohne.p_wert)
+        self.assertIn(f"Sharpe {vorher:.2f}", mit.beschreibung)
+
+    def test_versuchsbuch_im_speicher_schreibt_nichts(self):
+        b = v.Versuchsbuch()
+        b.eintragen("Regel A", {"x": 1}, 0.5)
+        b.speichern()                                                    # ohne Pfad: tut nichts
+        self.assertEqual(len(b), 1)
+
     def test_zufallstest_erkennt_gutes_timing(self):
         d = kurse(ticker=("A",), seed=4)
         # "Hellseher" (nur fuer den Test): weiss, ob morgen tagsueber steigt
@@ -175,6 +701,26 @@ class TestSignifikanz(unittest.TestCase):     # 19
         # Immer investiert: Timing kann gar nicht besser sein als Zufall
         immer = pd.DataFrame({"A": 1.0}, index=d["A"].index)
         self.assertFalse(v.zufallstest(d, immer, v.KEINE_KOSTEN, durchlaeufe=50).signifikant)
+
+    def test_zufallstest_zieht_auch_kleine_verschiebungen(self):
+        """Fund der zweiten Gegenpruefung: Verschoben wurde nur um 10 % bis 90 % der Laenge. Die fast
+        gleichen Spuren (ein paar Tage frueher oder spaeter) fehlten, die echte Spur sah zu gut aus."""
+        n = 300
+        index = pd.bdate_range("2020-01-01", periods=n)
+        halb = n // 2                                            # erst steigt der Kurs, dann faellt er
+        close = 100 * np.exp(np.cumsum(np.r_[np.full(halb, 0.004), np.full(n - halb, -0.004)]))
+        d = {"A": pd.DataFrame({"Open": close, "High": close, "Low": close, "Close": close}, index=index)}
+        g = pd.DataFrame({"A": 0.0}, index=index)
+        g.iloc[5:halb + 5] = 1.0                                 # gutes Timing, aber fuenf Tage zu spaet
+        # Wer um n-5 Tage verschiebt, liegt genau richtig und ist besser als die echte Spur. Diese
+        # Verschiebung (und ihre Nachbarn) gab es frueher nicht: p waere dann 1 / (durchlaeufe + 1) gewesen.
+        ergebnis = v.zufallstest(d, g, v.KEINE_KOSTEN, durchlaeufe=400, seed=0)
+        self.assertGreater(ergebnis.p_wert, 1 / 401)
+        # Besser sind nur die wenigen Nachbarn der richtigen Spur (rund 16 von 299 Verschiebungen)
+        self.assertLess(ergebnis.p_wert, 0.10)
+        # Eine Spur mit nur einer Zeile bricht nicht ab
+        kurz = v.zufallstest({"A": d["A"].iloc[:2]}, g.iloc[:1], v.KEINE_KOSTEN, durchlaeufe=3)
+        self.assertEqual(kurz.p_wert, 1.0)
 
 
 class TestVerfall(unittest.TestCase):         # 20

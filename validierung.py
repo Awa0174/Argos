@@ -6,14 +6,15 @@ Frage, die diese Datei beantwortet: Hat eine Strategie einen ECHTEN Vorteil,
 oder sieht sie nur zufaellig gut aus?
 
 Die Bausteine (Nummern wie in deiner Liste, Kategorie B):
-  11 Historical Replay Engine        -> simuliere(), daten_bis(), pruefe_lookahead()
+  11 Historical Replay Engine        -> simuliere(), daten_bis(), pruefe_lookahead(), pruefe_bau(),
+                                        traegt_fertige_daten()
   12 Walk-Forward Optimization       -> walk_forward()
   13 Monte-Carlo Trade Simulator     -> monte_carlo()
   14 Transaction Cost Simulator      -> KostenModell, kosten_stresstest()
   15 Strategy Benchmarking           -> benchmark_tabelle(), vorteil_gegen()
   16 Out-of-Sample Testing           -> teile_holdout(), HoldoutTresor
   18 Prediction Memory               -> eigene Datei vorhersagen.py
-  19 Statistical Significance        -> sharpe_test(), deflated_sharpe(), zufallstest()
+  19 Statistical Significance        -> sharpe_test(), deflated_sharpe(), zufallstest(), Versuchsbuch
   20 Strategy Decay Detector         -> verfall_pruefen()
   (17 Paper Trading kommt separat.)
 
@@ -29,9 +30,13 @@ Gehandelt wird erst am naechsten Morgen zur Eroeffnung. Das erledigt simuliere()
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import hashlib
+import inspect
 import json
 import math
+import os
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from statistics import NormalDist
@@ -69,6 +74,24 @@ def sharpe(renditen: pd.Series) -> float:
     r = renditen.dropna()
     s = r.std()
     return float(r.mean() / s * math.sqrt(TAGE_PRO_JAHR)) if s > 0 else 0.0
+
+
+def sharpe_unsicherheit(sharpe_jahr: float, tage: int) -> float:
+    """Halbe Breite des 95-%-Bereichs um einen gemessenen Jahres-Sharpe (Faustformel nach Lo, 2002).
+    Beispiel: 4 Jahre Daten, Sharpe 1,0 -> etwa +/- 1,0. Ein Vierteljahr: etwa +/- 4. Kurze Zeitraeume
+    sagen also sehr wenig.
+
+    Die Formel von Lo gilt fuer den Sharpe JE TAG: Streuung = Wurzel((1 + Sharpe_Tag^2 / 2) / Tage).
+    Auf das Jahr umgerechnet (Sharpe_Jahr = Sharpe_Tag * Wurzel(252)) steht deshalb 2 * 252 unter dem
+    Sharpe und nicht 2. Bis zum 20.11.2026 fehlte die 252: Bei grossem gemessenem Sharpe war der Bereich
+    bis zu dreimal zu breit (Fund der zweiten Gegenpruefung).
+
+    Grenze: Die Formel nimmt an, dass die Tage voneinander unabhaengig sind. Echte Kurse sind das nicht
+    ganz (ruhige und wilde Phasen haengen zusammen), der wahre Bereich kann dort etwas BREITER sein."""
+    jahre = tage / TAGE_PRO_JAHR
+    if jahre <= 0:
+        return float("nan")
+    return 1.96 * math.sqrt((1 + sharpe_jahr ** 2 / (2 * TAGE_PRO_JAHR)) / jahre)
 
 
 def zeige(tabelle: pd.DataFrame) -> str:
@@ -179,27 +202,142 @@ def simuliere(daten: dict[str, pd.DataFrame], ziel_gewichte: pd.DataFrame,
                       trades=int(anzahl_orders.sum()))
 
 
+class Abweichungen(list):
+    """Ergebnis eines Blick-in-die-Zukunft-Checks: die Liste der Abweichungen (leer = alles in Ordnung).
+    verglichen = an so vielen Tagen wurde wirklich verglichen (steht im Bericht, statt nur 'OK')."""
+    verglichen: int = 0
+
+
+BLOCK_TAGE = 5                   # ein Block im Check = eine Handelswoche am Stueck
+
+
+def stichproben_tage(n: int, stichproben: int, seed: int = 0) -> list[int]:
+    """Welche Tage (als Position 0..n-1) ein Blick-in-die-Zukunft-Check vergleicht.
+
+    Zufallstage aus den letzten drei Vierteln der Zeit (davor liegt fast nur Anlauf), und je 15 Stichproben
+    ein Block von fuenf Handelstagen hintereinander. Die Bloecke braucht es, weil manche Fehler nur an
+    bestimmten Wochentagen sichtbar sind: Wer Wochenwerte auf die Tage davor zuruecklegt, kennt am Montag
+    schon den Freitag, am Freitag selbst faellt aber nichts auf. Der letzte Tag fehlt mit Absicht: Fuer
+    ihn sind 'alle Daten' und 'Daten bis zu diesem Tag' dasselbe."""
+    start, ende = n // 4, n - 1
+    anzahl = min(stichproben, ende - start)
+    if anzahl <= 0:
+        return []
+    rng = np.random.default_rng(seed)
+    tage: set[int] = set()
+    anfaenge = np.arange(start, max(start + 1, ende - BLOCK_TAGE + 1))
+    for anfang in rng.choice(anfaenge, size=min(anzahl // 15, len(anfaenge)), replace=False):
+        tage.update(range(int(anfang), min(int(anfang) + BLOCK_TAGE, ende)))
+    rest = np.array([i for i in range(start, ende) if i not in tage])
+    if anzahl > len(tage) and len(rest):
+        tage.update(int(i) for i in rng.choice(rest, size=min(anzahl - len(tage), len(rest)), replace=False))
+    return sorted(tage)
+
+
 def pruefe_lookahead(strategie: Callable, daten: dict[str, pd.DataFrame], params: dict,
-                     stichproben: int = 15, seed: int = 0) -> list[str]:
+                     stichproben: int = 15, seed: int = 0) -> Abweichungen:
     """Findet 'Blick in die Zukunft' (Look-ahead-Bias), den haeufigsten Backtest-Fehler.
 
     Idee: Das Gewicht fuer Tag t muss gleich sein, egal ob die Strategie die
     GANZE Historie sieht oder nur die Daten bis t. Ist es anders, hat die Strategie
-    Daten nach t benutzt. Rueckgabe: Liste der Abweichungen (leer = alles in Ordnung)."""
+    Daten nach t benutzt. Rueckgabe: Liste der Abweichungen (leer = alles in Ordnung).
+
+    Das ist eine STICHPROBE (welche Tage: siehe stichproben_tage). Ein Fehler, der nur an wenigen
+    Tagen wirkt, kann durchrutschen: Aendert er das Gewicht an 5 % der Tage, uebersehen ihn 15
+    Stichproben in fast der Haelfte der Faelle, 200 Stichproben praktisch nie. Die Regel-Pruefung
+    (regeln_pruefen.py) nimmt deshalb 200 je Variante und jeden Tag andere (seed)."""
     voll = strategie(daten, params)
-    rng = np.random.default_rng(seed)
     index = voll.index
-    kandidaten = rng.choice(np.arange(len(index) // 4, len(index) - 1),
-                            size=min(stichproben, len(index) // 2), replace=False)
-    fehler = []
-    for i in sorted(kandidaten):
+    fehler = Abweichungen()
+    for i in stichproben_tage(len(index), stichproben, seed):
         datum = index[i]
         teil = strategie(daten_bis(daten, datum), params)
         a, b = voll.loc[datum].fillna(0), teil.loc[datum].fillna(0)
+        fehler.verglichen += 1
         if not np.allclose(a.values, b.values, atol=1e-9):
             fehler.append(f"{datum.date()}: mit allen Daten {a.round(4).to_dict()}, "
                           f"nur bis zu diesem Tag {b.round(4).to_dict()}")
     return fehler
+
+
+def pruefe_bau(bauen: Callable, stichproben: int = 8, seed: int = 0, toleranz: float = 1e-9) -> list[str]:
+    """Wie pruefe_lookahead(), aber fuer Merkmale, die VOR der Pruefung aus Rohdaten gebaut werden
+    (z. B. ein Index aus Nachrichten oder Wirtschaftszahlen). So ein Merkmal steckt fertig in der
+    Strategie-Funktion. pruefe_lookahead() kuerzt nur die Kurse und saehe einen Fehler beim Bauen nicht.
+
+      bauen(None) -> das Merkmal je Handelstag, so wie die Strategie es benutzt (Series oder DataFrame)
+      bauen(t)    -> dasselbe, neu gebaut NUR aus den Rohdaten, die am Abend von Handelstag t bekannt waren
+    Am Tag t muessen beide gleich sein. Rueckgabe: Liste der Abweichungen (leer = alles in Ordnung)."""
+    voll = bauen(None)
+    gueltig = voll.dropna(how="all").index if isinstance(voll, pd.DataFrame) else voll.dropna().index
+    if len(gueltig) < 4:
+        return ["Merkmal hat fast keine Werte - nichts zu pruefen"]
+    rng = np.random.default_rng(seed)
+    kandidaten = sorted(rng.choice(np.arange(len(gueltig) // 4, len(gueltig)),
+                                   size=min(stichproben, len(gueltig) // 2), replace=False))
+    fehler = []
+    for i in kandidaten:
+        t = gueltig[i]
+        teil = bauen(t)
+        a = np.atleast_1d(np.asarray(voll.loc[t], dtype=float))
+        b = np.atleast_1d(np.asarray(teil.loc[t], dtype=float)) if t in teil.index else np.full_like(a, np.nan)
+        gleich = np.array_equal(np.isnan(a), np.isnan(b)) and np.allclose(
+            np.nan_to_num(a), np.nan_to_num(b), atol=toleranz)
+        if not gleich:
+            fehler.append(f"{t.date()}: Merkmal aus allen Rohdaten {np.round(a, 4)}, "
+                          f"aus den Rohdaten von damals {np.round(b, 4)}")
+    return fehler
+
+
+def _mitgebracht(funktion) -> list:
+    """Alles, was eine Funktion (oder ein Objekt) bei sich traegt: Variablen aus der Funktion, die sie
+    gebaut hat (closure), Vorgabewerte, angehaengte Eigenschaften, bei partial die festen Werte."""
+    if isinstance(funktion, functools.partial):
+        return [funktion.func, *funktion.args, *funktion.keywords.values()]
+    kern = getattr(funktion, "__func__", funktion)           # gebundene Methode -> die Funktion darin
+    teile = []
+    eigner = getattr(funktion, "__self__", None)             # ... und das Objekt, an dem sie haengt
+    if eigner is not None and not inspect.ismodule(eigner):
+        teile.append(eigner)
+    for zelle in getattr(kern, "__closure__", None) or ():
+        try:
+            teile.append(zelle.cell_contents)
+        except ValueError:                                   # leere Zelle
+            pass
+    teile += list(getattr(kern, "__defaults__", None) or ())
+    teile += list((getattr(kern, "__kwdefaults__", None) or {}).values())
+    for objekt in {id(funktion): funktion, id(kern): kern}.values():
+        if not isinstance(objekt, type) and not inspect.ismodule(objekt):
+            teile += list(getattr(objekt, "__dict__", {}).values())
+    return teile
+
+
+def traegt_fertige_daten(funktion, tiefe: int = 4) -> bool:
+    """Bringt eine Strategie-Funktion fertig gerechnete Zeitreihen mit, statt alles aus 'daten' zu rechnen?
+
+    Dann kann pruefe_lookahead() sie nicht vollstaendig pruefen (siehe pruefe_bau). Gesucht wird in dem,
+    was die Funktion bei sich traegt, auch in dicts, Listen, Objekten und Funktionen darin: Tabellen
+    von pandas und laengere Zahlenreihen von numpy (auch ein fertig trainiertes Modell faellt darunter).
+    NICHT gefunden wird, was eine Funktion aus einer Variablen ihres Moduls liest: Das Netz faengt das
+    uebliche Muster 'eine Funktion baut die Strategie', nicht jeden denkbaren Umweg."""
+    gesehen = set()
+
+    def sind_daten(x, rest: int) -> bool:
+        if isinstance(x, (pd.Series, pd.DataFrame, pd.Index)):
+            return len(x) > 0
+        if isinstance(x, np.ndarray):
+            return x.size >= 50                              # kurze Reihen sind Einstellungen, keine Kurse
+        if (rest <= 0 or id(x) in gesehen or isinstance(x, (str, bytes, int, float, bool, type, type(None)))
+                or inspect.ismodule(x)):
+            return False
+        gesehen.add(id(x))
+        if isinstance(x, dict):
+            return any(sind_daten(w, rest - 1) for w in x.values())
+        if isinstance(x, (list, tuple, set, frozenset)):
+            return any(sind_daten(w, rest - 1) for w in x)
+        return any(sind_daten(w, rest - 1) for w in _mitgebracht(x))
+
+    return sind_daten(funktion, tiefe)
 
 
 # ===========================================================================
@@ -212,6 +350,46 @@ def teile_holdout(daten: dict[str, pd.DataFrame], anteil: float = 0.2):
     start = index[int(len(index) * (1 - anteil))]
     entwicklung = {t: df.loc[df.index < start] for t, df in daten.items()}
     return entwicklung, start
+
+
+ERSETZEN_VERSUCHE = 5            # so oft wird das Ersetzen einer Datei versucht ...
+ERSETZEN_PAUSE = 0.4             # ... mit so vielen Sekunden Pause dazwischen
+
+
+def schreibe_sicher(pfad: str | Path, text: str) -> None:
+    """Datei so schreiben, dass nie eine halbe Datei zurueckbleibt: erst in eine Nachbardatei,
+    dann in einem Schritt umbenennen. Bricht das Programm mittendrin ab, bleibt die alte Datei heil.
+
+    Unter Windows scheitert das Umbenennen, solange ein anderes Programm die Datei festhaelt (Virenscanner,
+    OneDrive, ein Editor). Kurze Sperren gehen von selbst vorbei, deshalb wird es ein paar Mal versucht.
+    Klappt es dann immer noch nicht, kommt eine Meldung, die sagt, was zu tun ist."""
+    pfad = Path(pfad)
+    neu = pfad.with_name(pfad.name + ".neu")
+    neu.write_text(text, encoding="utf-8")
+    for versuch in range(ERSETZEN_VERSUCHE):
+        try:
+            os.replace(neu, pfad)
+            return
+        except PermissionError as fehler:
+            grund = fehler
+            if versuch < ERSETZEN_VERSUCHE - 1:
+                time.sleep(ERSETZEN_PAUSE)
+    raise PermissionError(
+        f"{pfad.name} laesst sich nicht ersetzen. Vermutlich haelt ein anderes Programm die Datei offen "
+        f"(Editor, Excel, Virenscanner, OneDrive). Bitte dort schliessen und den Lauf wiederholen. "
+        f"Die alte Datei ist unveraendert, der neue Inhalt liegt in {neu.name}.") from grund
+
+
+def _fuer_json(wert):
+    """Zahlen so umwandeln, dass sie in eine JSON-Datei passen: ja/nein bleibt ja/nein, ganze
+    Zahlen bleiben ganz, Kommazahlen werden auf vier Stellen gerundet."""
+    if isinstance(wert, (bool, np.bool_)):
+        return bool(wert)
+    if isinstance(wert, (int, np.integer)):
+        return int(wert)
+    if isinstance(wert, (float, np.floating)):
+        return round(float(wert), 4)
+    return wert
 
 
 class HoldoutTresor:
@@ -249,11 +427,276 @@ class HoldoutTresor:
             "zeit": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
             "strategie": strategie_name, "params": params, "fingerabdruck": fingerabdruck,
             "holdout_start": str(holdout_start)[:10],
-            "ergebnis": {k: (round(float(v), 4) if isinstance(v, (int, float, np.floating)) else v)
-                         for k, v in ergebnis.items()},
+            "ergebnis": {k: _fuer_json(w) for k, w in ergebnis.items()},
         })
-        self.pfad.write_text(json.dumps(eintraege, indent=2, ensure_ascii=False), encoding="utf-8")
+        schreibe_sicher(self.pfad, json.dumps(eintraege, indent=2, ensure_ascii=False))
         return warnungen
+
+    def nachtragen(self, strategie_name: str, ergebnis: dict, tuer: str, params: dict | None = None,
+                   holdout_start=None) -> bool:
+        """Das Ergebnis in den ERSTEN Eintrag dieser Regel schreiben, der ueber diese Tuer ging. So laesst
+        sich ein Blick zuerst als 'begonnen' eintragen und das Ergebnis danach ergaenzen: Dann gibt es nie
+        ein Ergebnis ohne Eintrag. params und holdout_start: womit am Ende wirklich gerechnet wurde.
+        Rueckgabe: ob ein Eintrag gefunden wurde."""
+        eintraege = self._lesen()
+        for e in eintraege:
+            if e["strategie"] == strategie_name and e.get("ergebnis", {}).get("tuer") == tuer:
+                e["ergebnis"] = {k: _fuer_json(w) for k, w in ergebnis.items()}
+                if params is not None:
+                    e["params"] = params
+                if holdout_start is not None:
+                    e["holdout_start"] = str(holdout_start)[:10]
+                schreibe_sicher(self.pfad, json.dumps(eintraege, indent=2, ensure_ascii=False))
+                return True
+        return False
+
+
+HOLDOUT_NUR_EINE_TUER = (
+    "Der Holdout wird mit echten Daten nur noch ueber EINE Tuer geoeffnet:\n"
+    '    python regeln_pruefen.py --holdout "Regelname"\n'
+    "und nur fuer Regeln, die alle fuenf Pruefungen bestanden haben. Jeder fruehere Blick macht\n"
+    "den Holdout als ehrlichen Schlusstest wertlos. Hier bleibt er deshalb zu.")
+
+
+def holdout_tuer_pruefen(demo: bool = False) -> None:
+    """Fuer die aelteren Pruefprogramme mit eigenem --holdout: Mit kuenstlichen Daten (demo) darf
+    der Schalter weiter als Funktionstest laufen, mit echten Daten wird abgebrochen."""
+    if not demo:
+        raise SystemExit(HOLDOUT_NUR_EINE_TUER)
+
+
+def jahres_renditen(renditen: pd.Series) -> dict[str, float]:
+    """Tagesrenditen -> Ergebnis je Kalenderjahr, ohne das erste und das letzte Jahr der Reihe (die sind
+    meist nicht vollstaendig). Dient dem Versuchsbuch als Fingerabdruck einer Variante: Vergangene, volle
+    Jahre aendern sich durch neue Kurstage nicht mehr."""
+    r = renditen.dropna()
+    if r.empty:
+        return {}
+    je_jahr = (1 + r).groupby(r.index.year).prod() - 1
+    return {str(int(j)): round(float(w), 4) for j, w in je_jahr.iloc[1:-1].items()}
+
+
+class Versuchsbuch:
+    """Merkt sich JEDE jemals getestete Variante (Regel + Parameter) mit ihrem Jahres-Sharpe.
+
+    Wozu: Die Deflated Sharpe (19) hebt die Huerde mit der Zahl ALLER Versuche. Zaehlt man nur
+    die Varianten des aktuellen Laufs, laesst sich die Huerde senken: einfach nur einen Teil
+    pruefen oder alte Versuche vergessen. Das Buch vergisst nichts - auch nicht Varianten von
+    Regeln, die es inzwischen nicht mehr gibt. Bitte nie loeschen.
+    pfad=None: Buch nur im Speicher (fuer Demo-Laeufe und Tests, es wird nichts geschrieben).
+
+    Neben dem Buch liegt immer eine Sicherung (..._sicherung.json) mit demselben Inhalt. Beim Laden
+    werden IMMER beide gelesen und zusammengefuehrt: Was in einer der beiden steht, bleibt im Buch.
+    So kann eine zurueckgespielte alte Kopie die vollstaendige Sicherung nicht ueberschreiben.
+    self.hinweis sagt, wenn Buch und Sicherung nicht zusammenpassten.
+
+    Umbau erkennen: Zu jeder Variante stehen auch ihre Jahresergebnisse im Buch. Rechnet dieselbe
+    Variante (gleicher Name, gleiche Parameter) in vergangenen Jahren ploetzlich deutlich anders, wurde
+    die Regel umgebaut (anderer Code, andere Daten, anderer Markt). Dann bleibt der alte Stand als
+    eigener Versuch stehen (Schluessel '... | Stand 1') und der neue kommt dazu. self.umgebaut nennt sie."""
+
+    JAHR_TOLERANZ = 0.01         # so viel (1 Prozentpunkt) darf ein vergangenes Jahr abweichen: neue Kurse, Rundung
+    ANTEIL_ANDERS = 0.2          # weicht mehr als dieser Anteil der gemeinsamen Jahre ab (mindestens 2): umgebaut
+
+    def __init__(self, pfad: str | Path | None = None):
+        self.pfad = Path(pfad) if pfad else None
+        self.varianten: dict[str, dict] = {}
+        self.hinweis = ""
+        self.umgebaut: list[str] = []
+        if not self.pfad:
+            return
+        gelesen, fehler = {}, {}
+        for datei in (self.pfad, self.sicherung):
+            if datei.exists():
+                try:
+                    gelesen[datei] = self._lesen(datei)
+                except ValueError as e:
+                    fehler[datei] = e
+        if not gelesen:
+            if fehler:
+                zustand = "; ".join(f"{d.name} ist beschaedigt ({fehler[d]})" if d in fehler else f"{d.name} fehlt"
+                                    for d in (self.pfad, self.sicherung))
+                raise ValueError(
+                    f"Das Versuchsbuch ist nicht lesbar: {zustand}. Ohne das Buch waere die Huerde von Pruefung 5 "
+                    f"zu niedrig, deshalb wird nicht weitergerechnet. Hast du eine Kopie, spiele sie zurueck. "
+                    f"Sonst: {' UND '.join(d.name for d in fehler)} umbenennen (nicht loeschen, z. B. ein "
+                    f"'kaputt_' davorsetzen) und den Lauf neu starten. Dann beginnt ein neues Buch. Solange darin "
+                    f"Varianten fehlen, die schon einmal gezaehlt wurden, gibt der Gesamt-Lauf nichts frei.")
+            return                                   # gar keine Datei: leeres, neues Buch
+        buch, sicherung = gelesen.get(self.pfad), gelesen.get(self.sicherung)
+        self.varianten = self._zusammenfuehren(buch or {}, sicherung or {})
+        if buch is None:
+            self.hinweis = (f"{self.pfad.name} {'war beschaedigt' if self.pfad in fehler else 'fehlte'}: aus "
+                            f"{self.sicherung.name} wiederhergestellt ({len(self.varianten)} Varianten).")
+        elif sicherung is not None and set(sicherung) - set(buch):
+            self.hinweis = (f"In {self.sicherung.name} standen {len(set(sicherung) - set(buch))} Varianten, die in "
+                            f"{self.pfad.name} fehlten (alte Kopie zurueckgespielt?). Sie sind wieder im Buch: "
+                            f"Es vergisst nichts ({len(self.varianten)} Varianten).")
+
+    @property
+    def sicherung(self) -> Path:
+        return self.pfad.with_name(self.pfad.stem + "_sicherung" + self.pfad.suffix)
+
+    @staticmethod
+    def _lesen(pfad: Path) -> dict[str, dict]:
+        """Datei lesen und die Form pruefen: {"varianten": {Schluessel: {"sharpe": Zahl, ...}}}."""
+        try:
+            varianten = json.loads(pfad.read_text(encoding="utf-8-sig"))["varianten"]
+        except (ValueError, KeyError, TypeError) as e:
+            raise ValueError(f"nicht lesbar: {type(e).__name__}") from e
+        if not isinstance(varianten, dict):
+            raise ValueError("'varianten' ist keine Tabelle")
+        for k, e in varianten.items():
+            if not isinstance(e, dict) or isinstance(e.get("sharpe"), bool) \
+                    or not isinstance(e.get("sharpe"), (int, float)):
+                raise ValueError(f"Eintrag '{k}' hat keinen Sharpe")
+        return varianten
+
+    @staticmethod
+    def _zusammenfuehren(buch: dict[str, dict], sicherung: dict[str, dict]) -> dict[str, dict]:
+        """Vereinigung beider Dateien. Steht ein Schluessel in beiden, zaehlt der neuere Stand ('zuletzt'),
+        bei Gleichstand der aus dem Buch."""
+        alle = dict(buch)
+        for k, e in sicherung.items():
+            if k not in alle or str(e.get("zuletzt", "")) > str(alle[k].get("zuletzt", "")):
+                alle[k] = e
+        return alle
+
+    @staticmethod
+    def schluessel(regel: str, params: dict) -> str:
+        return f"{regel} | {json.dumps(params, sort_keys=True, default=str)}"
+
+    @classmethod
+    def _anders(cls, alt: dict | None, neu: dict | None) -> str:
+        """Rechnet die Variante in vergangenen Jahren anders als beim letzten Mal? Rueckgabe: ein Satz dazu,
+        oder '' (derselbe Stand, oder nicht vergleichbar, weil einer der beiden keine Jahre hat)."""
+        if not alt or not neu:
+            return ""
+        gemeinsam = sorted(set(alt) & set(neu))
+        if not gemeinsam:
+            return "kein gemeinsames Jahr mit dem alten Stand (ganz andere Daten)"
+        anders = [j for j in gemeinsam if abs(float(alt[j]) - float(neu[j])) > cls.JAHR_TOLERANZ]
+        if len(anders) >= 2 and len(anders) > cls.ANTEIL_ANDERS * len(gemeinsam):
+            return f"{len(anders)} von {len(gemeinsam)} vergangenen Jahren rechnen anders als beim letzten Mal"
+        return ""
+
+    def eintragen(self, regel: str, params: dict, sharpe_jahr: float, jahre: dict[str, float] | None = None) -> None:
+        """Variante neu aufnehmen oder ihren Sharpe auf den neuesten Stand bringen.
+        jahre: ihr Ergebnis je vergangenem Kalenderjahr (siehe jahres_renditen). Weicht es deutlich vom
+        alten Stand ab, wurde die Regel umgebaut: Der alte Stand bleibt als eigener Versuch im Buch."""
+        heute = dt.date.today().isoformat()
+        k = self.schluessel(regel, params)
+        alt = self.varianten.get(k)
+        neu = {"regel": regel, "sharpe": round(float(sharpe_jahr), 4), "erstmals": heute, "zuletzt": heute}
+        if jahre:
+            neu["jahre"] = {str(j): round(float(w), 4) for j, w in jahre.items()}
+        if alt is not None:
+            grund = self._anders(alt.get("jahre"), neu.get("jahre"))
+            if grund:
+                n = 1
+                while f"{k} | Stand {n}" in self.varianten:
+                    n += 1
+                self.varianten[f"{k} | Stand {n}"] = {**alt, "regel": f"{alt.get('regel', regel)} (Stand {n})",
+                                                      "abgeloest": heute}
+                self.umgebaut.append(f"{k}: {grund} (alter Sharpe {alt['sharpe']:+.2f}, neuer "
+                                     f"{neu['sharpe']:+.2f}). Der alte Stand zaehlt als eigener Versuch weiter.")
+            else:
+                neu["erstmals"] = alt.get("erstmals", heute)
+                # Fuer jedes vergangene Jahr bleibt der ZUERST gemerkte Wert der Massstab, neue Jahre kommen
+                # dazu. Sonst liesse sich eine Regel in kleinen Schritten umbauen, ohne dass es je auffaellt.
+                if "jahre" in alt or "jahre" in neu:
+                    neu["jahre"] = {**neu.get("jahre", {}), **alt.get("jahre", {})}
+        self.varianten[k] = neu
+
+    def sharpes(self) -> list[float]:
+        return [e["sharpe"] for e in self.varianten.values()]
+
+    def regeln(self) -> list[str]:
+        """Zu jeder Variante der Name ihrer Regel, in derselben Reihenfolge wie sharpes().
+        Ein abgeloester Stand nach einem Umbau zaehlt als eigene Regel ('Name (Stand 1)').
+        (Aeltere Eintraege ohne das Feld 'regel': der Teil des Schluessels vor den Parametern.)"""
+        return [e.get("regel", k.rsplit(" | {", 1)[0]) for k, e in self.varianten.items()]
+
+    def __len__(self) -> int:
+        return len(self.varianten)
+
+    def speichern(self) -> None:
+        """Buch und Sicherung schreiben (beide so, dass nie eine halbe Datei zurueckbleibt)."""
+        if self.pfad:
+            text = json.dumps({"varianten": self.varianten}, indent=1, ensure_ascii=False)
+            schreibe_sicher(self.pfad, text)
+            schreibe_sicher(self.sicherung, text)
+
+
+class VersuchsStand:
+    """Das Gedaechtnis NEBEN dem Versuchsbuch, in einer eigenen kleinen Datei (pruefung5_stand.json):
+      - welche Varianten je im Buch standen (ihre Schluessel),
+      - wie viele es schon einmal waren,
+      - wie hoch die Huerde von Pruefung 5 schon einmal war.
+
+    Wozu: (1) Gehen Buch und Sicherung verloren, fehlen Versuche, und die Huerde waere zu niedrig. Der
+    Stand merkt das an den fehlenden Schluesseln. Die Luecke laesst sich nicht mit irgendwelchen anderen
+    Varianten 'auffuellen': Gesperrt bleibt, bis genau die fehlenden wieder da sind (Kopie zurueckgespielt
+    oder neu gerechnet) oder bis du bewusst neu anfaengst (Datei umbenennen). (2) Die Huerde darf durch
+    zusaetzliche Versuche nie sinken: Gerechnet wird mindestens mit ihrem bisherigen Hoechstwert.
+
+    JEDER Lauf mit echten Daten schreibt den Stand fort, auch ein Teil-Lauf. Der Name beginnt mit Absicht
+    nicht mit 'versuchsbuch': Wer das Buch loescht, loescht den Stand nicht gleich mit.
+    pfad=None: nur im Speicher (Demo-Laeufe, Tests)."""
+
+    def __init__(self, pfad: str | Path | None = None, anzahl_vorher: int = 0, huerde_vorher: float = 0.0):
+        self.pfad = Path(pfad) if pfad else None
+        self.schluessel: set[str] = set()
+        self.anzahl = int(anzahl_vorher or 0)        # aus aelteren Laeufen (stand frueher in der Freigabe-Liste)
+        self.huerde = float(huerde_vorher or 0.0)
+        self.beschaedigt = ""
+        if self.pfad and self.pfad.exists():
+            try:
+                inhalt = json.loads(self.pfad.read_text(encoding="utf-8-sig"))
+                schluessel, anzahl, huerde = inhalt["schluessel"], inhalt["anzahl"], inhalt["huerde"]
+                if not isinstance(schluessel, list) or not all(isinstance(k, str) for k in schluessel) \
+                        or isinstance(anzahl, bool) or not isinstance(anzahl, int) \
+                        or isinstance(huerde, bool) or not isinstance(huerde, (int, float)) or huerde != huerde:
+                    raise ValueError("falsche Form")
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                self.beschaedigt = f"{self.pfad.name} ist nicht lesbar ({type(e).__name__})"
+                return
+            self.schluessel = set(schluessel)
+            self.anzahl = max(self.anzahl, anzahl, len(self.schluessel))
+            self.huerde = max(self.huerde, float(huerde))
+
+    def fehlend(self, buch: Versuchsbuch) -> list[str]:
+        """Schluessel, die schon einmal im Buch standen und jetzt fehlen."""
+        return sorted(self.schluessel - set(buch.varianten))
+
+    def luecke(self, buch: Versuchsbuch) -> str:
+        """'' = das Buch ist vollstaendig. Sonst ein Satz, was fehlt (dann darf nichts freigegeben werden)."""
+        if self.beschaedigt:
+            return f"{self.beschaedigt}. Ob im Versuchsbuch etwas fehlt, laesst sich deshalb nicht sagen."
+        fehlt = self.fehlend(buch)
+        if fehlt:
+            beispiel = fehlt[0] if len(fehlt[0]) <= 70 else fehlt[0][:67] + "..."
+            return (f"Im Versuchsbuch fehlen {len(fehlt)} Varianten, die schon einmal gezaehlt wurden "
+                    f"(zum Beispiel: {beispiel}).")
+        if len(buch) < self.anzahl:
+            return (f"Das Versuchsbuch enthaelt nur {len(buch)} Varianten, es waren aber schon einmal "
+                    f"{self.anzahl}.")
+        return ""
+
+    def fortschreiben(self, buch: Versuchsbuch, huerde: float) -> None:
+        """Nach jedem Lauf: neue Schluessel merken, Hoechstwerte anheben, speichern. Vergessen wird nichts:
+        Fehlende Schluessel bleiben stehen, damit die Sperre haelt. Ein beschaedigter Stand wird NICHT
+        ueberschrieben (sonst waere die Sperre still weg): Das entscheidest du."""
+        if self.beschaedigt:
+            return
+        self.schluessel |= set(buch.varianten)
+        self.anzahl = max(self.anzahl, len(buch), len(self.schluessel))
+        if huerde == huerde:                         # nicht NaN
+            self.huerde = max(self.huerde, float(huerde))
+        if self.pfad:
+            schreibe_sicher(self.pfad, json.dumps(
+                {"anzahl": self.anzahl, "huerde": round(self.huerde, 4), "zuletzt": dt.date.today().isoformat(),
+                 "schluessel": sorted(self.schluessel)}, indent=1, ensure_ascii=False))
 
 
 # ===========================================================================
@@ -269,17 +712,55 @@ def parameter_gitter(**werte) -> list[dict]:
 
 
 @dataclass
+class Uebertragung:
+    """Antwort auf: Haelt eine Regel AUSSERHALB der Jahre, in denen ihr Parameter gewaehlt wurde?"""
+    training: float              # Mittel der Trainings-Sharpes des jeweils gewaehlten Parameters
+    test: float                  # Jahres-Sharpe ALLER Testjahre am Stueck
+    bestanden: bool
+    text: str                    # kurze Begruendung fuer den Bericht
+
+
+@dataclass
 class WalkForwardErgebnis:
     tabelle: pd.DataFrame                  # eine Zeile pro Fenster
     oos_renditen: pd.Series                # alle Testfenster aneinandergehaengt
     renditen_je_param: dict                # vollstaendige Renditen je Parameter (fuer 19)
     anzahl_versuche: int
+    fenster: list = field(default_factory=list)   # je Testfenster: (gewaehlter Parameter, erster Tag, letzter Tag)
 
     @property
     def effizienz(self) -> float:
-        """OOS-Sharpe / In-Sample-Sharpe. Unter ca. 0,5: starke Ueberanpassung."""
+        """OOS-Sharpe / In-Sample-Sharpe. Unter ca. 0,5: starke Ueberanpassung.
+
+        ACHTUNG, bekannte Schwaechen (deshalb gibt es uebertragung()):
+          - Ist der Trainings-Sharpe fast null, wird durch fast null geteilt: Es kommen riesige
+            Werte heraus (z. B. 5,16), obwohl die Regel im Training gar nichts konnte.
+          - Gemittelt werden die Sharpes EINZELNER Testjahre. Bei Regeln, die selten investiert
+            sind, ist so ein Jahreswert 0 oder zufaellig riesig - das Mittel sagt dann wenig."""
         is_s = self.tabelle["Sharpe_Training"].mean()
         return float(self.tabelle["Sharpe_Test"].mean() / is_s) if is_s > 0 else float("nan")
+
+    def uebertragung(self, mindest_training: float = 0.25, anteil: float = 0.5) -> Uebertragung:
+        """Die robuste Fassung der Walk-Forward-Pruefung (ersetzt 'effizienz >= 0,5').
+
+        training = Mittel der Trainings-Sharpes des jeweils gewaehlten Parameters (wie bisher)
+        test     = Jahres-Sharpe der ANEINANDERGEHAENGTEN Testjahre (eine Zahl ueber alles)
+        Bestanden nur, wenn BEIDES stimmt:
+          1. training >= mindest_training: Im Training gab es ueberhaupt einen Vorteil.
+             (Ohne Vorteil im Training gibt es nichts, das sich uebertragen koennte.)
+          2. test >= anteil * training: Davon bleibt in den Testjahren mindestens die Haelfte.
+        Nur sinnvoll mit dem Standard-Ziel von walk_forward (ziel=sharpe)."""
+        training = float(self.tabelle["Sharpe_Training"].mean())
+        test = sharpe(self.oos_renditen)
+        if not training >= mindest_training:             # faengt auch nan ab
+            return Uebertragung(training, test, False,
+                                f"im Training kein nennenswerter Vorteil (unter {mindest_training:.2f})")
+        if test >= anteil * training:
+            return Uebertragung(training, test, True,
+                                f"haelt: {test / training:.0%} des Trainings-Sharpe bleiben uebrig")
+        return Uebertragung(training, test, False,
+                            f"haelt nicht: nur {test / training:.0%} des Trainings-Sharpe bleiben uebrig"
+                            if test > 0 else "haelt nicht: in den Testjahren kein Gewinn")
 
     @property
     def parameter_stabil(self) -> bool:
@@ -305,7 +786,7 @@ def walk_forward(bewerte: Callable[[dict], pd.Series], gitter: list[dict],
     """
     cache = {json.dumps(p, sort_keys=True): bewerte(p) for p in gitter}
     tr, te = int(training_jahre * TAGE_PRO_JAHR), int(test_jahre * TAGE_PRO_JAHR)
-    zeilen, oos = [], []
+    zeilen, oos, fenster = [], [], []
     start = vorlauf_tage
     while start + tr + te <= len(index):
         t_von = vorlauf_tage if verankert else start
@@ -315,6 +796,7 @@ def walk_forward(bewerte: Callable[[dict], pd.Series], gitter: list[dict],
         bester = max(werte, key=werte.get)
         r_test = cache[bester].loc[test[0]:test[-1]]
         oos.append(r_test)
+        fenster.append((bester, test[0], test[-1]))
         zeilen.append({
             "Training": f"{train[0].date()} bis {train[-1].date()}",
             "Test": f"{test[0].date()} bis {test[-1].date()}",
@@ -326,7 +808,32 @@ def walk_forward(bewerte: Callable[[dict], pd.Series], gitter: list[dict],
     if not zeilen:
         raise ValueError("Zu wenig Daten fuer ein einziges Training+Test-Fenster. "
                          "training_jahre/test_jahre verkleinern.")
-    return WalkForwardErgebnis(pd.DataFrame(zeilen), pd.concat(oos), cache, len(gitter))
+    return WalkForwardErgebnis(pd.DataFrame(zeilen), pd.concat(oos), cache, len(gitter), fenster)
+
+
+def gewichte_der_testjahre(wf: WalkForwardErgebnis, gewichte_fuer: Callable[[dict], pd.DataFrame],
+                           index: pd.DatetimeIndex) -> pd.DataFrame:
+    """Die Zielgewichte so, wie der Walk-Forward sie wirklich gehandelt haette: in jedem Testfenster
+    die Gewichte des Parameters, der im Training davor gewonnen hat.
+
+    gewichte_fuer(params) -> Zielgewichte ueber die ganze Zeit. index: derselbe Kalender wie beim
+    Walk-Forward. Rueckgabe: Zielgewichte vom Tag VOR dem ersten Testtag bis zum letzten Testtag.
+    (Ein Gewicht wird abends entschieden und gilt am naechsten Tag. Der Tag davor wird gebraucht,
+    damit die Position am ersten Testtag stimmt.)
+
+    Wozu: Kosten-Stresstest (14) und Zufallstest (19) lassen sich damit auf GENAU der Spur rechnen,
+    die die anderen Pruefungen messen und die spaeter gehandelt wird - inklusive der Kosten, wenn
+    zwischen zwei Testjahren der Parameter wechselt."""
+    gehalten, cache = [], {}
+    for schluessel, von, bis in wf.fenster:
+        if schluessel not in cache:              # abends entschieden -> am naechsten Tag gehalten
+            cache[schluessel] = gewichte_fuer(json.loads(schluessel)).reindex(index).shift(1)
+        gehalten.append(cache[schluessel].loc[von:bis])
+    gehalten = pd.concat(gehalten)
+    erster, letzter = index.get_loc(gehalten.index[0]), index.get_loc(gehalten.index[-1])
+    spur = gehalten.reindex(index[max(erster - 1, 0):letzter + 1])
+    # zurueck zu "am Abend entschieden"; am letzten Tag bleibt alles, wie es ist (kein erfundener Verkauf)
+    return spur.shift(-1).ffill().fillna(0.0)
 
 
 # ===========================================================================
@@ -401,24 +908,81 @@ def sharpe_test(renditen: pd.Series, sharpe_schwelle_jahr: float = 0.0) -> Signi
                        f"Sharpe {sr * math.sqrt(TAGE_PRO_JAHR):.2f} ueber {len(r) / TAGE_PRO_JAHR:.1f} Jahre")
 
 
-def deflated_sharpe(renditen: pd.Series, sharpes_aller_versuche: list[float]) -> Signifikanz:
+def huerde_mit_hoechststand(sharpes_aller_versuche: list[float], gruppen: list | None = None,
+                           mindest_huerde: float = 0.0) -> float:
+    """Die Huerde von Pruefung 5, mit der wirklich gerechnet wird: erwartetes_maximum(), aber nie niedriger
+    als mindest_huerde (ihr bisheriger Hoechstwert, siehe VersuchsStand). Ist die berechnete Huerde keine
+    Zahl (NaN, z. B. durch einen verdorbenen Eintrag im Buch), bleibt sie NaN: Dann besteht nichts."""
+    huerde = erwartetes_maximum(sharpes_aller_versuche, gruppen)
+    if huerde != huerde:
+        return huerde
+    return max(huerde, float(mindest_huerde or 0.0))
+
+
+def deflated_sharpe(renditen: pd.Series, sharpes_aller_versuche: list[float],
+                    gruppen: list | None = None, mindest_huerde: float = 0.0) -> Signifikanz:
     """Deflated Sharpe Ratio (Bailey & Lopez de Prado, 2014).
 
     Problem: Wer 50 Varianten testet und die beste nimmt, findet IMMER etwas Gutes -
     auch bei reinem Zufall. Die DSR hebt deshalb die Huerde an: Erwartet wird der
     Sharpe, den der beste von N Zufallsversuchen haette. Erst darueber zaehlt es.
-    sharpes_aller_versuche: Jahres-Sharpes ALLER getesteten Varianten (auch der schlechten!)."""
+    sharpes_aller_versuche: Jahres-Sharpes ALLER getesteten Varianten (auch der schlechten!).
+    gruppen: optional je Variante der Name ihrer Regel, siehe erwartetes_maximum().
+    mindest_huerde: so hoch war die Huerde schon einmal; darunter wird nie gerechnet."""
     n = len(sharpes_aller_versuche)
-    if n <= 1:
+    huerde = huerde_mit_hoechststand(sharpes_aller_versuche, gruppen, mindest_huerde)
+    if n <= 1 and huerde == 0.0:
         return sharpe_test(renditen)
-    var = float(np.var(np.array(sharpes_aller_versuche) / math.sqrt(TAGE_PRO_JAHR), ddof=1))
-    gamma = 0.5772156649                                      # Euler-Mascheroni-Konstante
-    erwartetes_maximum = math.sqrt(var) * ((1 - gamma) * _N.inv_cdf(1 - 1 / n)
-                                           + gamma * _N.inv_cdf(1 - 1 / (n * math.e)))
-    ergebnis = sharpe_test(renditen, erwartetes_maximum * math.sqrt(TAGE_PRO_JAHR))
-    ergebnis.beschreibung += (f", Huerde wegen {n} Versuchen: Sharpe "
-                              f"{erwartetes_maximum * math.sqrt(TAGE_PRO_JAHR):.2f}")
+    ergebnis = sharpe_test(renditen, huerde)
+    ergebnis.beschreibung += f", Huerde wegen {n} Versuchen: Sharpe {huerde:.2f}"
     return ergebnis
+
+
+def erwartetes_maximum(sharpes_aller_versuche: list[float], gruppen: list | None = None) -> float:
+    """Die Huerde der Deflated Sharpe als Jahres-Sharpe: So gut ist der BESTE von N Versuchen
+    im Schnitt, wenn KEINER einen echten Vorteil hat. Haengt ab von der Zahl der Versuche und
+    davon, wie weit ihre Sharpes auseinanderliegen. Bei 0 oder 1 Versuch: 0.
+
+    Die Streuung wird auf drei Arten gemessen, und es zaehlt die GROESSTE. So ist die Huerde nie
+    niedriger als nach der einfachen Formel, und zwei Wege, sie zu verwaessern, sind zu (viele nie
+    investierte Varianten; ein grosses Gitter fast gleicher Varianten). SINKEN kann sie trotzdem, wenn
+    neue Regeln mit mittelmaessigem Sharpe dazukommen: Dann schrumpfen alle drei Masse. Davor schuetzt
+    erst der Hoechststand (huerde_mit_hoechststand, VersuchsStand): Pruefung 5 rechnet nie mit weniger
+    als ihrem bisherigen Hoechstwert.
+      1. ueber alle Varianten (die Formel von Bailey & Lopez de Prado),
+      2. nur ueber Varianten, die je investiert waren. Wer nie investiert war, hat Sharpe genau 0.
+         Viele solche Nullen wuerden die Streuung sonst kleinrechnen. Als Versuch zaehlen sie mit.
+      3. mit gruppen (je Variante der Name ihrer Regel): ZWISCHEN den Regeln (Mittelwert je Regel).
+         Sonst kann ein grosses Gitter fast gleicher Varianten EINER Regel die Streuung verwaessern."""
+    x = np.asarray(sharpes_aller_versuche, dtype=float)
+    n = len(x)
+    if n <= 1:
+        return 0.0
+    gehandelt = x != 0.0
+    streuung = float(np.std(x, ddof=1))
+    if gehandelt.sum() > 1:
+        streuung = max(streuung, float(np.std(x[gehandelt], ddof=1)))
+        if gruppen is not None:
+            je_regel = pd.Series(x[gehandelt]).groupby(np.asarray(gruppen, dtype=object)[gehandelt]).mean()
+            if len(je_regel) > 1:
+                streuung = max(streuung, float(je_regel.std(ddof=1)))
+    gamma = 0.5772156649                                      # Euler-Mascheroni-Konstante
+    return streuung * ((1 - gamma) * _N.inv_cdf(1 - 1 / n) + gamma * _N.inv_cdf(1 - 1 / (n * math.e)))
+
+
+def mindest_sharpe(renditen: pd.Series, huerde_jahr: float, p: float = 0.05) -> float:
+    """Umkehrung von sharpe_test: Welchen Jahres-Sharpe braeuchten Renditen mit dieser Laenge,
+    Schiefe und diesen Ausreissern mindestens, damit der p-Wert gegen die Huerde unter p faellt?
+    Nur zur Information ('wie weit ist die Regel von Pruefung 5 entfernt?')."""
+    r = renditen.dropna().values
+    if len(r) < 3:
+        return float("nan")
+    sr0 = huerde_jahr / math.sqrt(TAGE_PRO_JAHR)
+    z = _N.inv_cdf(1 - p)
+    sr = sr0
+    for _ in range(50):                    # Fixpunkt: der Standardfehler haengt selbst leicht von sr ab
+        sr = sr0 + z * _sharpe_standardfehler(r, sr)
+    return sr * math.sqrt(TAGE_PRO_JAHR)
 
 
 def zufallstest(daten: dict[str, pd.DataFrame], gewichte: pd.DataFrame,
@@ -428,13 +992,18 @@ def zufallstest(daten: dict[str, pd.DataFrame], gewichte: pd.DataFrame,
 
     Investitionsquote, Anzahl Trades und Haltedauer bleiben gleich, nur das TIMING ist
     Zufall. Ist die echte Strategie nicht klar besser als die meisten Zufallsversionen,
-    steckt der Gewinn im Markt (z. B. 'Aktien steigen meistens'), nicht im Timing."""
+    steckt der Gewinn im Markt (z. B. 'Aktien steigen meistens'), nicht im Timing.
+
+    Verschoben wird um JEDE moegliche Zahl von Tagen (1 bis n-1), auch um wenige. Bis zum 20.11.2026
+    fehlten die kleinen und die ganz grossen Verschiebungen (nur 10 % bis 90 % der Laenge). Genau die
+    sind der echten Spur am aehnlichsten und oft gleich gut. Ohne sie sah die echte Spur zu oft wie
+    ein Ausreisser aus: Bei lange gehaltenen Signalen kam p < 0,05 fast doppelt so oft wie erlaubt."""
     rng = np.random.default_rng(seed)
     echt = sharpe(simuliere(daten, gewichte, kosten).renditen)
     n = len(gewichte)
     besser_oder_gleich = 0
     for _ in range(durchlaeufe):
-        verschiebung = int(rng.integers(n // 10, n - n // 10))
+        verschiebung = int(rng.integers(1, n)) if n > 1 else 0
         zufall = pd.DataFrame(np.roll(gewichte.fillna(0).values, verschiebung, axis=0),
                               index=gewichte.index, columns=gewichte.columns)
         if sharpe(simuliere(daten, zufall, kosten).renditen) >= echt:
