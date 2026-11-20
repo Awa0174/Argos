@@ -37,6 +37,25 @@ def schummel_strategie(daten, params):
     return (close.shift(-1) > close).astype(float) / close.shape[1]
 
 
+def luecken_strategie(daten, params):
+    """SMA-Regel, der an jedem fuenften Tag ein Merkmal fehlt: Dort steht eine Luecke (NaN) statt 0 oder 1.
+    Die Luecken haengen nur am Datum, die Regel bleibt also kausal."""
+    g = v.sma_strategie(daten, params)
+    tage = g.index.dayofyear + g.index.year          # fest je Kalendertag, egal wie lang die Daten sind
+    g[(tage % 5 == 0) & (np.arange(len(g)) > params["sma"])] = np.nan
+    return g
+
+
+def haelt_im_rueckblick_strategie(daten, params):
+    """Im Rueckblick: am ersten Tag kaufen, danach nur Luecken (also halten). Am LETZTEN Tag, den sie
+    sieht, sagt sie aber 'verkaufen'. Der Backtest haelt durch, abends wuerde sie jeden Tag verkaufen."""
+    index = daten["A"].index
+    g = pd.DataFrame({"A": np.nan}, index=index)
+    g.iloc[0] = 1.0
+    g.iloc[-1] = 0.0
+    return g
+
+
 # Fuer TestMelder: ein vorab gebautes Merkmal, das im MODUL liegt und nicht in der Funktion
 _TAGE_IM_MODUL = [f"2020-01-{t:02d}" for t in range(1, 29)]
 _TICKER_IM_MODUL = [f"T{i:03d}" for i in range(60)]          # reiner Text: eine Einstellung
@@ -401,6 +420,82 @@ class TestHandelszeitpunkt(unittest.TestCase):          # 11
         a = d["A"]
         self.assertAlmostEqual(sim.renditen.iloc[1], a["Close"].iloc[1] / a["Open"].iloc[1] - 1)
         self.assertAlmostEqual(sim.renditen.iloc[2], a["Close"].iloc[2] / a["Close"].iloc[1] - 1)
+
+
+class TestLuecken(unittest.TestCase):
+    """Fund der zweiten Gegenpruefung: Eine Luecke (NaN) in den Gewichten hiess in simuliere() 'verkaufen',
+    in gewichte_der_testjahre() und im Abendlauf aber 'halten'. Pruefung 2 und 4 massen deshalb eine andere
+    Spur als 1, 3 und 5. Jetzt gilt ueberall: halten (validierung.gewichte_fuellen)."""
+
+    def test_luecke_heisst_halten_und_vor_der_ersten_entscheidung_nichts_kaufen(self):
+        g = pd.DataFrame({"A": [np.nan, np.nan, 1.0, np.nan, np.nan, 0.5, np.nan, 0.0, np.nan],
+                          "B": [np.nan, 0.2, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan]})
+        gefuellt = v.gewichte_fuellen(g)
+        self.assertEqual(list(gefuellt["A"]), [0.0, 0.0, 1.0, 1.0, 1.0, 0.5, 0.5, 0.0, 0.0])
+        self.assertEqual(list(gefuellt["B"]), [0.0, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2])
+        self.assertTrue(g.isna().any().any())                    # das Original bleibt, wie es war
+
+    def test_simuliere_haelt_durch_eine_luecke(self):
+        d = kurse(ticker=("A",))
+        index = d["A"].index
+        ohne = pd.DataFrame({"A": 1.0}, index=index)
+        ohne.iloc[900:] = 0.0                                    # am Tag 900 entscheidet die Regel: raus
+        mit = ohne.copy()
+        mit.iloc[100:400] = np.nan                               # 300 Tage ohne neue Entscheidung
+        a, b = v.simuliere(d, ohne, v.KostenModell()), v.simuliere(d, mit, v.KostenModell())
+        pd.testing.assert_series_equal(a.renditen, b.renditen)
+        self.assertEqual(b.trades, 2)                            # ein Kauf, ein Verkauf: Die Luecke kostet nichts
+        self.assertFalse(b.gewichte.isna().any().any())
+        # Vor der ersten Entscheidung wird nichts gekauft
+        spaet = ohne.copy()
+        spaet.iloc[:50] = np.nan
+        self.assertEqual(float(v.simuliere(d, spaet, v.KEINE_KOSTEN).renditen.iloc[:51].abs().sum()), 0.0)
+
+    def test_alle_pruefungen_messen_bei_luecken_dieselbe_spur(self):
+        d = kurse(tage=252 * 7, ticker=("A",), seed=5)
+        index = d["A"].index
+        gitter = v.parameter_gitter(sma=[20, 60, 150])
+        merker = {}
+
+        def gewichte(p):
+            return merker.setdefault(p["sma"], luecken_strategie(d, p))
+        self.assertGreater(int(gewichte({"sma": 20}).isna().sum().sum()), 200)     # sonst prueft der Test nichts
+        wf = v.walk_forward(lambda p: v.simuliere(d, gewichte(p), v.KEINE_KOSTEN).renditen, gitter, index,
+                            training_jahre=2, test_jahre=1, vorlauf_tage=160)
+        spur = v.gewichte_der_testjahre(wf, gewichte, index)
+        self.assertFalse(spur.isna().any().any())
+        von, bis = wf.oos_renditen.index[0], wf.oos_renditen.index[-1]
+        # Die Spur (Pruefung 2 und 4) ergibt dieselben Renditen wie der Walk-Forward (Pruefung 1, 3 und 5).
+        # Ausnahme wie immer: der erste Tag jedes Testfensters (siehe TestWalkForward).
+        r = v.simuliere(d, spur, v.KEINE_KOSTEN).renditen.loc[von:bis]
+        mitten = ~r.index.isin([a for _, a, _ in wf.fenster])
+        np.testing.assert_allclose(r[mitten].values, wf.oos_renditen[mitten].values, atol=1e-12)
+        # An einem Lueckentag gilt in der Spur die letzte Entscheidung DIESER Variante
+        gehalten = spur.shift(1)
+        for schluessel, a, b in wf.fenster:
+            soll = v.gewichte_fuellen(gewichte(json.loads(schluessel))).shift(1).loc[a:b]
+            pd.testing.assert_frame_equal(gehalten.loc[a:b], soll)
+
+    def test_check_vergleicht_was_am_tag_wirklich_gilt(self):
+        d = kurse(tage=400, ticker=("A",))
+        # Kausal mit Luecken: kein Fehlalarm
+        self.assertEqual(v.pruefe_lookahead(luecken_strategie, d, {"sma": 20}, stichproben=40), [])
+        # Im Rueckblick halten, am letzten Tag verkaufen: Frueher galt NaN beim Vergleich als 0, und der
+        # Check sah keinen Unterschied. Jetzt zaehlt, was an dem Tag gilt (1 gegen 0).
+        fehler = v.pruefe_lookahead(haelt_im_rueckblick_strategie, d, {}, stichproben=10)
+        self.assertEqual(len(fehler), fehler.verglichen)
+        self.assertGreater(fehler.verglichen, 0)
+
+    def test_zufallstest_verschiebt_die_gefuellte_spur(self):
+        d = kurse(tage=600, ticker=("A",), seed=3)
+        index = d["A"].index
+        voll = v.sma_strategie(d, {"sma": 50})
+        mit = voll.copy()
+        gleich = voll["A"].eq(voll["A"].shift(1)).values & (np.arange(len(voll)) > 60)
+        mit[gleich & (np.arange(len(voll)) % 3 == 0)] = np.nan   # Luecken nur dort, wo sich nichts aendert
+        self.assertGreater(int(mit.isna().sum().sum()), 50)
+        a, b = v.zufallstest(d, voll, durchlaeufe=30, seed=1), v.zufallstest(d, mit, durchlaeufe=30, seed=1)
+        self.assertEqual((a.sharpe_jahr, a.p_wert), (b.sharpe_jahr, b.p_wert))
 
 
 class TestKosten(unittest.TestCase):          # 14

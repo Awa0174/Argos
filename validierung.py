@@ -25,6 +25,8 @@ Eine Strategie ist eine Funktion   strategie(daten, params) -> gewichte
   params   : dict  z. B. {"sma": 200}
   gewichte : DataFrame (Zeilen = Tage, Spalten = Ticker), Zielanteil am Konto,
              entschieden mit dem SCHLUSSKURS dieses Tages. 0.25 = 25 % des Kontos in diesem Wert.
+             Eine Luecke (NaN) heisst: heute keine neue Entscheidung, die letzte gilt weiter
+             (siehe gewichte_fuellen). Wer verkaufen will, schreibt 0.
 Gehandelt wird erst am naechsten Morgen zur Eroeffnung. Das erledigt simuliere().
 """
 from __future__ import annotations
@@ -175,9 +177,21 @@ class Simulation:
         return float(self.kosten.mean() * TAGE_PRO_JAHR)
 
 
+def gewichte_fuellen(gewichte: pd.DataFrame) -> pd.DataFrame:
+    """Was eine Luecke (NaN) in den Zielgewichten heisst, steht nur HIER: An dem Tag gibt es keine neue
+    Entscheidung, also gilt die letzte weiter (halten). Vor der ersten Entscheidung: nichts kaufen (0).
+
+    Warum halten und nicht verkaufen: So rechnet der Abendlauf (regeln.stimmen_heute nimmt das letzte
+    gueltige Gewicht). Bis zum 20.11.2026 deutete simuliere() eine Luecke als "verkaufen",
+    gewichte_der_testjahre() aber als "halten". Lieferte eine Regel an manchen Tagen NaN (zum Beispiel,
+    weil ein Merkmal fehlt), haben Pruefung 2 und 4 deshalb eine andere Spur gemessen als 1, 3 und 5.
+    Jetzt benutzen alle diese Funktion."""
+    return gewichte.ffill().fillna(0.0)
+
+
 def simuliere(daten: dict[str, pd.DataFrame], ziel_gewichte: pd.DataFrame,
               kosten: KostenModell | None = None, ausfuehrung: str = "open") -> Simulation:
-    """Spielt Zielgewichte zeitlich korrekt ab.
+    """Spielt Zielgewichte zeitlich korrekt ab. Luecken (NaN) in den Gewichten: siehe gewichte_fuellen().
 
     Ablauf je Tag t:
       - Abends (Schluss t-1) hat die Strategie Gewichte entschieden.
@@ -190,7 +204,7 @@ def simuliere(daten: dict[str, pd.DataFrame], ziel_gewichte: pd.DataFrame,
     close = pd.DataFrame({t: daten[t]["Close"] for t in ticker}).reindex(ziel_gewichte.index)
     opn = pd.DataFrame({t: daten[t]["Open"] for t in ticker}).reindex(ziel_gewichte.index)
 
-    neu = ziel_gewichte.shift(1).fillna(0.0)           # abends entschieden -> morgens gehandelt
+    neu = gewichte_fuellen(ziel_gewichte).shift(1).fillna(0.0)     # abends entschieden -> morgens gehandelt
     alt = neu.shift(1).fillna(0.0)
     if ausfuehrung == "open":
         luecke = (opn / close.shift(1) - 1).fillna(0.0)     # Schluss gestern -> Eroeffnung heute
@@ -257,13 +271,13 @@ def pruefe_lookahead(strategie: Callable, daten: dict[str, pd.DataFrame], params
     Tagen wirkt, kann durchrutschen: Aendert er das Gewicht an 5 % der Tage, uebersehen ihn 15
     Stichproben in fast der Haelfte der Faelle, 200 Stichproben praktisch nie. Die Regel-Pruefung
     (regeln_pruefen.py) nimmt deshalb 200 je Variante und jeden Tag andere (seed)."""
-    voll = strategie(daten, params)
+    voll = gewichte_fuellen(strategie(daten, params))    # verglichen wird, was am Tag t wirklich GILT
     index = voll.index
     fehler = Abweichungen()
     for i in stichproben_tage(len(index), stichproben, seed):
         datum = index[i]
-        teil = strategie(daten_bis(daten, datum), params)
-        a, b = voll.loc[datum].fillna(0), teil.loc[datum].fillna(0)
+        teil = gewichte_fuellen(strategie(daten_bis(daten, datum), params))
+        a, b = voll.loc[datum], teil.loc[datum]
         fehler.verglichen += 1
         if not np.allclose(a.values, b.values, atol=1e-9):
             fehler.append(f"{datum.date()}: mit allen Daten {a.round(4).to_dict()}, "
@@ -1158,13 +1172,14 @@ def gewichte_der_testjahre(wf: WalkForwardErgebnis, gewichte_fuer: Callable[[dic
     gehalten, cache = [], {}
     for schluessel, von, bis in wf.fenster:
         if schluessel not in cache:              # abends entschieden -> am naechsten Tag gehalten
-            cache[schluessel] = gewichte_fuer(json.loads(schluessel)).reindex(index).shift(1)
+            cache[schluessel] = gewichte_fuellen(gewichte_fuer(json.loads(schluessel)).reindex(index)).shift(1)
         gehalten.append(cache[schluessel].loc[von:bis])
     gehalten = pd.concat(gehalten)
     erster, letzter = index.get_loc(gehalten.index[0]), index.get_loc(gehalten.index[-1])
     spur = gehalten.reindex(index[max(erster - 1, 0):letzter + 1])
-    # zurueck zu "am Abend entschieden"; am letzten Tag bleibt alles, wie es ist (kein erfundener Verkauf)
-    return spur.shift(-1).ffill().fillna(0.0)
+    # zurueck zu "am Abend entschieden"; am letzten Tag bleibt alles, wie es ist (kein erfundener Verkauf).
+    # Luecken gibt es hier keine mehr: Sie sind oben je Variante gefuellt, mit DEREN letzter Entscheidung.
+    return gewichte_fuellen(spur.shift(-1))
 
 
 # ===========================================================================
@@ -1332,10 +1347,11 @@ def zufallstest(daten: dict[str, pd.DataFrame], gewichte: pd.DataFrame,
     rng = np.random.default_rng(seed)
     echt = sharpe(simuliere(daten, gewichte, kosten).renditen)
     n = len(gewichte)
+    gefuellt = gewichte_fuellen(gewichte)            # erst fuellen, dann verschieben: sonst wandern Luecken mit
     besser_oder_gleich = 0
     for _ in range(durchlaeufe):
         verschiebung = int(rng.integers(1, n)) if n > 1 else 0
-        zufall = pd.DataFrame(np.roll(gewichte.fillna(0).values, verschiebung, axis=0),
+        zufall = pd.DataFrame(np.roll(gefuellt.values, verschiebung, axis=0),
                               index=gewichte.index, columns=gewichte.columns)
         if sharpe(simuliere(daten, zufall, kosten).renditen) >= echt:
             besser_oder_gleich += 1

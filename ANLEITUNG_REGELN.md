@@ -156,6 +156,12 @@ Jetzt messen alle fünf Prüfungen dieselbe Spur: die Testjahre des Walk-Forward
 
 Ehrlich dazu: Auch diese Änderung kann Punkte einzelner Regeln in beide Richtungen verschieben. An den Freigaben vom 19.11.2026 sollte sie nichts ändern, weil alle 15 Regeln deutlich an Prüfung 5 gescheitert sind und Prüfung 5 dadurch nicht leichter geworden ist. Sicher weiß man das erst nach dem nächsten Gesamt-Lauf. Bei Regeln ohne Stellschraube (Trend-Korb, Gold-Paket, Prognosemodell) ändert sich nur der Zeitraum: gemessen werden die Testjahre statt der ganzen Entwicklungszeit.
 
+**Lücken in den Gewichten heißen überall „halten“.** Eine Regel sagt für jeden Tag, wie viel vom Konto in einem Markt stecken soll. Fehlt diese Zahl an einem Tag (im Programm steht dann NaN, „keine Zahl“), gilt seit dem 20.11.2026 überall dasselbe: keine neue Entscheidung, die letzte gilt weiter. Vor der ersten Entscheidung wird nichts gekauft. Wer verkaufen will, schreibt 0.
+
+Die zweite Gegenprüfung hat gefunden, dass das vorher nicht einheitlich war. Die Simulation hat an einem Tag mit Lücke verkauft. Die Spur für Prüfung 2 und 4 und der Abendlauf haben gehalten. Bei einer Regel mit Lücken haben Prüfung 2 und 4 deshalb etwas anderes gemessen als Prüfung 1, 3 und 5. In meinem Test mit einer solchen Regel und künstlichen Kursen waren es andere Renditen an 270 von 1004 Tagen. Auch der Blick-in-die-Zukunft-Check vergleicht jetzt, was an dem Tag wirklich gilt, und nicht mehr die Lücke selbst.
+
+Ehrlich dazu: Von den 22 Regeln liefert mit künstlichen Kursen und Standard-Einstellungen keine einzige eine Lücke. Der Fehler hätte erst eine künftige Regel getroffen. Liefert eine Regel mit echten Kursen doch Lücken, rechnet sie jetzt anders als im letzten Lauf. Ihr alter Stand bleibt dann als eigener Versuch im Versuchsbuch.
+
 ### Prüfung 4 zieht seit dem 20.11.2026 jede Verschiebung
 
 Prüfung 4 verschiebt die Kauf- und Verkaufstage der Regel zufällig und schaut, wie oft die verschobene Version gleich gut oder besser ist. Bisher wurde nur um 10 % bis 90 % der Länge verschoben. Die zweite Gegenprüfung hat gezeigt, dass das ein Fehler war: Versionen, die nur ein paar Tage früher oder später handeln, sind der echten Regel am ähnlichsten und oft gleich gut. Ohne sie sah die echte Regel zu oft wie ein Ausreißer aus.
