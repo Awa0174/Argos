@@ -4,6 +4,7 @@ Start:  python -m unittest test_paper_trading.py -v
 Prueft die Logik (Demo-Pflicht, Lots, Stops, Risiko-Schicht), nicht die echte Verbindung.
 """
 import datetime as dt
+import json
 import os
 import tempfile
 import unittest
@@ -199,6 +200,77 @@ class TestPaperTrading(unittest.TestCase):
             rg.freigabe_laden = alt[0]
             rg.QUELLEN.clear()
             rg.QUELLEN.update(alt[1])
+
+    def _position(self, **k):
+        return NS(**{**dict(symbol="US500", magic=pt.MAGIC, volume=0.5, price_open=4000, sl=3800, tp=0,
+                            price_current=4100, ticket=7), **k})
+
+    def _status(self, **k):
+        import contextlib, io
+        puffer = io.StringIO()
+        with contextlib.redirect_stdout(puffer):
+            aktionen = pt.tageslauf(**k)
+        return aktionen, puffer.getvalue()
+
+    def test_selbst_verkaufte_position_gilt_nicht_als_ausgestoppt(self):
+        """Die Regeln sagen 'raus', der Abendlauf verkauft selbst. Sagen sie am naechsten Abend wieder
+        'investiert', muss gekauft werden: Ein eigener Verkauf ist kein Stop."""
+        self.regeln(False)
+        pt.mt5 = f = FakeMT5(trend=+1, positionen=[self._position()])
+        pt.tageslauf(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertEqual([o["type"] for o in f.gesendet], [f.ORDER_TYPE_SELL])
+        zustand = json.loads(pt.ZUSTAND.read_text(encoding="utf-8"))
+        self.assertEqual(zustand["offen"], [])                      # verkauft, also nicht mehr offen
+        self.regeln(True)
+        pt.mt5 = f = FakeMT5(trend=+1)                              # naechster Abend: keine Position mehr
+        aktionen = pt.tageslauf(handeln=True, heute=dt.date(2026, 11, 20))
+        self.assertEqual([a["aktion"] for a in aktionen], ["KAUF"])
+        self.assertEqual([o["type"] for o in f.gesendet], [f.ORDER_TYPE_BUY])
+
+    def test_echter_stop_sperrt_weiter_den_wiedereinstieg(self):
+        """Gegenprobe: Verschwindet eine Position OHNE unseren Verkauf (Stop beim Broker), bleibt die
+        Sperre: kein neuer Kauf, bis die Regeln einmal 'raus' gesagt haben."""
+        self.regeln(True)
+        pt.mt5 = FakeMT5(trend=+1)
+        pt.tageslauf(handeln=True, heute=dt.date(2026, 11, 19))     # kauft
+        self.assertEqual(json.loads(pt.ZUSTAND.read_text(encoding="utf-8"))["offen"], ["US500"])
+        pt.mt5 = f = FakeMT5(trend=+1)                              # naechster Abend: Position ist weg
+        aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 20))
+        self.assertEqual((aktionen, f.gesendet), ([], []))
+        self.assertIn("wurde ausgestoppt", text)
+        self.regeln(False)                                          # Regeln sagen einmal 'raus' ...
+        pt.mt5 = FakeMT5(trend=+1)
+        pt.tageslauf(handeln=True, heute=dt.date(2026, 11, 21))
+        self.regeln(True)                                           # ... danach darf wieder gekauft werden
+        pt.mt5 = f = FakeMT5(trend=+1)
+        self.assertEqual([a["aktion"] for a in pt.tageslauf(handeln=True, heute=dt.date(2026, 11, 22))], ["KAUF"])
+
+    def test_abgelehnter_verkauf_bleibt_als_offen_gemerkt(self):
+        class Lehnt_ab(FakeMT5):
+            def order_send(self, anfrage):
+                self.gesendet.append(anfrage)
+                return NS(retcode=10006, comment="rejected", price=0)
+        self.regeln(False)
+        pt.mt5 = Lehnt_ab(trend=+1, positionen=[self._position()])
+        _, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertEqual(json.loads(pt.ZUSTAND.read_text(encoding="utf-8"))["offen"], ["US500"])
+        self.assertIn("NICHT ausgefuehrt", text)
+
+    def test_zustand_ist_gespeichert_auch_wenn_ein_protokoll_nicht_schreibbar_ist(self):
+        """Datei in Excel offen oder kaputt: Das Mitschreiben darf den Lauf nicht abbrechen. Die Order ist
+        dann schon beim Broker. Ohne gespeicherten Zustand wuerde morgen ein Stop nicht erkannt."""
+        for kaputt in ("paper_protokoll.csv", pt.STIMMEN_DATEI, "paper_konto.csv"):
+            with self.subTest(datei=kaputt):
+                for alt in pt.ORDNER.iterdir():
+                    alt.rmdir() if alt.is_dir() else alt.unlink()
+                (pt.ORDNER / kaputt).mkdir()                        # ein Ordner statt der Datei: Schreiben scheitert
+                self.regeln(True)
+                pt.mt5 = f = FakeMT5(trend=+1)
+                aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+                self.assertEqual([a["aktion"] for a in aktionen], ["KAUF"])
+                self.assertEqual(len(f.gesendet), 1)
+                self.assertEqual(json.loads(pt.ZUSTAND.read_text(encoding="utf-8"))["offen"], ["US500"])
+                self.assertIn(f"WARNUNG: {kaputt}", text)
 
     def test_stimmen_werden_beim_handeln_mitgeschrieben(self):
         self.regeln(True)

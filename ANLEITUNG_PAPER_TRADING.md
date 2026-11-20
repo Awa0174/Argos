@@ -67,6 +67,15 @@ Was dabei passiert:
 
 Der Stop liegt als echte Stop-Loss-Order beim Broker. Er greift also auch, wenn dein Laptop aus ist.
 
+**Sperre nach einem Stop:** Verschwindet eine Position, ohne dass das Programm sie selbst verkauft hat, war das ein
+Stop. Dann kauft es dieses Symbol erst wieder, nachdem die Regeln einmal „raus“ gesagt haben. Verkauft das Programm
+selbst (weil die Regeln „raus“ sagen), ist das kein Stop: Sagen die Regeln am nächsten Abend wieder „investiert“,
+wird gekauft. Bis zum 20.11.2026 wurde ein eigener Verkauf fälschlich wie ein Stop behandelt.
+
+**Dateien nicht offen lassen:** Ist eine der CSV-Dateien abends in einem anderen Programm offen (zum Beispiel in
+Excel), kann das Programm sie nicht schreiben. Es handelt trotzdem, speichert seinen Zustand und meldet eine WARNUNG.
+Die Zeilen dieses Abends fehlen dann in der betroffenen Datei. Am besten zum Ansehen eine Kopie öffnen.
+
 ## Was im Vergleich zum Backtest anders ist
 
 - **Die Positionsgröße wird in Lots gerechnet** und auf die erlaubte Schrittweite **abgerundet**, oft 0,01 oder 0,1. Bei 10.000 € Demokonto und 1 % Risiko ist die Position manchmal kleiner als das Minimum. Dann steht dort „KEIN KAUF … unter Minimum“. Das ist Absicht, denn die Risiko-Schicht wird nie überschritten.

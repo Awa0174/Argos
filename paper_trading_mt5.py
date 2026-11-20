@@ -148,7 +148,8 @@ def zustand_laden(risiko: RisikoManager) -> dict:
 
 
 def zustand_speichern(risiko: RisikoManager, offen: list[str], ausgestoppt: list[str]):
-    ZUSTAND.write_text(json.dumps({
+    """In einem Schritt schreiben (erst Nachbardatei, dann umbenennen): nie eine halbe Datei."""
+    v.schreibe_sicher(ZUSTAND, json.dumps({
         "hoechststand": risiko.hoechststand,
         "letzter_kontostand": risiko.letzter_kontostand,
         "letztes_datum": str(risiko.letztes_datum) if risiko.letztes_datum else None,
@@ -156,7 +157,7 @@ def zustand_speichern(risiko: RisikoManager, offen: list[str], ausgestoppt: list
         "dd_gesperrt": risiko.dd_gesperrt,
         "tagesverlust_sperre_bis": str(risiko.tagesverlust_sperre_bis) if risiko.tagesverlust_sperre_bis else None,
         "offen": sorted(offen), "ausgestoppt": sorted(ausgestoppt),
-    }, indent=2), encoding="utf-8")
+    }, indent=2))
 
 
 def protokoll(zeilen: list[dict]):
@@ -267,6 +268,13 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
     closes = pd.DataFrame({s: k["Close"] for s, k in kerzen.items()}).dropna()
     korrelationen = closes.pct_change().tail(risiko.e.korrelation_tage).corr() if len(closes) else None
 
+    def merken():
+        """Zustand sofort festhalten. Er entscheidet morgen, ob eine fehlende Position ein Stop war, und
+        traegt die Sperren der Risiko-Schicht. Deshalb nach JEDER ausgefuehrten Order, nicht erst am Ende:
+        Bricht der Lauf danach ab, ist die Order trotzdem gemerkt."""
+        if handeln:
+            zustand_speichern(risiko, [s_ for s_ in meine if s_ in SYMBOLE], list(ausgestoppt))
+
     aktionen = []
     gedaechtnis = VorhersageGedaechtnis(ORDNER)
     for s, k in kerzen.items():
@@ -295,8 +303,17 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
                                type_time=mt5.ORDER_TIME_GTC, type_filling=fuellart(info))
                 aktionen.append({"zeit": zeit, "symbol": s, "aktion": "SCHLIESSEN", "lots": p.volume,
                                  "kurs": tick.bid, "stop": "", "info": e.text})
-                senden(anfrage, handeln, risiko)
+                ergebnis = senden(anfrage, handeln, risiko)
                 status[s] = f"{lage} -> Position wird geschlossen"
+                if ergebnis is not None:
+                    # Selbst verkauft: nicht mehr offen. Sonst hielte der naechste Lauf die fehlende
+                    # Position fuer einen Stop und wuerde den Wiedereinstieg sperren.
+                    del meine[s]
+                    positionen.pop(s, None)
+                    merken()
+                elif handeln:
+                    status[s] = (f"{lage} -> Schliessen NICHT ausgefuehrt (siehe Risiko-Zeilen), "
+                                 "Position bleibt offen")
                 continue
             neu_sl = round(risiko.stop_kurs(kurs, a), info.digits)          # 3 Trailing Stop
             if neu_sl > p.sl:
@@ -347,6 +364,7 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
             risiko.pruefe_fill(Order(s, +1, preis), ergebnis.price)            # 7 Slippage-Kontrolle
             positionen[s] = Position(s, lots, ergebnis.price * w, stop * w, SYMBOLE[s], STRATEGIE)
             meine[s] = True
+            merken()
             ziel = (pd.Timestamp(heute) + pd.offsets.BDay(VORHERSAGE_TAGE)).date()
             gedaechtnis.speichern(STRATEGIE, s, close.index[-1], kurs, ziel, +1,
                                   kommentar=f"Einstieg Paper, Stop {stop}, Regeln: {' + '.join(e.regeln)}")
@@ -370,18 +388,30 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
         print("  Risiko:", zeile)
 
     if handeln:
-        protokoll(aktionen)
+        merken()                                     # zuerst der Zustand, dann erst die Protokolle
+
+        def mitschreiben(datei: str, schreiben):
+            """Ein Protokoll darf den Lauf nicht abbrechen (z. B. Datei gerade in Excel offen)."""
+            try:
+                return schreiben()
+            except Exception as e:                   # noqa: BLE001
+                print(f"\n  WARNUNG: {datei} konnte nicht geschrieben werden ({type(e).__name__}: {e}).")
+                print("           Ist die Datei in einem anderen Programm offen (z. B. Excel)? Bitte schliessen.")
+                print("           Gehandelt wurde trotzdem wie oben gezeigt, der Zustand ist gespeichert.")
+                return None
+
+        mitschreiben("paper_protokoll.csv", lambda: protokoll(aktionen))
         if stimmen:
-            rg.stimmen_protokollieren(stimmen, ORDNER / STIMMEN_DATEI)
-        offen = [s for s in meine if s in SYMBOLE]
-        zustand_speichern(risiko, offen, list(ausgestoppt))
-        equity = konto_merken(heute, mt5.account_info().equity)
+            mitschreiben(STIMMEN_DATEI, lambda: rg.stimmen_protokollieren(stimmen, ORDNER / STIMMEN_DATEI))
+        equity = mitschreiben("paper_konto.csv", lambda: konto_merken(heute, mt5.account_info().equity))
         neu = gedaechtnis.auswerten({s: k["Close"] for s, k in kerzen.items()})
         if neu:
             print(f"\n18: {neu} Vorhersage(n) ausgewertet: {gedaechtnis.statistik()}")
         genutzt = [r for e_ in entscheidungen.values() for r in e_.regeln]
         nur_sma = bool(genutzt) and all(r.startswith("SMA 200") for r in genutzt)
-        if nur_sma:
+        if equity is None:
+            print("\n20: Verfalls-Check heute uebersprungen (paper_konto.csv nicht lesbar).")
+        elif nur_sma:
             mit_regel = {s: k for s, k in kerzen.items() if entscheidungen.get(s) and entscheidungen[s].regeln}
             verfall_check(equity, mit_regel, risiko)
         else:
