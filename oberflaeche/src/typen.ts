@@ -59,6 +59,7 @@ export interface Backtest {
   sma_tage: number;
   von: string;
   bis: string;
+  holdout_ab: string | null;   // nur mit echten Kursen: Ab hier bleibt der Holdout zu
   trades: number;
   kennzahlen: Record<string, Kennzahlen>;
   kurve: KurvenPunkt[];
@@ -70,6 +71,7 @@ export interface Risiko {
   start_kapital: number;
   von: string;
   bis: string;
+  holdout_ab: string | null;
   trades: number | null;
   kennzahlen: Record<string, Kennzahlen>;
   kurve: KurvenPunkt[];

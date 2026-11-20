@@ -279,6 +279,13 @@ def auswertung(df: pd.DataFrame, daten: dict[str, pd.DataFrame], risiko: RisikoM
 if __name__ == "__main__":
     demo = "--demo" in sys.argv
     daten = demo_daten(list(WERTE), "2015-01-01") if demo else lade_ohlc(list(WERTE), START)
+    if not demo:
+        # Echte Kurse: Die letzten 20 % der Zeit bleiben zu (Holdout). SPY und GLD stehen mit SMA 200 auch in
+        # der Regel-Zentrale. Ihre Schlusspruefung waere nicht mehr blind, wenn die Kurve hier bis heute liefe.
+        import validierung
+        daten, holdout_start = validierung.teile_holdout(daten, 0.2)
+        print(f"Die Zeit ab {holdout_start.date()} bleibt zu (Holdout, die letzten 20 %). Sie gehoert der "
+              f"Schlusspruefung in regeln_pruefen.py.")
     termine_datei = ORDNER / "termine.csv"
     risiko = RisikoManager(RisikoEinstellungen(),
                            termine=lade_termine(termine_datei) if termine_datei.exists() else [])

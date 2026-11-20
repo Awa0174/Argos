@@ -11,7 +11,8 @@ export function Backtest(props: { daten: ArgosDaten }) {
         {(b) => (
           <>
             <Karte titel={`Erster Backtest: ${b.ticker}, SMA ${b.sma_tage} gegen Kaufen und Halten`} breit
-                   hinweis={`Wert von 1 € über die Zeit (logarithmisch). ${b.von} bis ${b.bis}, ${b.trades} Wechsel.`}>
+                   hinweis={`Wert von 1 € über die Zeit (logarithmisch). ${b.von} bis ${b.bis}, ${b.trades} Wechsel.`
+                     + (b.holdout_ab ? ` Ab ${b.holdout_ab} beginnt der Holdout. Er bleibt zu, bis die Schlussprüfung ihn einmal öffnet.` : "")}>
               <ZeitDiagramm daten={b.kurve} linien={Object.keys(b.kennzahlen)} log hoehe={340} />
               <KennzahlenTabelle kennzahlen={b.kennzahlen} />
               <p className="hinweis">{LESEHILFE_KENNZAHLEN}</p>
@@ -31,7 +32,8 @@ export function Backtest(props: { daten: ArgosDaten }) {
           return (
             <>
               <Karte titel="Mit Risiko-Schicht: Kontoverlauf" breit
-                     hinweis={`${Object.keys(r.werte).join(", ")} · Start ${geld(r.start_kapital)} · ${r.von} bis ${r.bis} · ${r.trades ?? "?"} Trades`}>
+                     hinweis={`${Object.keys(r.werte).join(", ")} · Start ${geld(r.start_kapital)} · ${r.von} bis ${r.bis} · ${r.trades ?? "?"} Trades`
+                       + (r.holdout_ab ? ` · Holdout ab ${r.holdout_ab} bleibt zu` : "")}>
                 <div className="kacheln">
                   <Kachel name="Endkapital" wert={geld(ende?.[linien[0]] as number)} />
                   <Kachel name="CAGR" wert={prozent(r.kennzahlen[linien[0]].CAGR)} />

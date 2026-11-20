@@ -53,6 +53,10 @@ python backtest_mit_risiko.py            # mit echten Kursen von Yahoo, zeigt da
 Nach dem Lauf steht in `risiko_protokoll.txt` jede einzelne Entscheidung der Risiko-Schicht
 (z. B. „SPY: abgelehnt - Event-Sperre: FOMC …“).
 
+Mit echten Kursen endet der Backtest seit dem 20.11.2026 am ersten Tag des Holdouts. Die letzten 20 % der Zeit
+bleiben zu, denn SMA 200 auf SPY und GLD steht auch in der Regel-Zentrale und hat dort eine Schlussprüfung.
+Mehr dazu in `ANLEITUNG_REGELN.md` im Abschnitt „Die Schlussprüfung“.
+
 **Hinweis zum Demo-Lauf:** Die künstlichen Kurse sind Zufall. Die Rendite dort sagt nichts über die Strategie aus.
 Sie zeigen nur, dass die Schutzfunktionen greifen.
 

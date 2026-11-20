@@ -5,6 +5,8 @@ sonst halten wir Cash. Vergleich mit einfachem Kaufen und Halten.
 
 Installation:  pip install yfinance pandas matplotlib
 Start:         python erster_backtest.py
+
+Die letzten 20 % der Zeit zeigt dieses Programm nicht (siehe ohne_holdout).
 """
 import numpy as np
 import pandas as pd
@@ -16,6 +18,7 @@ TICKER = "SPY"           # S&P-500-ETF; probiere auch "URTH" (MSCI World) oder "
 START = "2005-01-01"
 SMA_TAGE = 200
 KOSTEN = 0.001           # 0,1 % Kosten pro Kauf oder Verkauf (Gebuehr + Spread)
+HOLDOUT_ANTEIL = 0.2     # die letzten 20 % der Zeit bleiben zu, wie ueberall im Projekt
 
 
 def lade_kurse(ticker: str, start: str) -> pd.Series:
@@ -24,6 +27,17 @@ def lade_kurse(ticker: str, start: str) -> pd.Series:
     if daten.empty:
         raise SystemExit(f"Keine Daten fuer {ticker} erhalten. Internet oder Ticker pruefen.")
     return daten["Close"].squeeze().dropna()
+
+
+def ohne_holdout(kurs: pd.Series, anteil: float = HOLDOUT_ANTEIL) -> tuple[pd.Series, pd.Timestamp]:
+    """Die letzten 'anteil' der Zeit abschneiden. Rueckgabe: (Kurse davor, erster Tag des Holdouts).
+
+    Warum: Die Regel "SMA 200 (SPY)" steht auch in der Regel-Zentrale (regeln_pruefen.py). Dort bleibt der
+    letzte Teil der Zeit verschlossen (Holdout) und wird nur EINMAL fuer die Schlusspruefung geoeffnet.
+    Zeigt dieses Programm die Kurve bis heute, kennst du das Ergebnis schon vorher, und die Schlusspruefung
+    ist nicht mehr blind. Die Grenze ist dieselbe wie in validierung.teile_holdout()."""
+    start = kurs.index[int(len(kurs) * (1 - anteil))]
+    return kurs.loc[kurs.index < start], start
 
 
 def backtest(kurs: pd.Series, sma_tage: int, kosten: float) -> pd.DataFrame:
@@ -64,10 +78,13 @@ def kennzahlen(renditen: pd.Series) -> dict:
 
 
 if __name__ == "__main__":
-    kurs = lade_kurse(TICKER, START)
+    kurs, holdout_start = ohne_holdout(lade_kurse(TICKER, START))
     df = backtest(kurs, SMA_TAGE, KOSTEN)
 
     print(f"\n{TICKER} von {df.index[0].date()} bis {df.index[-1].date()}")
+    print(f"Die Zeit ab {holdout_start.date()} bleibt zu (Holdout, die letzten {HOLDOUT_ANTEIL:.0%}). Sie gehoert der "
+          f"Schlusspruefung")
+    print("in regeln_pruefen.py. Wer sie hier schon ansieht, kennt das Ergebnis vorher.")
     print("Trades:", int(df["position"].diff().abs().sum()))
     tabelle = pd.DataFrame({
         f"SMA {SMA_TAGE}": kennzahlen(df["strategie"]),
