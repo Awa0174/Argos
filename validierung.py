@@ -720,31 +720,55 @@ def _fuer_json(wert):
     return wert
 
 
+SPUR_SKALA = 10000               # die groesste Wochenbewegung einer Spur wird als diese Zahl gespeichert
+
+
 def wochen_spur(renditen: pd.Series) -> dict:
     """Fingerabdruck dessen, was eine Regel TUT: ihre Wochenrenditen, kompakt zum Speichern.
 
-    Rueckgabe zum Beispiel {"ab": "2006-01-06", "wochen": "12,-34,0"}: der erste Freitag und je Woche die
-    Rendite in ganzen Basispunkten (12 = +0,12 %). Zwei Regeln mit fast gleicher Spur sind dieselbe Wette,
-    egal wie sie heissen (siehe gleichlauf). Der Tresor merkt sich die Spur zu jedem Blick in den Holdout."""
+    renditen: am besten die Tagesrenditen VOR Kosten (Simulation.brutto). Dann zeigt die Spur nur, wann die
+    Regel wie stark im Markt war, und nicht, wie teuer das Handeln ist.
+    Rueckgabe zum Beispiel {"ab": "2006-01-06", "wochen": "1200,-3400,0"}: der erste Freitag und je Woche die
+    Rendite als ganze Zahl, gemessen an der groessten Wochenbewegung der Spur (die steht als +/-10000 da).
+    Die Spur haengt damit nicht davon ab, WIE VIEL Geld die Regel einsetzt: Dieselbe Regel mit einem
+    Hundertstel des Einsatzes hat dieselbe Spur. (Bis zum 20.11.2026 standen hier ganze Basispunkte nach
+    Kosten. Bei sehr kleinem Einsatz blieben fast nur die festen Gebuehren uebrig, und dieselbe Regel sah
+    wie eine andere Wette aus.)
+    Zwei Regeln mit fast gleicher Spur sind dieselbe Wette, egal wie sie heissen (siehe gleichlauf).
+    Der Tresor merkt sich die Spuren zu jedem Blick in den Holdout."""
     r = renditen.dropna()
     if r.empty:
         return {"ab": None, "wochen": ""}
     wochen = (1 + r).resample("W-FRI").prod() - 1
-    return {"ab": str(wochen.index[0].date()), "wochen": ",".join(str(int(round(x * 1e4))) for x in wochen)}
+    groesste = float(wochen.abs().max())
+    faktor = SPUR_SKALA / groesste if groesste > 0 else 0.0
+    return {"ab": str(wochen.index[0].date()), "wochen": ",".join(str(int(round(x * faktor))) for x in wochen)}
 
 
 def _spur_als_reihe(spur: dict | None) -> pd.Series | None:
+    """Die gespeicherte Spur als Zahlenreihe - OHNE die Wochen bis einschliesslich der ersten Bewegung.
+    Bis dahin hat die Regel noch nichts getan: Sie brauchte Anlauf (ein Durchschnitt ueber 200 Tage gibt
+    200 Tage lang nichts) oder sie war draussen. Mitgezaehlt, liesse dieser Anlauf dieselbe Regel wie eine
+    andere Wette aussehen, sobald ihre Kurse nur spaeter anfangen. Auch die Woche der ersten Bewegung faellt
+    weg: Die Regel steigt dort oft mitten in der Woche ein und hat dann nur einen Teil der Woche erlebt."""
     try:
         werte = [int(x) for x in str(spur["wochen"]).split(",") if x.strip()]
-        return pd.Series(werte, index=pd.date_range(spur["ab"], periods=len(werte), freq="W-FRI"), dtype=float)
+        reihe = pd.Series(werte, index=pd.date_range(spur["ab"], periods=len(werte), freq="W-FRI"), dtype=float)
     except (KeyError, TypeError, ValueError):
         return None
+    bewegt = reihe.to_numpy() != 0
+    return reihe.iloc[int(bewegt.argmax()) + 1:] if bewegt.any() else reihe.iloc[:0]
 
 
-def gleichlauf(a: dict | None, b: dict | None, min_wochen: int = 104) -> float | None:
+GLEICHLAUF_MIN_WOCHEN = 104      # unter zwei gemeinsamen Jahren sagt der Vergleich zweier Spuren nichts
+
+
+def gleichlauf(a: dict | None, b: dict | None, min_wochen: int = GLEICHLAUF_MIN_WOCHEN) -> float | None:
     """Wie gleich laufen zwei Spuren (wochen_spur)? Korrelation der Wochenrenditen im gemeinsamen Zeitraum:
-    1.0 = dieselbe Wette, 0 = kein Zusammenhang. None = nicht vergleichbar: Eine Spur fehlt oder ist
-    unlesbar, es gibt weniger als min_wochen gemeinsame Wochen, oder eine Spur bewegt sich dort nie."""
+    1.0 = dieselbe Wette, 0 = kein Zusammenhang. Verglichen wird erst ab der ersten Bewegung JEDER Spur
+    (siehe _spur_als_reihe). Bewegt sich im gemeinsamen Zeitraum nur EINE der beiden, tun sie dort sichtbar
+    Verschiedenes: 0.0. None = nicht vergleichbar: Eine Spur fehlt oder ist unlesbar, es gibt weniger als
+    min_wochen gemeinsame Wochen, oder beide bewegen sich dort nie."""
     ra, rb = _spur_als_reihe(a), _spur_als_reihe(b)
     if ra is None or rb is None:
         return None
@@ -752,8 +776,11 @@ def gleichlauf(a: dict | None, b: dict | None, min_wochen: int = 104) -> float |
     if len(gemeinsam) < min_wochen:
         return None
     x, y = ra.loc[gemeinsam], rb.loc[gemeinsam]
-    if x.std() == 0 or y.std() == 0:
+    still_x, still_y = x.std() == 0, y.std() == 0
+    if still_x and still_y:
         return None
+    if still_x or still_y:
+        return 0.0
     return float(x.corr(y))
 
 
@@ -776,10 +803,13 @@ class HoldoutTresor:
         return self._lesen()
 
     def oeffnen(self, strategie_name: str, params: dict, holdout_start, ergebnis: dict,
-                spur: dict | None = None) -> list[str]:
+                spuren: dict | None = None, maerkte: list | None = None) -> list[str]:
         """Eintrag schreiben. Rueckgabe: Warnungen (leer = erster, ehrlicher Blick).
-        spur: was die Regel auf den Entwicklungsdaten tut (wochen_spur). Daran erkennt man spaeter dieselbe
-        Regel unter einem anderen Namen."""
+        spuren: was die Regel auf den Entwicklungsdaten tut, je Variante ihres Gitters eine wochen_spur
+        (Schluessel: die Parameter als Text). Daran erkennt man spaeter dieselbe Regel unter einem anderen
+        Namen - auch dann, wenn der Walk-Forward inzwischen eine andere Variante waehlt.
+        maerkte: was die Regel handelt. Laesst sich eine spaetere Regel nicht vergleichen (ihre Kurse fangen
+        zu spaet an), bleibt der Holdout fuer denselben Markt lieber zu."""
         eintraege = self._lesen()
         fingerabdruck = hashlib.sha256(
             json.dumps([strategie_name, params], sort_keys=True, default=str).encode()).hexdigest()[:12]
@@ -796,17 +826,19 @@ class HoldoutTresor:
             "strategie": strategie_name, "params": params, "fingerabdruck": fingerabdruck,
             "holdout_start": str(holdout_start)[:10],
             "ergebnis": {k: _fuer_json(w) for k, w in ergebnis.items()},
-            **({"spur": spur} if spur is not None else {}),
+            **({"spuren": spuren} if spuren is not None else {}),
+            **({"maerkte": list(maerkte)} if maerkte is not None else {}),
         })
         schreibe_sicher(self.pfad, json.dumps(eintraege, indent=2, ensure_ascii=False))
         return warnungen
 
     def nachtragen(self, strategie_name: str, ergebnis: dict, tuer: str, params: dict | None = None,
-                   holdout_start=None) -> bool:
+                   holdout_start=None, spuren: dict | None = None, maerkte: list | None = None) -> bool:
         """Das Ergebnis in den ERSTEN Eintrag dieser Regel schreiben, der ueber diese Tuer ging. So laesst
         sich ein Blick zuerst als 'begonnen' eintragen und das Ergebnis danach ergaenzen: Dann gibt es nie
-        ein Ergebnis ohne Eintrag. params und holdout_start: womit am Ende wirklich gerechnet wurde.
-        Rueckgabe: ob ein Eintrag gefunden wurde."""
+        ein Ergebnis ohne Eintrag. params, holdout_start, spuren und maerkte: womit am Ende wirklich
+        gerechnet wurde (zwischen 'begonnen' und dem Ergebnis kann ein Gesamt-Lauf liegen, der eine andere
+        Variante gewaehlt hat). Rueckgabe: ob ein Eintrag gefunden wurde."""
         eintraege = self._lesen()
         for e in eintraege:
             if e["strategie"] == strategie_name and e.get("ergebnis", {}).get("tuer") == tuer:
@@ -815,9 +847,33 @@ class HoldoutTresor:
                     e["params"] = params
                 if holdout_start is not None:
                     e["holdout_start"] = str(holdout_start)[:10]
+                if spuren is not None:
+                    e.pop("spur", None)              # ein alter Eintrag mit nur EINER Spur wird damit vollstaendig
+                    e["spuren"] = spuren
+                if maerkte is not None:
+                    e["maerkte"] = list(maerkte)
                 schreibe_sicher(self.pfad, json.dumps(eintraege, indent=2, ensure_ascii=False))
                 return True
         return False
+
+    def nachbauen(self, strategie_name: str, params: dict, ergebnis: dict, spuren: dict, maerkte: list,
+                  variante_unsicher: bool = False) -> None:
+        """Einen Blick wieder eintragen, den der Tresor nicht mehr kennt (Datei verloren oder beim Umzug nicht
+        mitgenommen), den die Freigabe-Liste aber noch belegt. Das Ergebnis kommt aus der Liste, die Spuren
+        werden aus der Regel von heute neu gerechnet. Der Eintrag ist als 'nachgebaut' gekennzeichnet.
+        variante_unsicher: Es ist nicht mehr bekannt, welche Variante damals im Holdout geprueft wurde."""
+        eintraege = self._lesen()
+        fingerabdruck = hashlib.sha256(
+            json.dumps([strategie_name, params], sort_keys=True, default=str).encode()).hexdigest()[:12]
+        eintraege.append({
+            "zeit": str(ergebnis.get("am", "?")), "strategie": strategie_name, "params": params,
+            "fingerabdruck": fingerabdruck, "holdout_start": str(ergebnis.get("start", ""))[:10],
+            "ergebnis": {k: _fuer_json(w) for k, w in ergebnis.items()},
+            "spuren": spuren, "maerkte": list(maerkte),
+            "nachgebaut": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
+            **({"variante_unsicher": True} if variante_unsicher else {}),
+        })
+        schreibe_sicher(self.pfad, json.dumps(eintraege, indent=2, ensure_ascii=False))
 
 
 HOLDOUT_NUR_EINE_TUER = (

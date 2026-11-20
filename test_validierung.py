@@ -391,18 +391,62 @@ class TestWochenSpur(unittest.TestCase):
     def setUp(self):
         self.d = kurse(tage=1500, ticker=("A",))
 
-    def spur(self, gewichte):
-        return v.wochen_spur(v.simuliere(self.d, gewichte, v.KostenModell()).renditen)
+    def spur(self, gewichte, daten=None):
+        """Die Spur, wie die Tuer sie bildet: aus den Tagesrenditen VOR Kosten."""
+        return v.wochen_spur(v.simuliere(daten or self.d, gewichte, v.KostenModell()).brutto)
+
+    def vorher(self, gewichte, daten=None):
+        """So stand die Spur bis zur dritten Gegenpruefung im Tresor: nach Kosten, in ganzen Basispunkten."""
+        r = v.simuliere(daten or self.d, gewichte, v.KostenModell()).renditen
+        return ((1 + r).resample("W-FRI").prod() - 1).mul(1e4).round()
+
+    @staticmethod
+    def gleichlauf_vorher(a, b):
+        gemeinsam = a.index.intersection(b.index)
+        return float(a.loc[gemeinsam].corr(b.loc[gemeinsam]))
 
     def test_spur_ist_kurz_und_laesst_sich_wieder_lesen(self):
-        r = v.simuliere(self.d, v.sma_strategie(self.d, {"sma": 200}), v.KostenModell()).renditen
+        r = v.simuliere(self.d, v.sma_strategie(self.d, {"sma": 200}), v.KostenModell()).brutto
         spur = v.wochen_spur(r)
         self.assertEqual(spur["ab"], "2010-01-01")               # der erste Freitag
         wochen = [int(x) for x in spur["wochen"].split(",")]
         self.assertEqual(len(wochen), 301)                       # 1500 Handelstage ab einem Freitag: 301 Wochen
         erwartet = (1 + r).resample("W-FRI").prod() - 1
-        self.assertEqual(wochen[250], int(round(erwartet.iloc[250] * 1e4)))
+        self.assertEqual(max(abs(x) for x in wochen), v.SPUR_SKALA)      # die groesste Woche steht als 10000 da
+        self.assertNotEqual(wochen[250], 0)
+        self.assertEqual(wochen[250], int(round(erwartet.iloc[250] * v.SPUR_SKALA / erwartet.abs().max())))
         self.assertLess(len(json.dumps(spur)), 2500)             # eine Zeile im Tresor, keine 1500
+        nichts = v.wochen_spur(r * 0.0)                          # bewegt sich nie: lauter Nullen, kein Absturz
+        self.assertEqual(set(nichts["wochen"].split(",")), {"0"})
+
+    def test_einsatz_aendert_die_spur_nicht(self):
+        """Fund der dritten Gegenpruefung: Dieselbe Regel mit einem Zweihundertstel des Einsatzes galt als andere
+        Wette. Nach Kosten und in ganzen Basispunkten blieben bei kleinem Einsatz fast nur die festen Gebuehren."""
+        g = v.sma_strategie(self.d, {"sma": 200})
+        self.assertLess(self.gleichlauf_vorher(self.vorher(g), self.vorher(g * 0.005)), 0.95)    # so war es vorher
+        self.assertGreater(v.gleichlauf(self.spur(g), self.spur(g * 0.005)), 0.999)
+        self.assertGreater(v.gleichlauf(self.spur(g), self.spur(g * 0.0001)), 0.999)
+
+    def test_anlauf_am_anfang_zaehlt_nicht(self):
+        """Fund der dritten Gegenpruefung: Dieselbe Regel auf Kursen, die spaeter anfangen, galt als andere
+        Wette. Ihre ersten 200 Tage (noch kein Durchschnitt, also kein Handel) zaehlten als Nullen mit."""
+        g = v.sma_strategie(self.d, {"sma": 200})
+        for spaeter in (300, 500, 700):
+            d = {"A": self.d["A"].iloc[spaeter:]}
+            g_spaet = v.sma_strategie(d, {"sma": 200})
+            if spaeter < 700:                        # bei 700 lag der Anlauf zufaellig in einer Zeit ohne Handel
+                self.assertLess(self.gleichlauf_vorher(self.vorher(g), self.vorher(g_spaet, d)), 0.95, spaeter)
+            self.assertAlmostEqual(v.gleichlauf(self.spur(g), self.spur(g_spaet, d)), 1.0, places=6, msg=spaeter)
+        # Bleiben nach dem Anlauf weniger als 104 gemeinsame Wochen, laesst sich nichts sagen
+        d = {"A": self.d["A"].iloc[900:]}
+        self.assertIsNone(v.gleichlauf(self.spur(g), self.spur(v.sma_strategie(d, {"sma": 200}), d)))
+
+    def test_bewegt_sich_nur_eine_seite_ist_es_eine_andere_wette(self):
+        basis = self.spur(v.sma_strategie(self.d, {"sma": 200}))
+        einmal = {"ab": basis["ab"], "wochen": ",".join(["7"] + ["0"] * 300)}        # eine Bewegung, dann nie wieder
+        self.assertEqual(v.gleichlauf(basis, einmal), 0.0)
+        self.assertEqual(v.gleichlauf(einmal, basis), 0.0)
+        self.assertIsNone(v.gleichlauf(einmal, einmal))          # beide still: nichts zu vergleichen
 
     def test_gleichlauf_erkennt_dieselbe_wette(self):
         basis = self.spur(v.sma_strategie(self.d, {"sma": 200}))
@@ -418,7 +462,7 @@ class TestWochenSpur(unittest.TestCase):
         basis = self.spur(v.sma_strategie(self.d, {"sma": 200}))
         nie = self.spur(v.sma_strategie(self.d, {"sma": 200}) * 0.0)        # immer Cash: bewegt sich nie
         kurz = v.wochen_spur(v.simuliere(self.d, v.sma_strategie(self.d, {"sma": 200}),
-                                         v.KostenModell()).renditen.iloc[-300:])
+                                         v.KostenModell()).brutto.iloc[-300:])
         for name, andere in {"fehlt": None, "leer": v.wochen_spur(pd.Series(dtype=float)), "nie investiert": nie,
                              "unlesbar": {"ab": "2010-01-01", "wochen": "a,b"}, "ohne Anfang": {"wochen": "1,2"},
                              "zu wenig gemeinsame Wochen": kurz}.items():

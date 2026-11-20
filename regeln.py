@@ -40,6 +40,7 @@ MT5-Symbol (z. B. Erdgas UNG) werden geprueft, koennen aber noch nicht gehandelt
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -607,22 +608,150 @@ def holdout_begonnen(tresor: Path) -> dict[str, dict]:
             if "bestanden" not in eintrag["ergebnis"]}
 
 
-def aehnlicher_blick(tresor: Path, name: str, spur: dict | None, schwelle: float) -> tuple[dict, float] | None:
-    """Wurde der Holdout schon fuer eine ANDERE Regel geoeffnet, die fast dasselbe tut?
+def _spuren_liste(spuren) -> list[dict]:
+    """Eine einzelne Spur, ein Verzeichnis {Parameter: Spur} oder eine Liste von Spuren -> Liste von Spuren."""
+    if not spuren:
+        return []
+    if isinstance(spuren, dict):
+        return [spuren] if "wochen" in spuren else [s for s in spuren.values() if s]
+    return [s for s in spuren if s]
+
+
+def spuren_im_eintrag(eintrag: dict) -> list[dict]:
+    """Alle Spuren, die der Tresor zu einem Blick kennt: eine je Variante der Regel ('spuren'). Eintraege aus
+    den ersten Stunden des 20.11.2026 haben genau eine ('spur'), noch aeltere gar keine."""
+    return _spuren_liste(eintrag.get("spuren")) or _spuren_liste(eintrag.get("spur"))
+
+
+def _bewegt_sich(spur: dict) -> bool:
+    """Tut diese Variante ueberhaupt etwas? Eine Spur aus lauter Nullen (nie investiert) ist keine Wette."""
+    return any(x.strip().lstrip("-") not in ("", "0") for x in str(spur.get("wochen", "")).split(","))
+
+
+def _spur_der_variante(spuren, params) -> dict | None:
+    """Die Spur EINER Variante aus {Parameter als Text: Spur}. Eine einzelne Spur ist ihre eigene Variante.
+    None = unbekannt (kein Verzeichnis, keine Parameter, oder diese Variante steht nicht darin)."""
+    if isinstance(spuren, dict) and "wochen" in spuren:
+        return spuren
+    if isinstance(spuren, dict) and params is not None:
+        return spuren.get(json.dumps(params, sort_keys=True))
+    return None
+
+
+def _hoechster(eigene: list[dict], andere: list[dict]) -> float | None:
+    """Der hoechste Gleichlauf ueber alle Paare von Spuren. None = kein einziges Paar war vergleichbar."""
+    werte = [g for a in eigene for b in andere if (g := v.gleichlauf(a, b)) is not None]
+    return max(werte) if werte else None
+
+
+def wette_vergleichen(spuren, params, eintrag: dict, schwelle: float) -> tuple[str, float | None]:
+    """Ist eine Regel dieselbe Wette wie die, fuer die der Holdout schon einmal geoeffnet wurde?
+
+    spuren, params: alle Varianten der Regel von heute ({Parameter als Text: Spur}) und die gewaehlte.
+    eintrag:        der Tresor-Eintrag des frueheren Blicks (er kennt alle Varianten von damals und die,
+                    die im Holdout GEPRUEFT wurde).
+    Rueckgabe (urteil, gleichlauf):
+      "gleich"  Dieselbe Wette, in einem von zwei Faellen:
+                1. Die gewaehlte Variante laeuft wie die damals gepruefte (Gleichlauf ab 'schwelle').
+                2. Es ist dieselbe Familie von Varianten, und die gewaehlte laeuft wie eine davon. Dieselbe
+                   Familie heisst: JEDE Variante der einen Regel hat in der anderen eine, die fast gleich
+                   laeuft (dieselbe Regel unter neuem Namen, ein Ausschnitt aus ihr, oder dieselbe Regel mit
+                   zusaetzlichen Varianten). Das faengt den Fall, dass der Walk-Forward spaeter eine andere
+                   Variante waehlt: Unter ihrem alten Namen bliebe die Regel ja auch gesperrt.
+      "anders"  Vergleichbar, aber eine andere Wette. Dazu zaehlt auch eine Regel, in deren Gitter nur
+                EINZELNE Varianten einer schon geprueften Regel aehneln (zum Beispiel eine Einstellung, bei
+                der ein Filter nie greift), solange sie selbst eine andere Variante gewaehlt hat.
+      "unklar"  Nicht vergleichbar: Kein Paar von Spuren hat genug gemeinsame Wochen.
+    Ist die gewaehlte oder die gepruefte Variante nicht bekannt (alter Eintrag), zaehlt jede Variante dieser
+    Seite, als waere sie es: lieber einmal zu oft 'gleich'. Varianten, die nie etwas tun, zaehlen nicht mit."""
+    eigene = [s for s in _spuren_liste(spuren) if _bewegt_sich(s)]
+    andere = [s for s in spuren_im_eintrag(eintrag) if _bewegt_sich(s)]
+    bester = _hoechster(eigene, andere)
+    if bester is None:
+        return "unklar", None
+    gewaehlt = _spur_der_variante(spuren, params)
+    geprueft = None if eintrag.get("variante_unsicher") else _spur_der_variante(
+        eintrag.get("spuren") or eintrag.get("spur"), eintrag.get("params"))
+    meine = [gewaehlt] if gewaehlt is not None else eigene
+    damals = [geprueft] if geprueft is not None else andere
+    g = _hoechster(meine, damals)
+    if g is not None and g >= schwelle:              # Fall 1: wie die damals gepruefte Variante
+        return "gleich", g
+
+    def alle_haben_partner(von: list[dict], in_: list[dict]) -> bool:
+        return bool(von) and all((_hoechster([x], in_) or 0.0) >= schwelle for x in von)
+    g = _hoechster(meine, andere)
+    if g is not None and g >= schwelle and (alle_haben_partner(eigene, andere) or alle_haben_partner(andere, eigene)):
+        return "gleich", g                           # Fall 2: dieselbe Familie, und eine ihrer Varianten gewaehlt
+    return "anders", g if g is not None else bester
+
+
+def aehnlicher_blick(tresor: Path, name: str, spuren, schwelle: float,
+                     params: dict | None = None) -> tuple[dict, float] | None:
+    """Wurde der Holdout schon fuer eine ANDERE Regel geoeffnet, die dieselbe Wette ist?
 
     Die Sperre "nur einmal" hing frueher nur am Namen: Dieselbe Regel mit leicht anderem Namen bekam einen
     zweiten Blick. Jetzt merkt sich der Tresor zu jedem Blick, was die Regel auf den Entwicklungsdaten getan
-    hat (validierung.wochen_spur). Laeuft eine Regel damit fast gleich (validierung.gleichlauf ab 'schwelle'),
-    ist es dieselbe Wette. Rueckgabe: (Tresor-Eintrag, Gleichlauf) des aehnlichsten Blicks oder None.
-    Blicke ohne Spur (aus der Zeit davor) lassen sich nicht vergleichen und zaehlen hier nicht."""
+    hat (validierung.wochen_spur), fuer JEDE Variante ihres Gitters, und welche davon geprueft wurde.
+    Was als dieselbe Wette gilt, steht in wette_vergleichen(). 'spuren': alle Varianten der Regel von heute
+    (eine Spur, ein Verzeichnis oder eine Liste), 'params': die gewaehlte Variante.
+    Rueckgabe: (Tresor-Eintrag, Gleichlauf) des aehnlichsten Blicks oder None.
+    Blicke, die sich nicht vergleichen lassen, zaehlen hier nicht: siehe nicht_vergleichbarer_blick()."""
     bester = None
     for anderer, eintrag in _erste_blicke(tresor).items():
         if anderer == name:
             continue
-        g = v.gleichlauf(spur, eintrag.get("spur"))
-        if g is not None and g >= schwelle and (bester is None or g > bester[1]):
+        urteil, g = wette_vergleichen(spuren, params, eintrag, schwelle)
+        if urteil == "gleich" and (bester is None or g > bester[1]):
             bester = (eintrag, g)
     return bester
+
+
+def nicht_vergleichbarer_blick(tresor: Path, name: str, spuren, maerkte: list[str], holdout_start) -> dict | None:
+    """Gibt es einen frueheren Blick einer ANDEREN Regel, von dem sich NICHT sagen laesst, ob er dieselbe
+    Wette war - und der denselben Markt und einen ueberlappenden Holdout betrifft? Dann bleibt die Tuer zu.
+
+    Nicht vergleichbar heisst: Kein Paar von Spuren hat genug gemeinsame Wochen (validierung.gleichlauf gibt
+    None). Das passiert, wenn die Kurse der neuen Regel erst kurz vor dem damaligen Holdout anfangen, oder
+    wenn der alte Eintrag keine Spur hat. Vorher ging die Tuer in diesem Fall auf: Dieselbe Regel bekam einen
+    zweiten Blick, wenn man ihr nur die fruehen Kurse wegnahm.
+    Es zaehlen nur Blicke, deren Holdout sich mit dem der neuen Regel ueberschneidet (beginnt ihr Holdout erst
+    nach dem Ende des damaligen, sind es neue Tage) und die einen Markt mit ihr teilen. Kennt der alte Eintrag
+    seine Maerkte oder sein Ende nicht, gilt er als ueberschneidend."""
+    for anderer, eintrag in _erste_blicke(tresor).items():
+        if anderer == name or wette_vergleichen(spuren, None, eintrag, 1.0)[0] != "unklar":
+            continue
+        damals, bis = eintrag.get("maerkte"), eintrag.get("ergebnis", {}).get("bis")
+        gleicher_markt = damals is None or bool(set(damals) & set(maerkte))
+        try:
+            ueberschneidet = bis is None or pd.Timestamp(holdout_start) <= pd.Timestamp(bis)
+        except (TypeError, ValueError):
+            ueberschneidet = True
+        if gleicher_markt and ueberschneidet:
+            return eintrag
+    return None
+
+
+def geerbte_sperre_haelt(tresor: Path, quelle: str, spuren, params: dict | None, schwelle: float) -> bool:
+    """Gilt eine Sperre weiter, die eine Regel von einer anderen GEERBT hat (dieselbe Wette, im Holdout
+    durchgefallen)? Sie haelt, solange sich nicht zeigen laesst, dass die Regel inzwischen etwas anderes tut:
+    Der Blick der Quelle steht noch im Tresor, beide sind vergleichbar, und es ist nicht mehr dieselbe Wette.
+    Fehlen die Spuren der Regel (diesmal nicht geprueft) oder der Blick der Quelle: Sie haelt."""
+    eintrag = _erste_blicke(tresor).get(quelle)
+    if eintrag is None or not _spuren_liste(spuren):
+        return True
+    return wette_vergleichen(spuren, params, eintrag, schwelle)[0] != "anders"
+
+
+def blicke_ohne_tresor(freigabe: dict, tresor: Path) -> list[str]:
+    """Namen der Regeln, fuer die die Freigabe-Liste eine Schlusspruefung belegt, die der Tresor aber nicht
+    (mehr) kennt: Die Tresor-Datei fehlt oder ist unvollstaendig, zum Beispiel nach einem Umzug, bei dem nur
+    die Liste mitkam. Die Sperre ueber den NAMEN traegt die Liste weiter. Die Spuren stehen aber nur im
+    Tresor: Ohne sie laesst sich dieselbe Regel unter einem anderen Namen nicht erkennen.
+    Geerbte Sperren (Eintrag 'wie') zaehlen nicht mit: Fuer sie gab es nie einen eigenen Blick."""
+    bekannt = _erste_blicke(tresor)
+    return [n for n, e in freigabe.get("regeln", {}).items()
+            if isinstance(e.get("holdout"), dict) and not e["holdout"].get("wie") and n not in bekannt]
 
 
 def holdout_sperren(freigabe: dict, tresor: Path | None = None, melde=print) -> tuple[dict, list[str]]:
