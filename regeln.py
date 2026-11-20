@@ -20,6 +20,9 @@ Woher die Regeln kommen (Nummern wie in deiner Liste):
 Fehlt ein Schluessel oder eine Datei, wird die Regel NICHT stillschweigend weggelassen,
 sondern als "wartet" gemeldet - so siehst du immer, was noch fehlt.
 
+Jede Regel braucht einen Eintrag in HYPOTHESEN.md (Idee VOR dem Test aufschreiben), sonst
+prueft regeln_pruefen.py sie nicht: siehe hypothesen_laden() und hypothese_fuer().
+
 Noch NICHT angeschlossen (bewusst, siehe ANLEITUNG_REGELN.md):
   41-50 Nachrichten, 51-55/57-60 Geopolitik-Monitore, 61-68 Firmenanalyse: das sind Werkzeuge
   und Lageberichte, keine Kauf/Verkauf-Regeln. 81-90 Prognosemodelle: kommen als eigener Schritt.
@@ -41,6 +44,7 @@ import validierung as v
 ORDNER = Path(__file__).parent
 FREIGABE_DATEI = ORDNER / "regeln_freigabe.json"
 FREIGABE_DEMO = ORDNER / "regeln_freigabe_demo.json"   # Demo-Laeufe geben NIE echte Freigaben
+HYPOTHESEN_DATEI = ORDNER / "HYPOTHESEN.md"            # ohne Eintrag dort wird eine Regel nicht geprueft
 
 # Yahoo-Symbol (womit geprueft wird) -> MT5-Symbol (womit gehandelt wird)
 MT5_SYMBOL = {
@@ -198,6 +202,50 @@ def sammeln(demo: bool = False, nur: list[str] | None = None) -> tuple[list[Rege
         regeln += r
         hinweise += h
     return regeln, hinweise + NICHT_ANGESCHLOSSEN
+
+
+# ---------------------------------------------------------------------------
+# Hypothesen-Buch: erst die Idee aufschreiben, dann testen
+# ---------------------------------------------------------------------------
+PFLICHT_IM_EINTRAG = ("idee", "widerlegt", "vor dem ersten test")
+
+
+def hypothesen_laden(datei: Path | None = None) -> dict[str, dict]:
+    """Liest HYPOTHESEN.md. Jede Ueberschrift '## Name' beginnt einen Eintrag.
+
+    Rueckgabe: Name -> {"vorab": True/False, "vollstaendig": True/False}
+      vorab        steht in der Zeile 'Vor dem ersten Test ... festgelegt:' ein 'ja'?
+      vollstaendig sind Idee, Widerlegung und die Vorab-Zeile ausgefuellt?
+    Zeilen in Code-Bloecken (zwischen ```) zaehlen nicht - dort steht nur das Muster."""
+    datei = datei or HYPOTHESEN_DATEI
+    if not datei.exists():
+        return {}
+    eintraege, name, im_code = {}, None, False
+    for zeile in datei.read_text(encoding="utf-8").splitlines():
+        if zeile.strip().startswith("```"):
+            im_code = not im_code
+        elif im_code:
+            continue
+        elif zeile.startswith("## "):
+            name = zeile[3:].strip()
+            eintraege[name] = {"vorab": False, "gefunden": set()}
+        elif name and ":" in zeile:
+            kopf, wert = zeile.split(":", 1)
+            wert = wert.strip(" *")
+            for pflicht in PFLICHT_IM_EINTRAG:
+                if pflicht in kopf.lower() and wert:
+                    eintraege[name]["gefunden"].add(pflicht)
+            if "vor dem ersten test" in kopf.lower():
+                eintraege[name]["vorab"] = wert.lower().startswith("ja")
+    return {n: {"vorab": e["vorab"], "vollstaendig": len(e["gefunden"]) == len(PFLICHT_IM_EINTRAG)}
+            for n, e in eintraege.items()}
+
+
+def hypothese_fuer(regelname: str, hypothesen: dict[str, dict]) -> str | None:
+    """Der Eintrag, mit dessen Ueberschrift der Regelname beginnt (bei mehreren der laengste).
+    Beispiel: 'SMA 200 (GLD)' gehoert zum Eintrag 'SMA 200'. None = kein Eintrag."""
+    passend = [n for n in hypothesen if regelname.startswith(n)]
+    return max(passend, key=len) if passend else None
 
 
 # ---------------------------------------------------------------------------

@@ -129,6 +129,53 @@ class TestSammeln(unittest.TestCase):
         self.assertTrue(any(h.bereich == "Kaputt" for h in hinweise))
 
 
+class TestHypothesen(unittest.TestCase):
+    def test_jede_regel_hat_einen_vollstaendigen_eintrag(self):
+        hyp = rg.hypothesen_laden()
+        regeln, _ = rg.sammeln(demo=True)
+        self.assertGreater(len(regeln), 10)
+        for r in regeln:
+            eintrag = rg.hypothese_fuer(r.name, hyp)
+            self.assertIsNotNone(eintrag, f"{r.name} fehlt in HYPOTHESEN.md")
+            self.assertTrue(hyp[eintrag]["vollstaendig"], f"Eintrag {eintrag} ist unvollstaendig")
+
+    def test_lesen_und_zuordnen(self):
+        with tempfile.TemporaryDirectory() as d:
+            datei = Path(d) / "HYPOTHESEN.md"
+            datei.write_text(
+                "# Buch\n```\n## Muster im Code-Block\n- **Idee:** x\n```\n"
+                "## SMA 200\n- **Idee:** Trend\n- **Was die Idee widerlegt:** nichts besser\n"
+                "- **Vor dem ersten Test mit echten Kursen festgelegt:** nein (nachtraeglich)\n"
+                "## SMA 200 Spezial\n- **Idee:** anders\n- **Was die Idee widerlegt:** y\n"
+                "- **Vor dem ersten Test mit echten Kursen festgelegt:** ja\n"
+                "## Halb\n- **Idee:** nur die Idee\n", encoding="utf-8")
+            hyp = rg.hypothesen_laden(datei)
+        self.assertEqual(set(hyp), {"SMA 200", "SMA 200 Spezial", "Halb"})
+        self.assertFalse(hyp["SMA 200"]["vorab"])
+        self.assertTrue(hyp["SMA 200 Spezial"]["vorab"])
+        self.assertFalse(hyp["Halb"]["vollstaendig"])
+        self.assertEqual(rg.hypothese_fuer("SMA 200 (GLD)", hyp), "SMA 200")
+        self.assertEqual(rg.hypothese_fuer("SMA 200 Spezial (SPY)", hyp), "SMA 200 Spezial")   # laengster Treffer
+        self.assertIsNone(rg.hypothese_fuer("Ganz neue Regel", hyp))
+
+    def test_regel_ohne_hypothese_wird_nicht_geprueft(self):
+        kurse = demo_daten(["GLD"], "2005-01-03", tage=3000, seed=4)
+        ohne = rg.Regel("Namenlose Idee", "Test", "GLD", v.sma_strategie, [{"sma": 200}], {"sma": 200}, kurse)
+        with tempfile.TemporaryDirectory() as d:
+            alt = rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO, rg.sammeln
+            rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO = Path(d), Path(d) / "f.json", Path(d) / "f_demo.json"
+            rg.sammeln = lambda demo=False, nur=None: ([ohne], [])
+            try:
+                inhalt = rp.main(["--demo", "--zufall", "10"])
+            finally:
+                rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO, rg.sammeln = alt
+        e = inhalt["regeln"]["Namenlose Idee"]
+        self.assertIn("keine Hypothese", e["urteil"])
+        self.assertFalse(e["freigegeben"])
+        self.assertNotIn("werte", e)                        # gar nicht erst gerechnet
+        self.assertEqual(inhalt["versuche_gezaehlt"], 0)    # also auch kein Versuch im Buch
+
+
 class TestSchluessel(unittest.TestCase):
     def test_datei_setzt_nur_fehlende_variablen(self):
         import os

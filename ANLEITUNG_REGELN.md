@@ -30,6 +30,14 @@ Jetzt gibt es eine **Regel-Zentrale** (`regeln.py`). Sie sammelt alle Regeln, di
 
 Gehandelt werden kann nur, was ein MT5-Symbol hat: Gold-Regeln (GLD) als `XAUUSD`, US-Aktien-Regeln (SPY) als `US500`. Regeln für Öl, Erdgas, Mais oder Fracht werden geprüft, aber noch nicht gehandelt. Neue Zuordnungen kommen in `MT5_SYMBOL` in `regeln.py`.
 
+## Erst die Idee, dann der Test (Hypothesen-Buch)
+
+Jede Regel braucht einen Eintrag in `HYPOTHESEN.md`: Welche Idee steckt dahinter, wer verliert dabei das Geld, was würde die Idee widerlegen, und welche Varianten werden getestet. Der Eintrag wird geschrieben, **bevor** die Regel echte Kurse sieht.
+
+- Ohne Eintrag prüft `regeln_pruefen.py` die Regel nicht und meldet „keine Hypothese hinterlegt“.
+- Die 15 ersten Regeln haben ihren Eintrag nachträglich bekommen. Im Gesamturteil steht deshalb bei ihnen „Idee vorab: nein“.
+- Neue Regel bauen heißt ab jetzt: zuerst den Eintrag schreiben, dann den Code, dann testen.
+
 ## Die fünf Prüfungen
 
 Alle Prüfungen laufen nur auf den Entwicklungsdaten. Die letzten 20 % der Zeit (der Holdout, also der weggeschlossene Rest) bleiben zu.

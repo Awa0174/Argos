@@ -16,6 +16,7 @@ Fuer JEDE Regel dieselben fuenf Pruefungen (nur auf den Entwicklungsdaten, der H
   4  Timing besser als Zufall, p < 0,05      (19: steckt der Gewinn im Timing oder nur im Markt?)
   5  Deflated Sharpe signifikant             (19: Huerde steigt mit der Zahl ALLER getesteten Varianten)
 Vorher: Blick-in-die-Zukunft-Check (11). Wer da durchfaellt, ist sofort raus.
+Noch davor: Die Regel braucht einen Eintrag in HYPOTHESEN.md (erst die Idee, dann der Test).
 
 Freigegeben wird eine Regel nur, wenn sie ALLE fuenf besteht (MIN_PUNKTE).
 "Freigegeben" heisst NICHT "macht Gewinn", sondern: darf im Paper Trading mit Spielgeld handeln.
@@ -157,8 +158,9 @@ def gesamt_tabelle(ergebnisse: dict) -> pd.DataFrame:
             z.update({KURZ[k]: "ja" if ok else "-" for k, ok in e["pruefungen"].items()})
             z["Sharpe Test"] = f"{e['werte']['sharpe_oos']:.2f}"
             z["noetig fuer 5"] = f"{e['werte']['sharpe_noetig']:.2f}"
+            z["Idee vorab"] = "ja" if e.get("hypothese_vorab") else "nein"
         zeilen.append(z)
-    spalten = ["Regel", *KURZ.values(), "Sharpe Test", "noetig fuer 5", "Urteil"]
+    spalten = ["Regel", *KURZ.values(), "Sharpe Test", "noetig fuer 5", "Idee vorab", "Urteil"]
     return pd.DataFrame(zeilen).reindex(columns=spalten).fillna("")
 
 
@@ -182,14 +184,23 @@ def main(argv=None):
     datei = rg.FREIGABE_DEMO if args.demo else rg.FREIGABE_DATEI
     alt = rg.freigabe_laden(datei)
 
+    hypothesen = rg.hypothesen_laden()
     zwischen = {}
     for r in regeln:
+        leer = {"bereich": r.bereich, "ziel": r.ziel, "mt5": r.mt5_symbol, "freigegeben": False, "punkte": 0}
+        eintrag = rg.hypothese_fuer(r.name, hypothesen)
+        if eintrag is None or not hypothesen[eintrag]["vollstaendig"]:
+            # Erst die Idee aufschreiben, dann testen: ohne Eintrag sieht die Regel keine Kurse
+            grund = "keine Hypothese hinterlegt" if eintrag is None else "Hypothese unvollstaendig"
+            sag(f"\n{r.name}: {grund} -> nicht geprueft (siehe {rg.HYPOTHESEN_DATEI.name})")
+            zwischen[r.name] = {**leer, "urteil": f"nicht geprueft: {grund}"}
+            continue
         try:
             zwischen[r.name] = pruefe(r, buch, args.zufall)
+            zwischen[r.name]["hypothese_vorab"] = hypothesen[eintrag]["vorab"]
         except Exception as ex:                      # noqa: BLE001 - eine kaputte Regel stoppt nicht alle
             sag(f"  Fehler: {type(ex).__name__}: {ex}")
-            zwischen[r.name] = {"bereich": r.bereich, "ziel": r.ziel, "mt5": r.mt5_symbol,
-                                "freigegeben": False, "punkte": 0, "urteil": f"Fehler: {ex}"}
+            zwischen[r.name] = {**leer, "urteil": f"Fehler: {ex}"}
 
     buch.speichern()
     alle_sharpes = buch.sharpes()
@@ -205,6 +216,7 @@ def main(argv=None):
     sag(gesamt_tabelle(ergebnisse).to_string(index=False) if ergebnisse else "  keine Regel geprueft")
     sag("\n  Lesehilfe: 'Sharpe Test' = Sharpe der Regel in den Testjahren. 'noetig fuer 5' = so hoch "
         "haette er fuer Pruefung 5 sein muessen.")
+    sag("             'Idee vorab' = Die Idee stand in HYPOTHESEN.md, BEVOR die Regel echte Kurse gesehen hat.")
     if not buch_vollstaendig:
         sag(f"\n  ACHTUNG: Das Versuchsbuch enthaelt nur {len(buch)} Varianten, beim letzten Gesamt-Lauf waren "
             f"es {alt['versuche_gezaehlt']}. Wurde {VERSUCHSBUCH} geloescht? In diesem Lauf wird nichts freigegeben.")
