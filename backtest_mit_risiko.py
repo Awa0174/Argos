@@ -72,10 +72,45 @@ def _angleichen(daten: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
     return {t: df.loc[gemeinsam] for t, df in daten.items()}
 
 
+def _kurz(grund: str) -> str:
+    """Ablehnungsgrund der Risiko-Schicht -> kurzer Name fuer die Statistik."""
+    for wort, name in (("Notaus", "Notaus"), ("Drawdown-Sperre", "Drawdown-Sperre"),
+                       ("Tagesverlust-Sperre", "Tagesverlust-Pause"), ("Event-Sperre", "Termin-Sperre"),
+                       ("Spread", "Spread-Schutz")):
+        if wort in grund:
+            return name
+    if "Menge 0" in grund:                               # welches Budget hat die Order auf 0 gekuerzt?
+        for teil in grund.split("; ")[1:]:
+            if "auf 0 gekuerzt" in teil:
+                for wort, name in (("Exposure-Budget Konto", "Konto schon voll investiert"),
+                                   ("Exposure-Budget Markt", "Markt-Budget voll"),
+                                   ("Exposure-Budget Strategie", "Strategie-Budget voll"),
+                                   ("Gesamtrisiko", "Risiko-Budget voll"), ("Klumpenrisiko", "Klumpen-Budget voll")):
+                    if wort in teil:
+                        return name
+        return "Menge 0 (schon ein Stueck waere zu gross)"
+    return grund
+
+
 def backtest(daten: dict[str, pd.DataFrame], risiko: RisikoManager,
-             sma_tage: int = SMA_TAGE, kosten: float = KOSTEN) -> pd.DataFrame:
+             sma_tage: int = SMA_TAGE, kosten: float = KOSTEN, *, gebuehr_fix: float = 0.0,
+             wiedereinstieg_sperre: bool = True, stops_aktiv: bool = True,
+             stop_nachziehen: bool = True) -> pd.DataFrame:
     """sma_tage und kosten sind optional (Standard wie oben). validierung_starten.py
-    nutzt sie, um andere SMA-Laengen und Kostenmodelle durch die Risiko-Schicht zu schicken."""
+    nutzt sie, um andere SMA-Laengen und Kostenmodelle durch die Risiko-Schicht zu schicken.
+    gebuehr_fix: feste Gebuehr je ausgefuehrter Order in Konto-Waehrung (Kauf, Verkauf, Stop). Standard 0.
+    Wer mit der einfachen Regel aus validierung.py vergleicht, muss sie mitgeben, sonst rechnet dieser
+    Backtest mit weniger Kosten als die einfache Regel.
+
+    Die drei Schalter am Ende gibt es nur fuer risiko_diagnose.py: Jeder schaltet EINEN Baustein ab,
+    um zu messen, was er kostet. Standard = alles an = das Verhalten wie bisher.
+      wiedereinstieg_sperre  nach einem Stop erst wieder kaufen, wenn der Kurs einmal unter dem SMA war
+      stops_aktiv            Stop-Loss im Tagesverlauf ausloesen
+      stop_nachziehen        den Stop jeden Abend nachziehen (Trailing Stop)
+
+    Rueckgabe: Tabelle je Tag (konto, positionen, investiert = Anteil des Kontos in Positionen).
+    In .attrs steht die Statistik: trades, stops, signal_tage, ohne_position (warum trotz Signal keine
+    Position), einstiege (Groesse je Kauf als Anteil am Konto), haltedauer (Tage), dd_sperre_tage."""
     e = risiko.e
     ticker = list(daten)
     index = daten[ticker[0]].index
@@ -91,9 +126,14 @@ def backtest(daten: dict[str, pd.DataFrame], risiko: RisikoManager,
     kontoverlauf = []
     trades = 0
     ausgestoppt = set()   # nach einem Stop erst wieder einsteigen, wenn der Kurs einmal unter dem SMA war
+    # Nur Statistik (aendert nichts am Ablauf): siehe Docstring
+    stops, signal_tage, dd_sperre_tage = 0, 0, 0
+    ohne_position: dict[str, int] = {}
+    einstiege, haltedauer, gekauft_am = [], [], {}
 
     for i, datum in enumerate(index):
         tag = {t: daten[t].loc[datum] for t in ticker}
+        nicht_gekauft, heute_gestoppt = {}, set()        # Ticker -> warum aus der Order keine Position wurde
 
         # 10 Kill Switch: Datencheck
         daten_ok = all(risiko.pruefe_kurs(t, float(tag[t]["Open"]),
@@ -109,13 +149,15 @@ def backtest(daten: dict[str, pd.DataFrame], risiko: RisikoManager,
             if not order.oeffnet:                         # Verkaufen
                 p = positionen.pop(order.ticker, None)
                 if p:
-                    kasse += p.menge * float(o["Open"]) * (1 - kosten)
+                    kasse += p.menge * float(o["Open"]) * (1 - kosten) - gebuehr_fix
                     trades += 1
+                    haltedauer.append(i - gekauft_am.pop(order.ticker, i))
                 continue
             ent = risiko.pruefe_order(order, datum, positionen, konto_open,
                                       spread=kosten * 2, normaler_spread=kosten * 2,
                                       korrelationen=korrelationen)
             if not ent.erlaubt:
+                nicht_gekauft[order.ticker] = _kurz(ent.gruende[0])
                 continue
             # 7 Slippage: Limit-Kauf. Oeffnet der Kurs zu hoch, warten wir, ob er
             # im Tagesverlauf noch aufs Limit faellt - sonst keine Ausfuehrung.
@@ -127,33 +169,43 @@ def backtest(daten: dict[str, pd.DataFrame], risiko: RisikoManager,
             else:
                 risiko._log(f"{datum.date()} {order.ticker}: Slippage-Schutz, Open "
                             f"{float(o['Open']):.2f} > Limit {limit:.2f} - nicht gekauft")
+                nicht_gekauft[order.ticker] = "Limit nicht erreicht (Slippage-Schutz)"
                 continue
             risiko.pruefe_fill(order, preis)
-            menge = min(ent.menge, np.floor(kasse / (preis * (1 + kosten))))   # nicht mehr als Cash
+            bezahlbar = (kasse - gebuehr_fix) / (preis * (1 + kosten))         # nicht mehr als Cash
+            menge = min(ent.menge, np.floor(bezahlbar) if e.ganze_stuecke else bezahlbar)
             if menge <= 0:
+                nicht_gekauft[order.ticker] = "kein Geld in der Kasse"
                 continue
-            kasse -= menge * preis * (1 + kosten)
+            kasse -= menge * preis * (1 + kosten) + gebuehr_fix
             positionen[order.ticker] = Position(order.ticker, menge, preis, order.stop,
                                                 order.markt, order.strategie)
             trades += 1
+            einstiege.append(menge * preis / konto_open)
+            gekauft_am[order.ticker] = i
         orders = []
 
         # --- 2. Stops im Tagesverlauf
         for t, p in list(positionen.items()):
-            if float(tag[t]["Low"]) <= p.stop:
+            if stops_aktiv and float(tag[t]["Low"]) <= p.stop:
                 preis = min(float(tag[t]["Open"]), p.stop)   # Kursluecke: schlechter als Stop
-                kasse += p.menge * preis * (1 - kosten)
+                kasse += p.menge * preis * (1 - kosten) - gebuehr_fix
                 risiko._log(f"{datum.date()} {t}: Stop bei {preis:.2f} ausgeloest")
                 del positionen[t]
-                ausgestoppt.add(t)
+                if wiedereinstieg_sperre:
+                    ausgestoppt.add(t)
+                heute_gestoppt.add(t)
                 trades += 1
+                stops += 1
+                haltedauer.append(i - gekauft_am.pop(t, i))
 
         # --- 3. Schluss: bewerten
         for t, p in positionen.items():
             p.kurs = float(tag[t]["Close"])
         konto = kasse + sum(p.menge * p.kurs for p in positionen.values())
         risiko.update(datum, konto)
-        kontoverlauf.append((datum, konto, len(positionen)))
+        kontoverlauf.append((datum, konto, len(positionen), 1 - kasse / konto if konto > 0 else 0.0))
+        dd_sperre_tage += int(risiko.dd_gesperrt)
 
         # --- 4. Signale fuer morgen
         for t in ticker:
@@ -163,17 +215,25 @@ def backtest(daten: dict[str, pd.DataFrame], risiko: RisikoManager,
             ueber_sma = kurs > sma[t].iloc[i]
             if not ueber_sma:
                 ausgestoppt.discard(t)
+            if ueber_sma:                                # Statistik: Signal an - und wenn keine Position: warum?
+                signal_tage += 1
+                if t not in positionen:
+                    grund = ("heute ausgestoppt" if t in heute_gestoppt
+                             else "Wiedereinstiegs-Sperre nach Stop" if t in ausgestoppt
+                             else nicht_gekauft.get(t, "Order fuer morgen (ein Tag Verzug)"))
+                    ohne_position[grund] = ohne_position.get(grund, 0) + 1
             if t in positionen:
                 if not ueber_sma:
                     orders.append(Order(t, -1, kurs, oeffnet=False))
-                else:
+                elif stop_nachziehen:
                     risiko.nachziehen(positionen[t], kurs, a)          # 3 Trailing Stop
             elif ueber_sma and t not in ausgestoppt:
                 orders.append(Order(t, +1, kurs, stop=risiko.stop_kurs(kurs, a),
                                     markt=WERTE.get(t, "unbekannt"), strategie=STRATEGIE))
 
-    df = pd.DataFrame(kontoverlauf, columns=["datum", "konto", "positionen"]).set_index("datum")
-    df.attrs["trades"] = trades
+    df = pd.DataFrame(kontoverlauf, columns=["datum", "konto", "positionen", "investiert"]).set_index("datum")
+    df.attrs.update(trades=trades, stops=stops, signal_tage=signal_tage, ohne_position=ohne_position,
+                    einstiege=einstiege, haltedauer=haltedauer, dd_sperre_tage=dd_sperre_tage)
     return df
 
 
@@ -189,7 +249,8 @@ def auswertung(df: pd.DataFrame, daten: dict[str, pd.DataFrame], risiko: RisikoM
     }))
     zaehler = {}
     for zeile in risiko.protokoll:
-        for stichwort in ["Exposure-Budget", "Gesamtrisiko", "Klumpenrisiko", "halbe Groesse", "Event-Sperre", "Tagesverlust", "neue Trades gesperrt", "Spread", "Slippage-Schutz",
+        for stichwort in ["Exposure-Budget", "Gesamtrisiko", "Klumpenrisiko", "halbe Groesse", "Event-Sperre",
+                          "Tagesverlust", "neue Trades gesperrt", "Spread", "Slippage-Schutz",
                           "Stop bei", "NOTAUS", "Technischer Fehler"]:
             if stichwort in zeile:
                 zaehler[stichwort] = zaehler.get(stichwort, 0) + 1

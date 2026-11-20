@@ -190,7 +190,7 @@ def mit_risiko(daten, sma_tage: int) -> pd.Series:
     termine = ORDNER / "termine.csv"
     risiko = RisikoManager(RisikoEinstellungen(),
                            termine=lade_termine(termine) if termine.exists() else [])
-    df = backtest(daten, risiko, sma_tage=sma_tage, kosten=KOSTEN.satz())
+    df = backtest(daten, risiko, sma_tage=sma_tage, kosten=KOSTEN.satz(), gebuehr_fix=KOSTEN.gebuehr_fix)
     return df["konto"].pct_change().fillna(0.0)
 
 

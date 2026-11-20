@@ -60,6 +60,50 @@ Sie zeigen nur, dass die Schutzfunktionen greifen.
 Spread angenommen, und die Spread-Sperre greift im Backtest nie. Sie ist über die Tests geprüft und wird erst mit
 Live-Kursen vom Broker wirklich wichtig.
 
+## Diagnose: Was kostet welcher Baustein? (`risiko_diagnose.py`)
+
+Im Validierungsbericht bringt die einfache SMA-200-Regel einige Prozent pro Jahr, dieselbe Regel mit Risiko-Schicht
+aber fast nichts. `risiko_diagnose.py` misst, woran das liegt. Es ändert nichts an der Risiko-Schicht, es schaut nur zu.
+
+```powershell
+python risiko_diagnose.py --demo             # ohne Internet, künstliche Kurse (nur zum Ausprobieren)
+python risiko_diagnose.py                    # echte Kurse von Yahoo, dauert etwa eine Minute
+python -m unittest test_risiko_diagnose -v   # erwartet: 18 Tests, am Ende "OK"
+```
+
+Das Ergebnis steht danach auch in `risiko_diagnose_bericht.txt`. Der Holdout (die letzten 20 % der Zeit) bleibt zu.
+
+So liest du den Bericht:
+
+1. **Der Vergleich.** Einfache Regel gegen Risiko-Schicht. Die Spalte „investiert“ zeigt, wie viel vom Konto im Mittel
+   in Positionen steckte. Der Rest lag als Bargeld herum und kann nichts verdienen.
+2. **Signal an, aber keine Position.** Für jeden Wert und jeden Tag, an dem die Regel „kaufen“ sagt: Gab es eine
+   Position? Wenn nein, warum nicht?
+3. **Einen Baustein abschalten.** Jede Zeile ist ein eigener Backtest, in dem genau ein Baustein fehlt. Die Spalte
+   „Unterschied“ zeigt, wie viel Ertrag pro Jahr dieser eine Baustein gekostet hat. Die Spalte „gesperrt“ zählt die
+   Tage mit Drawdown-Sperre. Steht dort eine große Zahl, hat ab da nur noch die Sperre gewirkt, und die Zeile sagt
+   wenig über den abgeschalteten Baustein.
+4. **Gegenprobe.** Alle Bausteine aus. Dann muss ungefähr die einfache Regel herauskommen. So siehst du, dass die
+   Tabelle nichts verschweigt.
+5. **Jahr für Jahr**, 6. **Rechenbeispiel zur Positionsgröße**, 7. **Kurz gesagt**.
+
+**Wichtig:** Der Bericht erklärt, er empfiehlt nichts. Ein Schutz, der im Rückblick Ertrag gekostet hat, kann trotzdem
+richtig sein: Er ist für seltene große Verluste da. Und jede Zeile ist ein Versuch an denselben Daten. Wer danach die
+beste Zeile auswählt, hat sie an genau diesen Daten ausgesucht. Eine geänderte Risiko-Schicht gehört deshalb zuerst ins
+Hypothesen-Buch (was wird geändert und warum) und wird dann geprüft wie jede Regel.
+
+Zwei Eigenheiten, die der Bericht sichtbar macht:
+
+- **Sperre nach einem Stop.** Wird eine Position ausgestoppt, kauft die Regel diesen Wert erst wieder, wenn der Kurs
+  einmal unter dem SMA 200 lag. In einem langen Aufwärtstrend kann das sehr lange dauern. Dieselbe Sperre gibt es im
+  Paper Trading (`paper_trading_mt5.py`).
+- **Drawdown-Sperre.** Ab 20 % Verlust vom Höchststand kauft die Risiko-Schicht nichts mehr, bis du sie von Hand
+  aufhebst. Im Backtest hebt sie niemand auf, danach bleibt das Konto für immer in Bargeld.
+
+**Feste Gebühr:** `backtest()` kennt jetzt `gebuehr_fix` (feste Gebühr je ausgeführter Order, Standard 0, also wie
+bisher). Der Validierungsbericht gibt dort dieselbe Gebühr mit wie bei der einfachen Regel. Vorher rechnete die Zeile
+„SMA 200 + Risiko-Schicht“ ohne diese Gebühr und stand deshalb etwas zu gut da.
+
 ## Selbst ausprobieren
 
 - In `risiko.py` in `RisikoEinstellungen` einen Wert ändern, z. B. `risiko_pro_trade = 0.005`, und den Backtest neu starten. Was passiert mit Drawdown und Rendite?
