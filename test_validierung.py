@@ -10,10 +10,13 @@ import importlib
 import importlib.metadata
 import json
 import math
+import os
+import sqlite3
 import sys
 import tempfile
 import textwrap
 import unittest
+import zoneinfo
 from pathlib import Path
 
 import numpy as np
@@ -566,6 +569,78 @@ class TestMelder(unittest.TestCase):
                 with v.dateien_beobachten():
                     raise ValueError("Abbruch mittendrin")
             self.assertIs(open, echt)
+
+    def test_dateien_beobachten_sieht_jeden_weg_zu_einer_datei(self):
+        # Fund der kleinen Gegenpruefung: Der Beobachter ersetzte nur open(). np.loadtxt, np.genfromtxt, np.memmap
+        # und os.open gingen an ihm vorbei. Eine Regel, die so ihr Merkmal las, lief durch alle Schritte.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as ordner:
+            text, binaer, npy, basis = (Path(ordner) / n for n in ("m.csv", "m.bin", "m.npy", "m.db"))
+            text.write_text("1.0\n2.0\n")
+            np.arange(4.0).tofile(binaer)
+            np.save(npy, np.arange(4.0))
+            sqlite3.connect(basis).close()
+
+            def ueber_os_open(datei):
+                os.close(os.open(datei, os.O_RDONLY))
+
+            def lesen_und_schreiben(datei):
+                with open(datei, "r+") as f:
+                    f.read()
+
+            def ueber_sqlite(datei):
+                sqlite3.connect(datei).close()
+            wege = {"np.loadtxt": (np.loadtxt, text), "np.genfromtxt": (np.genfromtxt, text),
+                    "np.fromfile": (np.fromfile, binaer), "np.load": (np.load, npy),
+                    "np.memmap": (lambda d: float(np.memmap(d, dtype="float64", mode="r").sum()), binaer),
+                    "os.open": (ueber_os_open, text), "open mit r+": (lesen_und_schreiben, text),
+                    "sqlite3.connect": (ueber_sqlite, basis)}
+            for name, (lesen, datei) in wege.items():
+                with v.dateien_beobachten() as gelesen:
+                    lesen(datei)
+                self.assertEqual({Path(g).name for g in gelesen}, {datei.name}, name)
+            # Was NICHT zaehlt: schreiben, die eigenen Dateien von Python und der Pakete, Zeitzonen, ein Import
+            with v.dateien_beobachten() as gelesen:
+                for art in ("w", "a", "x"):
+                    with open(Path(ordner) / f"neu_{art}.txt", art) as f:
+                        f.write("x")
+                os.close(os.open(Path(ordner) / "neu_os.txt", os.O_WRONLY | os.O_CREAT))
+                np.save(Path(ordner) / "neu.npy", np.arange(3.0))
+                pd.DataFrame({"x": [1.0]}).to_csv(Path(ordner) / "neu.csv")
+                try:
+                    zoneinfo.ZoneInfo.no_cache("Europe/Lisbon")          # Python liest die Datei der Zeitzone
+                except zoneinfo.ZoneInfoNotFoundError:                   # Rechner ohne Zeitzonen-Daten
+                    pass
+                importlib.import_module("colorsys")
+                importlib.metadata.version("numpy")
+                sqlite3.connect(":memory:").close()
+            self.assertEqual(gelesen, [])
+
+    def test_dateien_beobachten_verschachtelt_und_ohne_haken(self):
+        with tempfile.TemporaryDirectory() as ordner:
+            datei = Path(ordner) / "merkmal.csv"
+            datei.write_text("1.0\n")
+            with v.dateien_beobachten() as aussen:
+                datei.read_text()
+                with v.dateien_beobachten() as innen:
+                    datei.read_text()
+                datei.read_text()
+            datei.read_text()                                        # ausserhalb eines Blocks zaehlt nichts
+            self.assertEqual((aussen, innen), ([str(datei)] * 3, [str(datei)]))
+            # Laesst Python keinen Haken zu, gilt der alte Weg: open() wird fuer die Dauer des Blocks ersetzt
+            haken, echt = list(v._HAKEN), open
+            self.addCleanup(lambda: v._HAKEN.__setitem__(slice(None), haken))
+            v._HAKEN[:] = [False]
+            with v.dateien_beobachten() as gelesen:
+                self.assertIsNot(open, echt)
+                pd.read_csv(datei, header=None)
+                datei.read_text()
+                with open(datei) as f:
+                    f.read()
+                with open(Path(ordner) / "neu.txt", "w") as f:
+                    f.write("x")
+            self.assertEqual(gelesen, [str(datei)] * 3)
+            self.assertIs(open, echt)
+
 
 class TestWochenSpur(unittest.TestCase):
     """16: Woran der Tresor dieselbe Regel unter einem anderen Namen erkennt."""

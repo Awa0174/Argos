@@ -51,6 +51,7 @@ import sys
 import sysconfig
 import time
 import types
+import zoneinfo
 from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path, PurePath
 from statistics import NormalDist
@@ -385,8 +386,16 @@ _EINFACH = (type(None), bool, numbers.Number, np.generic, np.dtype, enum.Enum, P
 _HARMLOSE_MODULE = {"typing", "abc", "_abc", "logging", "threading", "_thread", "operator", "weakref", "_weakref",
                     "_weakrefset"}
 # Ueber diese Bibliotheken liest eigener Code Dateien (siehe dateien_beobachten)
+# (contextlib und functools lesen selbst nichts, stehen aber oft zwischen eigenem Code und einem Leser)
 _LESER = {"pandas", "numpy", "json", "pickle", "csv", "pathlib", "io", "_io", "codecs", "gzip", "bz2", "lzma",
-          "zipfile", "tomllib", "configparser"}
+          "zipfile", "tarfile", "tomllib", "configparser", "joblib", "scipy", "xml", "shelve", "dbm", "sqlalchemy",
+          "fsspec", "fastparquet", "openpyxl", "xlrd", "pyxlsb", "odf", "python_calamine", "contextlib", "functools"}
+# Ordner, in denen niemand ein Merkmal ablegt: das System und die Zeitzonen (die liest Python ohne eigenen
+# Aufrufer in der Kette, es saehe sonst aus wie ein Zugriff der Regel)
+_SYSTEM_ORDNER = [Path(o) for o in ("/proc", "/sys", "/dev", "/etc", "/usr/share", "/usr/lib", "/usr/local/share",
+                                    "/var/db/timezone", *zoneinfo.TZPATH) if os.name == "posix" or o in zoneinfo.TZPATH]
+if os.name == "nt" and os.environ.get("SystemRoot"):
+    _SYSTEM_ORDNER.append(Path(os.environ["SystemRoot"]))
 # Tage als Text, in den ueblichen Schreibweisen: 2020-03-09, 2020/03/09, 09.03.2020, 09.03.20, 03/09/2020,
 # 9. Maerz 2020, 09 Mar 2020, Mar 9, 2020, Mar 2020, 2020Q1, 2020-W12. Acht Ziffern am Stueck (20200309) zaehlen
 # schon als Zahl.
@@ -748,32 +757,112 @@ def traegt_fertige_daten(funktion) -> bool:
     return bool(fertige_daten(funktion, hoechstens=1))
 
 
+_BEOBACHTER: list[list[str]] = []    # die Listen der gerade offenen Bloecke von dateien_beobachten()
+_HAKEN: list[bool] = []              # [] = noch nicht versucht, [True] = der Haken haengt, [False] = geht nicht
+
+
+def _datei_einer_bibliothek(datei: str) -> bool:
+    """Liegt die Datei in Python selbst, in einem installierten Paket oder im System (/proc, /sys ...)?
+    Solche Dateien liest eine Bibliothek fuer sich selbst, niemand hat dort ein Merkmal abgelegt."""
+    pfad = Path(datei)
+    if "site-packages" in pfad.parts or "dist-packages" in pfad.parts:
+        return True
+    return any(pfad.is_relative_to(ordner) for ordner in (*_PYTHON_ORDNER, *_SYSTEM_ORDNER))
+
+
+def _eigener_code_liest(rahmen) -> bool:
+    """Die Kette der Aufrufer hochgehen: Hat EIGENER Code geoeffnet, direkt oder ueber einen Leser?"""
+    while rahmen is not None:
+        modul = rahmen.f_globals.get("__name__", "")
+        if not _aus_bibliothek(modul):
+            return True
+        if modul.split(".")[0] not in _LESER:
+            return False                                     # eine Bibliothek liest fuer sich selbst
+        rahmen = rahmen.f_back
+    return False
+
+
+def _datei_haken(ereignis: str, args: tuple) -> None:
+    """Python ruft diesen Haken bei jedem Oeffnen einer Datei (sys.addaudithook), egal ueber welchen Weg:
+    open, io.open, os.open, numpy, joblib. Ausserhalb eines Blocks von dateien_beobachten() tut er nichts."""
+    if not _BEOBACHTER or ereignis not in ("open", "sqlite3.connect"):
+        return
+    try:
+        datei = args[0]
+        if not isinstance(datei, (str, bytes, os.PathLike)):
+            return                                           # eine Nummer: Die Datei war schon offen
+        if ereignis == "open":
+            art = args[2] if len(args) > 2 and isinstance(args[2], int) else 0
+            if art & 3 == os.O_WRONLY or art & os.O_TRUNC:
+                return                                       # nur schreiben, oder der alte Inhalt wird geloescht
+        text = os.fsdecode(datei)
+        if text == ":memory:" or _datei_einer_bibliothek(text):
+            return
+        if _eigener_code_liest(sys._getframe(1)):
+            for liste in _BEOBACHTER:
+                liste.append(text)
+    except Exception:                                        # ein Haken darf das Oeffnen nie stoeren
+        pass
+
+
+def _abmelden(liste: list) -> None:
+    for i, offen in enumerate(_BEOBACHTER):
+        if offen is liste:                                   # dieselbe Liste, nicht nur eine mit gleichem Inhalt
+            del _BEOBACHTER[i]
+            return
+
+
+def _haken_setzen() -> bool:
+    """Den Haken einmal je Programmlauf bei Python anmelden. Er laesst sich nicht wieder abmelden und kostet
+    ausserhalb eines Blocks fast nichts. Rueckgabe False: Python laesst hier keinen zu."""
+    if not _HAKEN:
+        probe: list[str] = []
+        try:
+            sys.addaudithook(_datei_haken)
+            _BEOBACHTER.append(probe)
+            with open(__file__, "rb"):                       # diese Datei liest eigener Code: Der Haken muss sie sehen
+                pass
+        except Exception:
+            pass
+        finally:
+            _abmelden(probe)
+        _HAKEN.append(bool(probe))
+    return _HAKEN[0]
+
+
 @contextlib.contextmanager
 def dateien_beobachten():
     """Merkt sich, welche Dateien eigener Code in diesem Block zum Lesen oeffnet.
 
     Wofuer: Eine Strategie, die beim Rechnen eine Datei liest (pd.read_csv("merkmal.csv")), traegt nichts
     bei sich. fertige_daten() findet sie nicht, und pruefe_lookahead() auch nicht: Die Datei bleibt gleich,
-    wenn die Kurse gekuerzt werden. Gezaehlt wird, was eigener Code selbst oeffnet oder ueber pandas, numpy,
-    json, pickle, csv und pathlib liest. Nicht gezaehlt wird, was eine Bibliothek fuer sich selbst liest
-    (sklearn liest beim ersten Aufruf zum Beispiel Versionsnummern).
-    Nicht gesehen werden Datenbanken, das Internet und Leser, die an Python vorbei arbeiten (parquet)."""
+    wenn die Kurse gekuerzt werden. Gezaehlt wird, was eigener Code selbst oeffnet (open, os.open) oder ueber
+    einen Leser liest: pandas, numpy, json, pickle, csv, pathlib, joblib, scipy und einige mehr (_LESER).
+    "Lesen" heisst: Der alte Inhalt ist danach lesbar, also auch die Arten r+ und a+ und eine SQLite-Datei.
+    Nicht gezaehlt wird, was eine Bibliothek fuer sich selbst liest (sklearn liest beim ersten Aufruf zum
+    Beispiel Versionsnummern), und nichts aus den Ordnern von Python, der Pakete und des Systems.
+    Nicht gesehen werden andere Datenbanken, das Internet, Leser, die an Python vorbei arbeiten (parquet ueber
+    pyarrow, HDF5), und Bibliotheken, die nicht in _LESER stehen.
+
+    Seit dem 20.11.2026 haengt der Beobachter an einem Haken von Python (sys.addaudithook). Vorher ersetzte
+    er nur builtins.open, und np.loadtxt, np.genfromtxt, np.memmap, os.open und joblib.load gingen an ihm
+    vorbei (Fund der kleinen Gegenpruefung). Laesst Python keinen Haken zu, gilt der alte Weg."""
     gelesen: list[str] = []
-    echt = builtins.open
+    if _haken_setzen():
+        _BEOBACHTER.append(gelesen)
+        try:
+            yield gelesen
+        finally:
+            _abmelden(gelesen)
+        return
+    echt = builtins.open                                     # der alte Weg: nur was ueber open() laeuft
 
     def beobachtet(*args, **kwargs):
         datei = args[0] if args else kwargs.get("file")
         mode = args[1] if len(args) > 1 else kwargs.get("mode", "r")
-        if isinstance(datei, (str, bytes, os.PathLike)) and not set(str(mode)) & set("wax+"):
-            rahmen = sys._getframe(1)
-            while rahmen is not None:                        # wer hat geoeffnet? Die Kette der Aufrufer hochgehen
-                modul = rahmen.f_globals.get("__name__", "")
-                if not _aus_bibliothek(modul):
-                    gelesen.append(os.fsdecode(datei))       # eigener Code, direkt oder ueber einen Leser
-                    break
-                if modul.split(".")[0] not in _LESER:
-                    break                                    # eine Bibliothek liest fuer sich selbst
-                rahmen = rahmen.f_back
+        if (isinstance(datei, (str, bytes, os.PathLike)) and not set(str(mode)) & set("wax+")
+                and not _datei_einer_bibliothek(os.fsdecode(datei)) and _eigener_code_liest(sys._getframe(1))):
+            gelesen.append(os.fsdecode(datei))
         return echt(*args, **kwargs)
 
     builtins.open = io.open = beobachtet
