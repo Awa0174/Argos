@@ -791,11 +791,39 @@ def veraltet_melden(regeln: list[Regel], heute=None) -> list[str]:
     return zeilen
 
 
+def letzter_kurs(daten: dict, name: str) -> pd.Timestamp | None:
+    """Der letzte Tag, fuer den die Kurstabelle 'name' einen Schlusskurs hat. None = keine Kurstabelle
+    (Zusatzdaten ohne Spalte Close haben ihren eigenen Stand, siehe DatenStand)."""
+    tabelle = daten.get(name)
+    if not isinstance(tabelle, pd.DataFrame) or "Close" not in tabelle.columns:
+        return None
+    tag = tabelle["Close"].last_valid_index()
+    return None if tag is None else pd.Timestamp(tag)
+
+
+def stehengebliebene_kurse(regel: Regel, heute: pd.Timestamp) -> list[str]:
+    """Kurse, die die Regel nur LIEST (zum Beispiel der Dollar fuer ein Gold-Signal) und die seit mehr als
+    MAX_DATEN_ALTER_TAGE keinen neuen Tag haben. Je Kurs ein kurzer Text. Die gehandelten Maerkte selbst
+    prueft stimmen_heute() je Markt."""
+    texte = []
+    for name in regel.daten:
+        tag = None if name in regel.maerkte else letzter_kurs(regel.daten, name)
+        if tag is not None and (heute - tag).days > MAX_DATEN_ALTER_TAGE:
+            texte.append(f"{name}: letzter Kurs {tag.date()}")
+    return texte
+
+
 def stimmen_heute(regeln: list[Regel], freigabe: dict, heute: pd.Timestamp | None = None) -> list[dict]:
     """Jede Regel rechnet ihr Gewicht fuer den letzten Tag. Freigegebene Regeln nutzen die Parameter
     aus der Pruefung, alle anderen ihre Standard-Parameter (nur zum Mitschreiben).
     Sind die ZUSATZDATEN einer Regel zu alt (siehe DatenStand), gibt sie heute keine Stimme ab: Gewicht
-    None und ein Fehlertext, der mit VERALTET beginnt."""
+    None und ein Fehlertext, der mit VERALTET beginnt. Dasselbe gilt, wenn ein Kurs stehen geblieben ist,
+    den die Regel nur liest (stehengebliebene_kurse).
+
+    Eine Luecke (NaN) am Ende der Gewichte heisst wie im Backtest "keine neue Entscheidung, die letzte gilt
+    weiter" (validierung.gewichte_fuellen) und NICHT "Daten veraltet". Ob die Daten frisch sind, entscheidet
+    der letzte Tag, bis zu dem die Regel gerechnet hat und fuer den es einen Kurs des Marktes gibt. Dieser
+    Tag steht auch als 'datum' in der Stimme."""
     heute = pd.Timestamp(heute or pd.Timestamp.today().normalize())
     eintraege = freigabe.get("regeln", {})
     stimmen = []
@@ -813,6 +841,9 @@ def stimmen_heute(regeln: list[Regel], freigabe: dict, heute: pd.Timestamp | Non
         else:
             try:
                 gewichte, fehler = r.strategie(r.daten, params), ""
+                stehen = stehengebliebene_kurse(r, heute)
+                if stehen:                           # keine Stimme statt einer Stimme mit eingefrorenen Kursen
+                    gewichte, fehler = None, f"Daten veraltet ({'; '.join(stehen)})"
             except Exception as ex:                  # noqa: BLE001
                 gewichte, fehler = None, f"{type(ex).__name__}: {ex}"
         for markt in r.maerkte:                      # Korb-Regel: eine Zeile je Markt
@@ -824,10 +855,15 @@ def stimmen_heute(regeln: list[Regel], freigabe: dict, heute: pd.Timestamp | Non
             if gewichte is not None:
                 try:
                     g = gewichte[markt].dropna()
-                    zeile["gewicht"], zeile["datum"] = float(g.iloc[-1]), g.index[-1]
+                    if g.empty:
+                        raise ValueError("die Regel hat fuer diesen Markt noch nie etwas entschieden")
+                    stand = pd.Timestamp(gewichte.index[-1])         # bis hierhin hat die Regel gerechnet
+                    kurs = letzter_kurs(r.daten, markt)
+                    stand = stand if kurs is None else min(stand, kurs)
+                    zeile["gewicht"], zeile["datum"] = float(g.iloc[-1]), stand
                     zeile["anteil"] = zeile["gewicht"] / r.voll      # 1.0 = dieser Markt ist ganz belegt
-                    if (heute - g.index[-1]).days > MAX_DATEN_ALTER_TAGE:
-                        zeile["fehler"] = f"Daten veraltet (letzter Tag {g.index[-1].date()})"
+                    if (heute - stand).days > MAX_DATEN_ALTER_TAGE:
+                        zeile["fehler"] = f"Daten veraltet (letzter Tag {stand.date()})"
                 except Exception as ex:              # noqa: BLE001
                     zeile["fehler"] = f"{type(ex).__name__}: {ex}"
             stimmen.append(zeile)

@@ -156,6 +156,77 @@ class TestStimmen(unittest.TestCase):
         z = rg.stimmen_heute([self.regel], {}, heute=self.heute + pd.Timedelta(days=30))[0]
         self.assertIn("veraltet", z["fehler"])
 
+    def selten(self, daten, params):
+        """Entscheidet nur an jedem 15. Handelstag neu, dazwischen Luecken: Die letzte Entscheidung gilt weiter."""
+        g = v.sma_strategie({"GLD": daten["GLD"]}, {"sma": 200})
+        return g.where(pd.Series(range(len(g)), index=g.index) % 15 == 0)
+
+    def test_regel_mit_langen_pausen_gilt_abends_nicht_als_veraltet(self):
+        """Fund der dritten Gegenpruefung: Im Backtest gilt eine Luecke als "die letzte Entscheidung bleibt".
+        Der Abendlauf nahm aber den Tag der letzten ENTSCHEIDUNG als Stand der Daten: Eine Regel, die seltener
+        als alle fuenf Tage entscheidet, haette er an den meisten Abenden als veraltet behandelt."""
+        kurse = self.regel.daten
+        regel = rg.Regel("Selten (GLD)", "Grundregel", "GLD", self.selten, [{}], {}, kurse)
+        roh = self.selten(kurse, {})
+        self.assertTrue(pd.isna(roh["GLD"].iloc[-1]))                    # Vorbedingung: heute keine neue Entscheidung
+        letzte = roh["GLD"].dropna()
+        self.assertGreater((self.heute - letzte.index[-1]).days, rg.MAX_DATEN_ALTER_TAGE)
+        z = rg.stimmen_heute([regel], {}, heute=self.heute)[0]
+        self.assertEqual(z["fehler"], "")
+        self.assertEqual(z["gewicht"], float(letzte.iloc[-1]))           # die letzte Entscheidung gilt weiter ...
+        self.assertEqual(z["gewicht"], float(v.gewichte_fuellen(roh)["GLD"].iloc[-1]))   # ... wie im Backtest
+        self.assertEqual(z["datum"], self.heute)                         # Stand der Daten, nicht Tag der Entscheidung
+        # Sind die KURSE alt, ist die Stimme veraltet - egal, wann die Regel zuletzt entschieden hat
+        z = rg.stimmen_heute([regel], {}, heute=self.heute + pd.Timedelta(days=30))[0]
+        self.assertIn("Daten veraltet", z["fehler"])
+
+    def test_regel_die_noch_nie_entschieden_hat_stimmt_nicht_ab(self):
+        nie = rg.Regel("Nie (GLD)", "Grundregel", "GLD", lambda d, q: v.sma_strategie(d, {"sma": 200}) * np.nan,
+                       [{}], {}, self.regel.daten)
+        z = rg.stimmen_heute([nie], {}, heute=self.heute)[0]
+        self.assertIsNone(z["gewicht"])
+        self.assertIn("noch nie etwas entschieden", z["fehler"])
+
+    def test_markt_ohne_frischen_kurs_ist_veraltet_auch_wenn_der_kalender_weiterlaeuft(self):
+        """Zwei Maerkte auf einem gemeinsamen Kalender: Fuer den einen kommen seit Wochen keine Kurse mehr.
+        Seine Zeile ist veraltet, die des anderen nicht."""
+        kurse = demo_daten(["GLD", "SPY"], "2015-01-01", tage=800, seed=2)
+        kurse["SPY"] = kurse["SPY"].iloc[:-20]
+        heute = kurse["GLD"].index[-1]
+
+        def beide(daten, params):
+            return pd.DataFrame({m: 0.5 for m in ("GLD", "SPY")}, index=daten["GLD"].index)
+        korb = rg.Regel("Zwei", "Trend-Korb", "GLD", beide, [{}], {}, kurse, ziele=("GLD", "SPY"), voll=0.5)
+        gld, spy = rg.stimmen_heute([korb], {}, heute=heute)
+        self.assertEqual((gld["fehler"], gld["datum"]), ("", heute))
+        self.assertIn("Daten veraltet", spy["fehler"])
+        self.assertEqual(spy["datum"], kurse["SPY"].index[-1])
+
+    def test_stehengebliebener_hilfskurs_heisst_keine_stimme(self):
+        """Ein Kurs, den die Regel nur liest (hier der Dollar fuer ein Gold-Signal), bekommt keine neuen Tage
+        mehr. Frueher fiel das nur auf, wenn die Regel daraufhin zufaellig Luecken ausgab."""
+        kurse = demo_daten(["GLD", "DX-Y.NYB"], "2015-01-01", tage=800, seed=2)
+        heute = kurse["GLD"].index[-1]
+
+        def gold_mit_dollar(daten, params):
+            dollar = daten["DX-Y.NYB"]["Close"].reindex(daten["GLD"].index).ffill()     # friert still ein
+            return pd.DataFrame({"GLD": (dollar < dollar.rolling(50).mean()).astype(float)})
+        frisch = rg.Regel("Gold-Dollar", "Gold-Signale", "GLD", gold_mit_dollar, [{}], {}, kurse)
+        self.assertEqual(rg.stimmen_heute([frisch], {}, heute=heute)[0]["fehler"], "")
+        alt = dict(kurse)
+        alt["DX-Y.NYB"] = kurse["DX-Y.NYB"].iloc[:-15]
+        z = rg.stimmen_heute([rg.Regel("Gold-Dollar", "Gold-Signale", "GLD", gold_mit_dollar, [{}], {}, alt)],
+                             {}, heute=heute)[0]
+        self.assertIsNone(z["gewicht"])
+        self.assertIn("Daten veraltet (DX-Y.NYB: letzter Kurs", z["fehler"])
+        # Luecken am Ende der Tabelle zaehlen nicht als Kurs (so sieht ein eingefrorener Wert nach lade_daten aus)
+        luecke = dict(kurse)
+        luecke["DX-Y.NYB"] = kurse["DX-Y.NYB"].copy()
+        luecke["DX-Y.NYB"].iloc[-15:] = np.nan
+        z = rg.stimmen_heute([rg.Regel("Gold-Dollar", "Gold-Signale", "GLD", gold_mit_dollar, [{}], {}, luecke)],
+                             {}, heute=heute)[0]
+        self.assertIn("Daten veraltet (DX-Y.NYB: letzter Kurs", z["fehler"])
+
     def test_protokoll(self):
         with tempfile.TemporaryDirectory() as d:
             datei = Path(d) / "stimmen.csv"
