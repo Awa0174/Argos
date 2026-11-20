@@ -167,6 +167,10 @@ Die zweite Gegenprüfung hat gefunden, dass das vorher nicht einheitlich war. Di
 
 Ehrlich dazu: Von den 22 Regeln liefert mit künstlichen Kursen und Standard-Einstellungen keine einzige eine Lücke. Der Fehler hätte erst eine künftige Regel getroffen. Liefert eine Regel mit echten Kursen doch Lücken, rechnet sie jetzt anders als im letzten Lauf. Ihr alter Stand bleibt dann als eigener Versuch im Versuchsbuch.
 
+**Tage ohne Kurs.** Die dritte Gegenprüfung hat einen verwandten Randfall gefunden. Stehen die Gewichte einer Regel auf einem Kalender mit mehr Tagen, als ihr Markt hat (ein Feiertag des Marktes, eine Datenlücke bei einem von mehreren Märkten), dann ging in der Simulation die Kursbewegung über so eine Lücke verloren: Sie zählte als 0. Außerdem vergaß die Spur für Prüfung 2 und 4 Entscheidungen, die an einem solchen Tag fielen. In meinem Nachbau mit künstlichen Kursen (der Markt hat an 4 % der Werktage zu) unterschieden sich dadurch die Renditen an 21 bis 40 von 1004 Tagen.
+
+Jetzt gilt: Ohne Kurs wird nicht gehandelt. Die Order wartet bis zum nächsten Tag mit Kurs, und die Bewegung über die Lücke zählt an diesem Tag mit. Für die 22 Regeln ändert sich mit künstlichen Kursen nichts: Alle 86 Einstellungen ergeben auf den Entwicklungsdaten Zahl für Zahl dieselben Renditen wie vorher. Mit echten Kursen kann der Trend-Korb betroffen sein, wenn Yahoo für einen der zehn Märkte einen Tag nicht liefert. Er rechnet dann genauer als vorher, und sein alter Stand bleibt als eigener Versuch im Versuchsbuch.
+
 ### Wie viele Jahre gelernt und getestet wird
 
 Der Walk-Forward lernt auf 2, 3 oder 4 Jahren und testet dann ein Jahr. Wie viele Lernjahre es sind, hängt davon ab, wie viele Jahre einer Regel nach ihrem Vorlauf bleiben. Der Vorlauf sind die ersten Tage, in denen zum Beispiel ein Durchschnitt über 200 Tage noch gar nicht rechnen kann.

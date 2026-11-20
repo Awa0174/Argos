@@ -15,6 +15,8 @@ Die Oberfläche handelt nicht und verbindet sich nicht mit MetaTrader. Sie liest
 
 Mit echten Kursen endet der Reiter „Backtest & Risiko“ am ersten Tag des Holdouts. Das sind die letzten 20 % der Zeit, sie bleiben für die Schlussprüfung in `regeln_pruefen.py` verschlossen. Unter der Überschrift der Karte steht, ab welchem Tag das gilt. Mit `--demo` siehst du die ganze künstliche Zeit.
 
+Auch im Reiter „Gold-Signale“ enden die Ergebnis-Kurven der Signale vor dem Holdout. Zwei Dinge reichen dort bis heute: das Lagebild (was die Signale heute sagen) und der Goldkurs selbst. Beides ist kein Ergebnis einer Regel, der Holdout wird dadurch nicht verbraucht. Ehrlich dazu: Wer den Goldkurs der letzten Jahre kennt, ist nicht mehr ganz unvoreingenommen. Das lässt sich bei einem öffentlichen Kurs nicht vermeiden.
+
 ## Starten (kein Node.js nötig)
 
 In PowerShell:
