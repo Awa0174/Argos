@@ -518,7 +518,10 @@ class TestLuecken(unittest.TestCase):
         spaet.iloc[:50] = np.nan
         self.assertEqual(float(v.simuliere(d, spaet, v.KEINE_KOSTEN).renditen.iloc[:51].abs().sum()), 0.0)
 
-    def test_alle_pruefungen_messen_bei_luecken_dieselbe_spur(self):
+    def spur_bei_luecken_pruefen(self, vorlauf: int) -> int:
+        """Walk-Forward und Spur der Testjahre fuer eine Regel mit Luecken vergleichen. Rueckgabe: So viele
+        Testfenster hatten am Tag DAVOR eine Luecke in der gewaehlten Variante. Genau dort zeigt sich, ob die
+        Spur die letzte Entscheidung DIESER Variante haelt (und nicht die der Variante vom Jahr davor)."""
         d = kurse(tage=252 * 7, ticker=("A",), seed=5)
         index = d["A"].index
         gitter = v.parameter_gitter(sma=[20, 60, 150])
@@ -528,7 +531,7 @@ class TestLuecken(unittest.TestCase):
             return merker.setdefault(p["sma"], luecken_strategie(d, p))
         self.assertGreater(int(gewichte({"sma": 20}).isna().sum().sum()), 200)     # sonst prueft der Test nichts
         wf = v.walk_forward(lambda p: v.simuliere(d, gewichte(p), v.KEINE_KOSTEN).renditen, gitter, index,
-                            training_jahre=2, test_jahre=1, vorlauf_tage=160)
+                            training_jahre=2, test_jahre=1, vorlauf_tage=vorlauf)
         spur = v.gewichte_der_testjahre(wf, gewichte, index)
         self.assertFalse(spur.isna().any().any())
         von, bis = wf.oos_renditen.index[0], wf.oos_renditen.index[-1]
@@ -536,12 +539,26 @@ class TestLuecken(unittest.TestCase):
         # Ausnahme wie immer: der erste Tag jedes Testfensters (siehe TestWalkForward).
         r = v.simuliere(d, spur, v.KEINE_KOSTEN).renditen.loc[von:bis]
         mitten = ~r.index.isin([a for _, a, _ in wf.fenster])
-        np.testing.assert_allclose(r[mitten].values, wf.oos_renditen[mitten].values, atol=1e-12)
+        np.testing.assert_allclose(r[mitten].values, wf.oos_renditen[mitten].values, atol=1e-12,
+                                   err_msg=f"Vorlauf {vorlauf}")
         # An einem Lueckentag gilt in der Spur die letzte Entscheidung DIESER Variante
         gehalten = spur.shift(1)
+        luecke_davor = 0
         for schluessel, a, b in wf.fenster:
-            soll = v.gewichte_fuellen(gewichte(json.loads(schluessel))).shift(1).loc[a:b]
-            pd.testing.assert_frame_equal(gehalten.loc[a:b], soll)
+            roh = gewichte(json.loads(schluessel))
+            soll = v.gewichte_fuellen(roh).shift(1).loc[a:b]
+            pd.testing.assert_frame_equal(gehalten.loc[a:b], soll, obj=f"Vorlauf {vorlauf}, Fenster ab {a.date()}")
+            luecke_davor += int(pd.isna(roh.loc[index[index.get_loc(a) - 1], "A"]))
+        return luecke_davor
+
+    def test_alle_pruefungen_messen_bei_luecken_dieselbe_spur(self):
+        """Mit elf verschiedenen Vorlaeufen: So verschieben sich die Testfenster gegen die Lueckentage. Die
+        dritte Gegenpruefung hat gezeigt, dass ein einzelner Vorlauf (160) den wichtigsten Fall nie traf: eine
+        Luecke am Tag direkt vor einem Testfenster. Ohne ihn blieb der Test gruen, auch wenn die Spur dort die
+        Entscheidung der FALSCHEN Variante hielt."""
+        luecken_davor = [self.spur_bei_luecken_pruefen(vorlauf) for vorlauf in range(160, 171)]
+        self.assertEqual(luecken_davor[0], 0)                    # der alte Test (Vorlauf 160) traf den Fall nie
+        self.assertGreaterEqual(sum(n > 0 for n in luecken_davor), 3)    # jetzt kommt er mehrmals vor
 
     def test_check_vergleicht_was_am_tag_wirklich_gilt(self):
         d = kurse(tage=400, ticker=("A",))
@@ -558,8 +575,9 @@ class TestLuecken(unittest.TestCase):
         """Fund der dritten Gegenpruefung: Ein paar Stunden lang verglich der Check nur noch, was an einem Tag
         GILT (Luecke = halten). Ein um einen Tag vorgezogenes Signal fiel damit nur noch an den Tagen auf, an
         denen das Signal gerade wechselt: Mit den Daten bis t steht am Tag t eine Luecke, und die wurde mit
-        dem Wert von gestern gefuellt. Bei 80 Stichproben rutschte so eine Regel in 29 von 200 Kursreihen
-        durch die ganze Pruefung, zehnmal bis zur Freigabe."""
+        dem Wert von gestern gefuellt. Der Helfer der Gegenpruefung hat dazu gemessen (hier nicht nachgerechnet):
+        Bei 80 Stichproben rutschte so eine Regel in 29 von 200 Kursreihen durch die ganze Pruefung, zehnmal
+        bis zur Freigabe."""
         d, p = kurse(tage=1500, ticker=("A",)), {"sma": 200}
         voll = v.gewichte_fuellen(signal_von_morgen_strategie(d, p))
         tage = v.stichproben_tage(len(voll), 15, 0)
