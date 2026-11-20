@@ -468,7 +468,13 @@ def _anteil(z: dict) -> float:
     return z["anteil"] if z.get("anteil") is not None else z["gewicht"]
 
 
-def erwartete_regeln(freigabe: dict) -> dict[str | None, list[str]]:
+class Erwartet(dict):
+    """MT5-Symbol -> Namen der Regeln, die abstimmen muessen (Ergebnis von erwartete_regeln).
+    nur_uebung: die Namen darunter, die NUR Uebungsregel sind, also die Pruefung nicht bestanden haben."""
+    nur_uebung: frozenset = frozenset()
+
+
+def erwartete_regeln(freigabe: dict) -> Erwartet:
     """MT5-Symbol -> Namen der Regeln, die heute fuer dieses Symbol abstimmen MUESSEN: die
     freigegebenen, handelbaren Regeln aus der Freigabe-Liste und die Uebungsregeln.
 
@@ -478,7 +484,8 @@ def erwartete_regeln(freigabe: dict) -> dict[str | None, list[str]]:
     Unter dem Schluessel None stehen Uebungsregeln, deren Symbol unbekannt ist (kein Eintrag in der
     Liste): Fehlt so eine, ist vorsichtshalber jedes Symbol unklar."""
     eintraege = freigabe.get("regeln", {})
-    erwartet: dict[str | None, list[str]] = {}
+    erwartet = Erwartet()
+    erwartet.nur_uebung = frozenset(n for n in UEBUNGSREGELN if not eintraege.get(n, {}).get("freigegeben"))
     for name, e in eintraege.items():
         if not (e.get("freigegeben") or name in UEBUNGSREGELN):
             continue
@@ -498,13 +505,23 @@ def entscheiden(stimmen: list[dict], symbole: list[str],
     von ihnen "investiert" sagt (eine Regel sagt das, wenn ihr Platz mindestens halb belegt ist).
     Gleichstand heisst nicht investiert. Ohne freigegebene Regel: nicht investiert (so hast du es gewaehlt).
     Korb-Regeln stimmen nur mit, wenn sie als Ganzes handelbar sind (siehe Regel.handelbar).
+    Eine Uebungsregel entscheidet nur, solange es fuer das Symbol KEINE Regel gibt, die die Pruefung
+    bestanden hat. Gibt es eine, schweigt die Uebungsregel: Sie darf eine bestandene Regel nie ueberstimmen.
     erwartet (aus erwartete_regeln): Fehlt eine Regel, die abstimmen muesste, ist das Symbol unklar."""
     ergebnis = {}
     geladen = {z["regel"] for z in stimmen}
     erwartet = erwartet or {}
+    nur_uebung = getattr(erwartet, "nur_uebung", frozenset())
     for sym in symbole:
         frei = [z for z in stimmen if z["mt5"] == sym and z["freigegeben"] and z.get("handelbar", True)]
         fehlt = [n for n in erwartet.get(sym, []) + erwartet.get(None, []) if n not in geladen]
+        bestanden = [z for z in frei if not z.get("uebung")]
+        fehlt_bestanden = [n for n in fehlt if n not in nur_uebung]
+        schweigt = ""
+        if bestanden or fehlt_bestanden:             # es gibt eine bestandene Regel: Sie entscheidet allein
+            stumm = [z["regel"] for z in frei if z.get("uebung")]
+            schweigt = f" [Uebungsregel stimmt nicht mit: {', '.join(stumm)}]" if stumm else ""
+            frei, fehlt = bestanden, fehlt_bestanden
         if fehlt:
             ergebnis[sym] = Entscheidung(sym, None, "Regel konnte nicht geladen werden: " + ", ".join(fehlt)
                                          + " (Internet oder Schluessel pruefen; gibt es die Regel nicht mehr: "
@@ -520,11 +537,12 @@ def entscheiden(stimmen: list[dict], symbole: list[str],
             continue
         mittel = sum(_anteil(z) for z in frei) / len(frei)
         ja = sum(_anteil(z) >= 0.5 for z in frei)
-        uebung = " [UEBUNG: " + ", ".join(z["regel"] for z in frei if z.get("uebung")) + "]" \
-            if any(z.get("uebung") for z in frei) else ""
+        nur_spiel = all(z.get("uebung") for z in frei)           # dann hat KEINE von ihnen die Pruefung bestanden
+        uebung = " [UEBUNG: " + ", ".join(z["regel"] for z in frei) + "]" if nur_spiel else schweigt
+        art = "Uebungsregeln" if nur_spiel else "freigegebenen Regeln"
         # Mehrheit der Regeln, nicht Mittel der Gewichte: Sonst koennte EINE Regel mit vollem Gewicht
         # zwei Regeln ueberstimmen, die fast ganz draussen sind. Das Mittel steht nur zur Auskunft dabei.
-        ergebnis[sym] = Entscheidung(sym, ja > len(frei) / 2, f"{ja} von {len(frei)} freigegebenen Regeln "
+        ergebnis[sym] = Entscheidung(sym, ja > len(frei) / 2, f"{ja} von {len(frei)} {art} "
                                      f"sagen investiert (Mittel {mittel:.2f}){uebung}", [z["regel"] for z in frei])
     return ergebnis
 

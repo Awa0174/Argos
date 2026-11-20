@@ -102,7 +102,14 @@ class TestAusfall(unittest.TestCase):
         self.freigabe["regeln"]["SMA 200 (SPY)"] = {**self.freigabe["regeln"]["gut"], "freigegeben": False}
         erwartet = rg.erwartete_regeln(self.freigabe)
         self.assertEqual(erwartet["US500"], ["gut", "SMA 200 (SPY)"])
-        self.assertIsNone(rg.entscheiden([stimme("gut", "US500", True, 1.0)], ["US500"], erwartet)["US500"].investiert)
+        self.assertEqual(erwartet.nur_uebung, {"SMA 200 (SPY)"})
+        # Fuer US500 gibt es die bestandene Regel "gut": Sie entscheidet allein, die fehlende
+        # Uebungsregel stoert nicht
+        self.assertIs(rg.entscheiden([stimme("gut", "US500", True, 1.0)], ["US500"], erwartet)["US500"].investiert, True)
+        # Ohne bestandene Regel fuer das Symbol entscheidet die Uebungsregel. Fehlt sie: unklar
+        del self.freigabe["regeln"]["gut"]
+        erwartet = rg.erwartete_regeln(self.freigabe)
+        self.assertIsNone(rg.entscheiden([], ["US500"], erwartet)["US500"].investiert)
         # Gibt es noch gar keine Freigabe-Liste, ist das Symbol der Uebungsregel unbekannt:
         # Fehlt sie dann, ist vorsichtshalber jedes Symbol unklar
         erwartet = rg.erwartete_regeln({})
@@ -152,6 +159,62 @@ class TestStimmen(unittest.TestCase):
             rg.stimmen_protokollieren(st, datei)
             rg.stimmen_protokollieren(st, datei)
             self.assertEqual(len(datei.read_text(encoding="utf-8").strip().splitlines()), 3)
+
+
+class TestUebungUndBestandeneRegel(unittest.TestCase):
+    """Die Uebungsregel hat die Pruefung NICHT bestanden. Sobald es fuer ihr Symbol eine bestandene Regel
+    gibt, darf sie deren Entscheidung nicht mehr kippen."""
+
+    def setUp(self):
+        self.alt = set(rg.UEBUNGSREGELN)
+        rg.UEBUNGSREGELN.clear()
+        rg.UEBUNGSREGELN.add("SMA 200 (SPY)")
+        eintrag = {"freigegeben": True, "ziel": "SPY", "mt5": "US500", "handelbar": True}
+        self.freigabe = {"regeln": {"gut": eintrag, "SMA 200 (SPY)": {**eintrag, "freigegeben": False}}}
+        self.erwartet = rg.erwartete_regeln(self.freigabe)
+
+    def tearDown(self):
+        rg.UEBUNGSREGELN.clear()
+        rg.UEBUNGSREGELN.update(self.alt)
+
+    def urteil(self, *paare, erwartet=None):
+        st = [{**stimme(name, "US500", True, g), "uebung": name == "SMA 200 (SPY)"} for name, g in paare]
+        return rg.entscheiden(st, ["US500"], self.erwartet if erwartet is None else erwartet)["US500"]
+
+    def test_uebungsregel_kann_eine_bestandene_regel_nicht_ueberstimmen(self):
+        e = self.urteil(("gut", 1.0), ("SMA 200 (SPY)", 0.0))
+        self.assertIs(e.investiert, True)            # frueher: Gleichstand -> raus
+        self.assertEqual(e.regeln, ["gut"])
+        self.assertIn("1 von 1 freigegebenen Regeln", e.text)
+        self.assertIn("Uebungsregel stimmt nicht mit: SMA 200 (SPY)", e.text)
+        self.assertIs(self.urteil(("gut", 0.0), ("SMA 200 (SPY)", 1.0)).investiert, False)
+
+    def test_uebungsregel_gibt_bei_zwei_bestandenen_nicht_den_ausschlag(self):
+        self.freigabe["regeln"]["zweite"] = dict(self.freigabe["regeln"]["gut"])
+        erwartet = rg.erwartete_regeln(self.freigabe)
+        e = self.urteil(("gut", 1.0), ("zweite", 0.0), ("SMA 200 (SPY)", 1.0), erwartet=erwartet)
+        self.assertIs(e.investiert, False)           # 1 von 2 bestandenen: Gleichstand heisst nicht investiert
+        self.assertIn("1 von 2", e.text)
+
+    def test_fehlt_die_bestandene_regel_entscheidet_nicht_die_uebungsregel(self):
+        e = self.urteil(("SMA 200 (SPY)", 1.0))      # "gut" konnte nicht geladen werden
+        self.assertIsNone(e.investiert)
+        self.assertIn("gut", e.text)
+
+    def test_allein_entscheidet_die_uebungsregel_weiter_und_ist_markiert(self):
+        del self.freigabe["regeln"]["gut"]
+        e = self.urteil(("SMA 200 (SPY)", 1.0), erwartet=rg.erwartete_regeln(self.freigabe))
+        self.assertIs(e.investiert, True)
+        self.assertIn("1 von 1 Uebungsregeln", e.text)
+        self.assertIn("[UEBUNG: SMA 200 (SPY)]", e.text)
+        self.assertNotIn("freigegebenen", e.text)
+
+    def test_bestandene_uebungsregel_zaehlt_als_normale_regel(self):
+        self.freigabe["regeln"]["SMA 200 (SPY)"]["freigegeben"] = True
+        erwartet = rg.erwartete_regeln(self.freigabe)
+        self.assertEqual(erwartet.nur_uebung, frozenset())
+        e = rg.entscheiden([stimme("gut", "US500", True, 1.0)], ["US500"], erwartet)["US500"]
+        self.assertIsNone(e.investiert)              # dann MUSS sie abstimmen; fehlt sie, ist es unklar
 
 
 class TestUebung(unittest.TestCase):
