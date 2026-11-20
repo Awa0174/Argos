@@ -346,7 +346,8 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
                           f"Regeln, die alle fuenf Pruefungen bestanden haben.")
     if e.get("nicht_neu_geprueft_seit"):
         return _bleibt_zu(f"{name} konnte im letzten Gesamt-Lauf nicht neu geprueft werden (Daten fehlten seit "
-                          f"{e['nicht_neu_geprueft_seit']}). Erst den Gesamt-Lauf wiederholen:  python regeln_pruefen.py")
+                          f"{e['nicht_neu_geprueft_seit']}). Erst den Gesamt-Lauf wiederholen:  "
+                          f"python regeln_pruefen.py")
     sharpe_test = e.get("werte", {}).get("sharpe_oos")
     if sharpe_test is None:
         return _bleibt_zu(f"In {datei.name} fehlt der Sharpe der Testjahre. Bitte den Gesamt-Lauf neu starten.")

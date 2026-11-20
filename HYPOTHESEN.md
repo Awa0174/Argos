@@ -6,10 +6,11 @@ Hier steht für jede Handelsregel, welche Idee dahintersteckt. Der Eintrag wird 
 
 **Die Regeln dieses Buchs**
 
-1. Kein Eintrag, kein Test. `regeln_pruefen.py` prüft nur Regeln, deren Name mit einer Überschrift aus diesem Buch beginnt. Alle anderen meldet es als „keine Hypothese hinterlegt“.
+1. Kein Eintrag, kein Test. `regeln_pruefen.py` prüft nur Regeln, die hier einen Eintrag haben. Alle anderen meldet es als „keine Hypothese hinterlegt“. Ein Eintrag gehört zu einer Regel, wenn der Regelname gleich der Überschrift ist oder danach nur noch ein Zusatz in Klammern kommt: „SMA 200 (GLD)“ gehört zu „SMA 200“. Eine Regel „SMA 200 mit Hebel (SPY)“ gehört nicht dazu und braucht einen eigenen Eintrag. So kann keine neue Regel still die Idee einer anderen erben. Ausnahme: Endet eine Überschrift mit einem Stern (`*`), gilt der Eintrag für eine ganze Familie von Regeln, deren Name so beginnt (zum Beispiel eine Regel je Suchbegriff).
 2. Erst aufschreiben, dann testen. Der Eintrag kommt ins Repo, bevor die Regel echte Kurse sieht. Das Datum der Änderung im Repo ist der Beleg.
 3. Die Varianten stehen im Eintrag. Wer sie später ändert, darf das. Aber alle alten Varianten bleiben im Versuchsbuch und zählen bei Prüfung 5 weiter mit.
 4. Ehrlich bleiben. War die Regel schon getestet, als der Eintrag geschrieben wurde, steht dort „nein (nachträglich)“.
+5. Ausfüllen, nicht abschreiben. Die Zeilen „Idee“, „Was die Idee widerlegt“ und „Vor dem ersten Test ...“ sind Pflicht. Steht dort noch der Text aus dem Muster unten, gilt die Zeile als leer. In der letzten Zeile zählt nur ein klares „ja“ oder „nein“ (ein Zusatz in Klammern ist erlaubt).
 
 **So sieht ein Eintrag aus** (die Überschrift ist der Anfang des Regelnamens, genau wie im Programm):
 
@@ -215,7 +216,7 @@ Die Einträge der ersten 15 Regeln sind nachträglich entstanden. Diese Regeln w
 - **Aufgeschrieben am:** 2026-11-20
 - **Vor dem ersten Test mit echten Kursen festgelegt:** ja (bis 20.11.2026 nie mit echten Kursen getestet, der Abruf der Wetterdaten ist am 19.11.2026 gescheitert)
 
-## 79 Suchinteresse
+## 79 Suchinteresse *
 - **Bereich:** Alternative Daten
 - **Idee:** Steigt das Suchinteresse für einen Begriff ungewöhnlich stark, wächst die Aufmerksamkeit für den passenden Markt. Dann wird dort investiert.
 - **Wer verliert das Geld, und warum hört er nicht auf:** Vermutung: Privatanleger, die erst nach der großen Aufmerksamkeit kaufen. Es kann auch genau umgekehrt sein, die Richtung ist unklar.

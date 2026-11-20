@@ -40,6 +40,7 @@ MT5-Symbol (z. B. Erdgas UNG) werden geprueft, koennen aber noch nicht gehandelt
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -310,44 +311,75 @@ def sammeln(demo: bool = False, nur: list[str] | None = None) -> tuple[list[Rege
 # ---------------------------------------------------------------------------
 # Hypothesen-Buch: erst die Idee aufschreiben, dann testen
 # ---------------------------------------------------------------------------
-PFLICHT_IM_EINTRAG = ("idee", "widerlegt", "vor dem ersten test")
+# So MUSS eine Zeile des Eintrags anfangen, damit sie als Pflichtfeld zaehlt (nach '- **')
+PFLICHT_IM_EINTRAG = ("idee", "was die idee widerlegt", "vor dem ersten test")
+_JA_ODER_NEIN = re.compile(r"(ja|nein)(\s*[(,.;:-].*)?", re.S)   # "ja", "nein (nachtraeglich ...)", nicht "ja oder nein"
+
+
+def _feld(zeile: str) -> tuple[str, str]:
+    """'- **Idee:** Trend' -> ('idee', 'Trend'). Zeile ohne Doppelpunkt -> ('', '')."""
+    kopf, trenner, wert = zeile.partition(":")
+    return (kopf.strip(" -*").lower(), wert.strip(" *")) if trenner else ("", "")
 
 
 def hypothesen_laden(datei: Path | None = None) -> dict[str, dict]:
     """Liest HYPOTHESEN.md. Jede Ueberschrift '## Name' beginnt einen Eintrag.
 
-    Rueckgabe: Name -> {"vorab": True/False, "vollstaendig": True/False}
-      vorab        steht in der Zeile 'Vor dem ersten Test ... festgelegt:' ein 'ja'?
-      vollstaendig sind Idee, Widerlegung und die Vorab-Zeile ausgefuellt?
-    Zeilen in Code-Bloecken (zwischen ```) zaehlen nicht - dort steht nur das Muster."""
+    Rueckgabe: Name -> {"vorab": True/False, "vollstaendig": True/False, "familie": True/False}
+      vorab        steht in der Zeile 'Vor dem ersten Test ... festgelegt:' ein klares 'ja'?
+      vollstaendig sind Idee, Widerlegung und die Vorab-Zeile (klar 'ja' oder 'nein') ausgefuellt?
+      familie      endet die Ueberschrift mit ' *', gilt der Eintrag fuer alle Regeln, deren Name mit ihr
+                   beginnt (z. B. eine Regel je Suchbegriff). Der Stern gehoert nicht zum Namen.
+    Zeilen in Code-Bloecken (zwischen ```) zaehlen nicht: Dort steht nur das Muster. Wer den Text aus
+    dem Muster unveraendert stehen laesst, hat das Feld nicht ausgefuellt."""
     datei = datei or HYPOTHESEN_DATEI
     if not datei.exists():
         return {}
-    eintraege, name, im_code = {}, None, False
-    for zeile in datei.read_text(encoding="utf-8").splitlines():
+    zeilen = datei.read_text(encoding="utf-8").splitlines()
+    muster, im_code = set(), False                   # 1. Durchgang: die Texte aus dem Muster sammeln
+    for zeile in zeilen:
+        if zeile.strip().startswith("```"):
+            im_code = not im_code
+        elif im_code:
+            muster.add(_feld(zeile)[1])
+    eintraege, name, im_code = {}, None, False       # 2. Durchgang: die Eintraege lesen
+    for zeile in zeilen:
         if zeile.strip().startswith("```"):
             im_code = not im_code
         elif im_code:
             continue
         elif zeile.startswith("## "):
-            name = zeile[3:].strip()
-            eintraege[name] = {"vorab": False, "gefunden": set()}
-        elif name and ":" in zeile:
-            kopf, wert = zeile.split(":", 1)
-            wert = wert.strip(" *")
-            for pflicht in PFLICHT_IM_EINTRAG:
-                if pflicht in kopf.lower() and wert:
-                    eintraege[name]["gefunden"].add(pflicht)
-            if "vor dem ersten test" in kopf.lower():
-                eintraege[name]["vorab"] = wert.lower().startswith("ja")
-    return {n: {"vorab": e["vorab"], "vollstaendig": len(e["gefunden"]) == len(PFLICHT_IM_EINTRAG)}
-            for n, e in eintraege.items()}
+            titel = zeile[3:].strip()
+            name = titel.rstrip("*").strip()
+            eintraege[name] = {"vorab": False, "gefunden": set(), "familie": titel.endswith("*")}
+        elif name:
+            kopf, wert = _feld(zeile)
+            pflicht = next((x for x in PFLICHT_IM_EINTRAG if kopf.startswith(x)), None)
+            if pflicht is None or not wert or wert in muster:
+                continue
+            if pflicht == "vor dem ersten test":     # hier zaehlt nur ein klares ja oder nein
+                antwort = _JA_ODER_NEIN.fullmatch(wert.lower())
+                if antwort is None:
+                    continue
+                eintraege[name]["vorab"] = antwort.group(1) == "ja"
+            eintraege[name]["gefunden"].add(pflicht)
+    return {n: {"vorab": e["vorab"], "vollstaendig": len(e["gefunden"]) == len(PFLICHT_IM_EINTRAG),
+                "familie": e["familie"]} for n, e in eintraege.items()}
 
 
 def hypothese_fuer(regelname: str, hypothesen: dict[str, dict]) -> str | None:
-    """Der Eintrag, mit dessen Ueberschrift der Regelname beginnt (bei mehreren der laengste).
-    Beispiel: 'SMA 200 (GLD)' gehoert zum Eintrag 'SMA 200'. None = kein Eintrag."""
-    passend = [n for n in hypothesen if regelname.startswith(n)]
+    """Der Eintrag, der zu einem Regelnamen gehoert. None = kein Eintrag.
+
+    Der Name muss gleich der Ueberschrift sein oder direkt danach mit ' (' weitergehen:
+    'SMA 200 (GLD)' gehoert zu 'SMA 200', aber 'SMA 2000 (GLD)' und 'SMA 200 mit Hebel (SPY)' nicht.
+    So kann eine neue Regel nicht still den Eintrag einer anderen erben. Nur bei einem Familien-Eintrag
+    (Ueberschrift mit ' *') darf nach einem Leerzeichen beliebiger Text folgen. Bei mehreren Treffern
+    gilt der laengste."""
+    def passt(n: str) -> bool:
+        rest = regelname[len(n):]
+        return regelname.startswith(n) and (rest == "" or rest.startswith(" (") or (
+            bool(hypothesen[n].get("familie")) and rest.startswith(" ")))
+    passend = [n for n in hypothesen if passt(n)]
     return max(passend, key=len) if passend else None
 
 

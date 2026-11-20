@@ -221,6 +221,45 @@ class TestHypothesen(unittest.TestCase):
         self.assertEqual(rg.hypothese_fuer("SMA 200 Spezial (SPY)", hyp), "SMA 200 Spezial")   # laengster Treffer
         self.assertIsNone(rg.hypothese_fuer("Ganz neue Regel", hyp))
 
+    def _buch(self, text: str) -> dict:
+        with tempfile.TemporaryDirectory() as d:
+            datei = Path(d) / "HYPOTHESEN.md"
+            datei.write_text(text, encoding="utf-8")
+            return rg.hypothesen_laden(datei)
+
+    MUSTER = ("```\n## Name der Regel\n- **Idee:** was die Regel tut und warum das Geld bringen soll\n"
+              "- **Was die Idee widerlegt:** ein Ergebnis, bei dem wir die Idee aufgeben\n"
+              "- **Vor dem ersten Test mit echten Kursen festgelegt:** ja oder nein\n```\n")
+    VORAB = "- **Vor dem ersten Test mit echten Kursen festgelegt:** "
+
+    def test_pflichtfelder_muessen_wirklich_ausgefuellt_sein(self):
+        widerlegt = "- **Was die Idee widerlegt:** nichts besser als Halten\n"
+        hyp = self._buch(
+            self.MUSTER
+            + "## Gut\n- **Idee:** Trend\n" + widerlegt + self.VORAB + "ja (noch nie getestet)\n"
+            + "## Idee leer\n- **Idee:**\n" + widerlegt + self.VORAB + "nein\n"
+            + "## Idee fehlt\n" + widerlegt + self.VORAB + "nein\n"          # 'Idee' steckt nur in 'Was die Idee ...'
+            + "## Muster kopiert\n- **Idee:** was die Regel tut und warum das Geld bringen soll\n"
+            "- **Was die Idee widerlegt:** ein Ergebnis, bei dem wir die Idee aufgeben\n" + self.VORAB + "ja oder nein\n"
+            + "## Unklar\n- **Idee:** Trend\n" + widerlegt + self.VORAB + "ja oder nein, mal sehen\n"
+            + "## Nachtraeglich\n- **Idee:** Trend\n" + widerlegt + self.VORAB + "nein (nachtraeglich)\n")
+        self.assertEqual({n: (e["vollstaendig"], e["vorab"]) for n, e in hyp.items()},
+                         {"Gut": (True, True), "Idee leer": (False, False), "Idee fehlt": (False, False),
+                          "Muster kopiert": (False, False), "Unklar": (False, False),
+                          "Nachtraeglich": (True, False)})
+
+    def test_neue_regel_erbt_keinen_fremden_eintrag(self):
+        eintrag = "- **Idee:** x\n- **Was die Idee widerlegt:** y\n" + self.VORAB + "nein\n"
+        hyp = self._buch("## SMA 200\n" + eintrag + "## Trend-Korb\n" + eintrag + "## 79 Suchinteresse *\n" + eintrag)
+        self.assertEqual(set(hyp), {"SMA 200", "Trend-Korb", "79 Suchinteresse"})    # der Stern gehoert nicht zum Namen
+        for name in ("SMA 200", "SMA 200 (GLD)", "SMA 200 (SPY)"):
+            self.assertEqual(rg.hypothese_fuer(name, hyp), "SMA 200", name)
+        for name in ("SMA 2000 (GLD)", "SMA 200 mit Hebel 3 (SPY)", "SMA 200(GLD)", "Trend-Korb v2 mit Optimierung"):
+            self.assertIsNone(rg.hypothese_fuer(name, hyp), name)
+        # Familien-Eintrag (Stern): eine Regel je Suchbegriff, alle unter derselben Idee
+        self.assertEqual(rg.hypothese_fuer("79 Suchinteresse gold kaufen (GLD)", hyp), "79 Suchinteresse")
+        self.assertIsNone(rg.hypothese_fuer("79 Suchinteressen (GLD)", hyp))
+
     def test_regel_ohne_hypothese_wird_nicht_geprueft(self):
         kurse = demo_daten(["GLD"], "2005-01-03", tage=3000, seed=4)
         ohne = rg.Regel("Namenlose Idee", "Test", "GLD", v.sma_strategie, [{"sma": 200}], {"sma": 200}, kurse)
