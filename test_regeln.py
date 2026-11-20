@@ -353,6 +353,38 @@ class TestPruefen(unittest.TestCase):
         self.assertFalse(gesperrt["freigegeben"])
         self.assertIn("Versuchsbuch", gesperrt["urteil"])
 
+    def test_pruefung_2_und_4_messen_die_gehandelte_spur_nicht_den_standard(self):
+        kurse = demo_daten(["GLD"], "2005-01-03", tage=3000, seed=4)     # Seed 4: Halten bringt Gewinn
+
+        def schalter(daten, params):                 # an=1: immer investiert, an=0: nie investiert
+            return pd.DataFrame({"GLD": float(params["an"])}, index=daten["GLD"].index)
+        # Der Standard-Parameter investiert NIE. Der Walk-Forward waehlt aber an=1, und das wird gehandelt.
+        r = rg.Regel("Schalter", "Test", "GLD", schalter, [{"an": 0}, {"an": 1}], {"an": 0}, kurse)
+        e = rp.pruefe(r, v.Versuchsbuch(), 20)
+        self.assertEqual(e["params"], {"an": 1})
+        entw, _ = v.teile_holdout(kurse, rp.HOLDOUT_ANTEIL)
+        von, bis = e["_oos"].index[0], e["_oos"].index[-1]
+        halten2 = v.simuliere(entw, schalter(entw, {"an": 1}), rp.KOSTEN.mal(2)).renditen.loc[von:bis]
+        # Frueher stand hier 0,00 (der Standard investiert nie), obwohl an=1 gehandelt worden waere
+        self.assertGreater(e["werte"]["sharpe_kosten_x2"], 0.1)
+        self.assertAlmostEqual(e["werte"]["sharpe_kosten_x2"], v.sharpe(halten2), delta=0.02)
+        self.assertEqual(e["werte"]["zufall_p"], 1.0)        # immer investiert: Timing kann kein Zufall schlagen
+
+    def test_fenster_richten_sich_nach_den_tagen_nach_dem_vorlauf(self):
+        def halten(daten, params):
+            return pd.DataFrame({"GLD": 1.0}, index=daten["GLD"].index)
+
+        def regel(tage_gesamt, vorlauf):
+            kurse = demo_daten(["GLD"], "2005-01-03", tage=tage_gesamt, seed=4)
+            return rg.Regel("Lang", "Test", "GLD", halten, [{}], {}, kurse, vorlauf=vorlauf)
+        # 7,1 Jahre Entwicklungsdaten, Vorlauf 756 Tage: 4 Jahre Training passen nicht, 2 Jahre schon
+        e = rp.pruefe(regel(int(7.1 * 252 / 0.8), 756), v.Versuchsbuch(), 10)
+        self.assertIn("werte", e)
+        self.assertEqual(len(e["_oos"]), 2 * 252)
+        # 4,0 Jahre und Vorlauf 260: kein Fenster passt -> klare Auskunft statt Fehlermeldung
+        e = rp.pruefe(regel(int(4.01 * 252 / 0.8), 260), v.Versuchsbuch(), 10)
+        self.assertEqual(e["urteil"], "zu wenig Daten")
+
     def test_blick_in_die_zukunft_faellt_durch(self):
         kurse = demo_daten(["GLD"], "2005-01-03", tage=3000, seed=4)
 

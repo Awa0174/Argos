@@ -17,6 +17,8 @@ Fuer JEDE Regel dieselben fuenf Pruefungen (nur auf den Entwicklungsdaten, der H
   3  besser als den Wert einfach zu halten   (15: lohnt sich der Aufwand?)
   4  Timing besser als Zufall, p < 0,05      (19: steckt der Gewinn im Timing oder nur im Markt?)
   5  Deflated Sharpe signifikant             (19: Huerde steigt mit der Zahl ALLER getesteten Varianten)
+Alle fuenf messen dieselbe Spur: die Testjahre des Walk-Forward, in jedem Jahr mit dem Parameter, der
+im Training davor am besten war. Genau so wird eine freigegebene Regel auch gehandelt.
 Vorher: Blick-in-die-Zukunft-Check (11). Wer da durchfaellt, ist sofort raus.
 Noch davor: Die Regel braucht einen Eintrag in HYPOTHESEN.md (erst die Idee, dann der Test).
 
@@ -98,8 +100,11 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int) -> dict:
     ergebnis["holdout_start"] = str(holdout_start.date())      # ab hier hat die Pruefung NICHTS gesehen
     index = entw[regel.ziel].index
     jahre = len(index) / 252
-    if jahre < 4:
-        sag(f"  zu wenig Entwicklungsdaten ({jahre:.1f} Jahre) - nicht pruefbar")
+    nutzbar = len(index) - regel.vorlauf             # nur die Tage NACH dem Vorlauf kann der Walk-Forward nutzen
+    training = 4 if jahre >= 7 and nutzbar >= 5 * 252 else 2
+    if jahre < 4 or nutzbar < (training + 1) * 252:
+        sag(f"  zu wenig Entwicklungsdaten ({jahre:.1f} Jahre, davon {max(nutzbar, 0) / 252:.1f} nach dem "
+            f"Vorlauf) - nicht pruefbar")
         return {**ergebnis, "urteil": "zu wenig Daten"}
 
     fehler = v.pruefe_lookahead(regel.strategie, entw, regel.standard, stichproben=regel.lookahead_stichproben)
@@ -108,10 +113,17 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int) -> dict:
         return {**ergebnis, "urteil": "durchgefallen: Blick in die Zukunft"}
     sag("  11 Kein Blick in die Zukunft: OK")
 
-    def bewerte(p):
-        return v.simuliere(entw, regel.strategie(entw, p), KOSTEN).renditen
+    gemerkt = {}
 
-    training = 4 if jahre >= 7 else 2
+    def gewichte(p):                                 # jede Variante nur einmal rechnen
+        k = json.dumps(p, sort_keys=True)
+        if k not in gemerkt:
+            gemerkt[k] = regel.strategie(entw, p)
+        return gemerkt[k]
+
+    def bewerte(p):
+        return v.simuliere(entw, gewichte(p), KOSTEN).renditen
+
     wf = v.walk_forward(bewerte, regel.gitter, index, training_jahre=training, test_jahre=1,
                         vorlauf_tage=regel.vorlauf)
     oos = wf.oos_renditen
@@ -124,9 +136,13 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int) -> dict:
         f"Sharpe im Training {ueb.training:.2f}, in den Testjahren {ueb.test:.2f} -> {ueb.text}")
     sag(f"     zuletzt gewaehlt {params}")
 
-    stress = v.kosten_stresstest(regel.strategie, entw, regel.standard, KOSTEN, faktoren=(1, 2))
-    kosten2 = float(stress.loc["Kosten x2", "Sharpe"])
-    sag(f"  14 Sharpe bei normalen / doppelten Kosten: {stress.loc['Kosten x1', 'Sharpe']:.2f} / {kosten2:.2f}")
+    # Pruefung 2 und 4 messen dieselbe Spur wie 1, 3 und 5 und wie spaeter der Handel: die Testjahre,
+    # in jedem Jahr mit dem Parameter, der im Training davor gewonnen hat (nicht mehr den Standard-
+    # Parameter ueber die ganze Zeit). Wechselt der Parameter zwischen zwei Jahren, kostet das mit.
+    spur = v.gewichte_der_testjahre(wf, gewichte, index)
+    kosten1 = v.sharpe(v.simuliere(entw, spur, KOSTEN).renditen.loc[von:bis])
+    kosten2 = v.sharpe(v.simuliere(entw, spur, KOSTEN.mal(2)).renditen.loc[von:bis])
+    sag(f"  14 Sharpe der Testjahre bei normalen / doppelten Kosten: {kosten1:.2f} / {kosten2:.2f}")
 
     # Vergleich fuer Pruefung 3: normal "den Wert einfach halten", bei Korb-Regeln ihr eigener Vergleich
     # (derselbe Korb mit denselben festen Gewichten, nur ohne die Regel)
@@ -140,15 +156,14 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int) -> dict:
         f"{vergleich_name}: Sharpe {k_halten['Sharpe']:.2f}, CAGR {k_halten['CAGR']:.1%}, "
         f"MaxDD {k_halten['MaxDD']:.1%}")
 
-    g_std = regel.strategie(entw, regel.standard)
-    zufall = v.zufallstest(entw, g_std, KOSTEN, durchlaeufe=zufall_laeufe)
+    zufall = v.zufallstest(entw, spur, KOSTEN, durchlaeufe=zufall_laeufe)
     sag(f"  19 Timing besser als Zufall? p = {zufall.p_wert:.3f} ({zufall.beschreibung})")
-    belegt = g_std[regel.maerkte].abs().sum(axis=1)
+    belegt = spur[regel.maerkte].abs().sum(axis=1)
     if regel.ziele:
-        sag(f"     Mindestens ein Markt belegt an {(belegt > 0).mean():.0%} der Tage, "
+        sag(f"     In den Testjahren mindestens ein Markt belegt an {(belegt > 0).mean():.0%} der Tage, "
             f"im Mittel {belegt.mean():.0%} des Kontos investiert")
     else:
-        sag(f"     Investiert an {(belegt > 0).mean():.0%} der Tage")
+        sag(f"     In den Testjahren investiert an {(belegt > 0).mean():.0%} der Tage")
 
     return {**ergebnis, "params": params, "_oos": oos,
             "werte": {"wf_training": round(ueb.training, 3), "wf_test": round(ueb.test, 3),

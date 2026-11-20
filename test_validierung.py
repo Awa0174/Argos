@@ -5,6 +5,7 @@ Wichtig: Hier wird auch geprueft, dass die Pruefungen ECHTE Fehler finden
 (z. B. eine Strategie, die absichtlich in die Zukunft schaut).
 """
 import datetime as dt
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -103,6 +104,42 @@ class TestWalkForward(unittest.TestCase):     # 12
         index = pd.bdate_range("2010-01-01", periods=100)
         with self.assertRaises(ValueError):
             v.walk_forward(lambda p: pd.Series(0.0, index=index), [{}], index)
+
+    def test_gewichte_der_testjahre_sind_die_des_jeweils_gewaehlten_parameters(self):
+        d = kurse(tage=252 * 7, ticker=("A",), seed=5)       # Seed 5: in jedem Fenster gewinnt ein anderer
+        index = d["A"].index
+        gitter = v.parameter_gitter(sma=[20, 60, 150])
+        merker = {}
+
+        def gewichte(p):
+            return merker.setdefault(p["sma"], v.sma_strategie(d, p))
+        wf = v.walk_forward(lambda p: v.simuliere(d, gewichte(p), v.KEINE_KOSTEN).renditen, gitter, index,
+                            training_jahre=2, test_jahre=1, vorlauf_tage=160)
+        self.assertGreater(wf.tabelle["bester_Param"].nunique(), 1)       # sonst prueft der Test nichts
+        self.assertEqual(len(wf.fenster), len(wf.tabelle))
+        spur = v.gewichte_der_testjahre(wf, gewichte, index)
+        von, bis = wf.oos_renditen.index[0], wf.oos_renditen.index[-1]
+        self.assertEqual(spur.index[0], index[index.get_loc(von) - 1])    # ein Tag Anlauf davor
+        self.assertEqual(spur.index[-1], bis)
+        # Gehalten wird an jedem Testtag genau die Position des dort gewaehlten Parameters
+        gehalten = spur.shift(1)
+        for schluessel, a, b in wf.fenster:
+            soll = gewichte(json.loads(schluessel)).shift(1).loc[a:b]
+            pd.testing.assert_frame_equal(gehalten.loc[a:b], soll)
+        # Ohne Kosten ergibt die Spur dieselben Renditen wie der Walk-Forward. Ausnahme ist der erste Tag
+        # jedes Testfensters: Ueber Nacht haelt die Spur noch die Position des ALTEN Parameters (so waere
+        # es wirklich gewesen), der Walk-Forward rechnet dort schon mit der des neuen.
+        r = v.simuliere(d, spur, v.KEINE_KOSTEN).renditen.loc[von:bis]
+        mitten = ~r.index.isin([a for _, a, _ in wf.fenster])
+        np.testing.assert_allclose(r[mitten].values, wf.oos_renditen[mitten].values, atol=1e-12)
+        self.assertEqual(int((~mitten).sum()), len(wf.fenster))
+        # Mit Kosten ist die Spur nie besser: Der Wechsel des Parameters kostet zusaetzlich
+        mit = v.simuliere(d, spur, v.KostenModell()).renditen.loc[von:bis]
+        self.assertLess(mit.sum(), r.sum())
+        # Immer investiert -> die Spur ist an jedem Tag 1, auch am letzten (kein erfundener Verkauf)
+        wf1 = v.walk_forward(lambda p: v.simuliere(d, v.halten_strategie(d), v.KEINE_KOSTEN).renditen, [{}],
+                             index, training_jahre=2, test_jahre=1)
+        self.assertTrue((v.gewichte_der_testjahre(wf1, lambda p: v.halten_strategie(d), index) == 1.0).all().all())
 
 
 def _wf_ergebnis(training, test_renditen):

@@ -415,6 +415,7 @@ class WalkForwardErgebnis:
     oos_renditen: pd.Series                # alle Testfenster aneinandergehaengt
     renditen_je_param: dict                # vollstaendige Renditen je Parameter (fuer 19)
     anzahl_versuche: int
+    fenster: list = field(default_factory=list)   # je Testfenster: (gewaehlter Parameter, erster Tag, letzter Tag)
 
     @property
     def effizienz(self) -> float:
@@ -474,7 +475,7 @@ def walk_forward(bewerte: Callable[[dict], pd.Series], gitter: list[dict],
     """
     cache = {json.dumps(p, sort_keys=True): bewerte(p) for p in gitter}
     tr, te = int(training_jahre * TAGE_PRO_JAHR), int(test_jahre * TAGE_PRO_JAHR)
-    zeilen, oos = [], []
+    zeilen, oos, fenster = [], [], []
     start = vorlauf_tage
     while start + tr + te <= len(index):
         t_von = vorlauf_tage if verankert else start
@@ -484,6 +485,7 @@ def walk_forward(bewerte: Callable[[dict], pd.Series], gitter: list[dict],
         bester = max(werte, key=werte.get)
         r_test = cache[bester].loc[test[0]:test[-1]]
         oos.append(r_test)
+        fenster.append((bester, test[0], test[-1]))
         zeilen.append({
             "Training": f"{train[0].date()} bis {train[-1].date()}",
             "Test": f"{test[0].date()} bis {test[-1].date()}",
@@ -495,7 +497,32 @@ def walk_forward(bewerte: Callable[[dict], pd.Series], gitter: list[dict],
     if not zeilen:
         raise ValueError("Zu wenig Daten fuer ein einziges Training+Test-Fenster. "
                          "training_jahre/test_jahre verkleinern.")
-    return WalkForwardErgebnis(pd.DataFrame(zeilen), pd.concat(oos), cache, len(gitter))
+    return WalkForwardErgebnis(pd.DataFrame(zeilen), pd.concat(oos), cache, len(gitter), fenster)
+
+
+def gewichte_der_testjahre(wf: WalkForwardErgebnis, gewichte_fuer: Callable[[dict], pd.DataFrame],
+                           index: pd.DatetimeIndex) -> pd.DataFrame:
+    """Die Zielgewichte so, wie der Walk-Forward sie wirklich gehandelt haette: in jedem Testfenster
+    die Gewichte des Parameters, der im Training davor gewonnen hat.
+
+    gewichte_fuer(params) -> Zielgewichte ueber die ganze Zeit. index: derselbe Kalender wie beim
+    Walk-Forward. Rueckgabe: Zielgewichte vom Tag VOR dem ersten Testtag bis zum letzten Testtag.
+    (Ein Gewicht wird abends entschieden und gilt am naechsten Tag. Der Tag davor wird gebraucht,
+    damit die Position am ersten Testtag stimmt.)
+
+    Wozu: Kosten-Stresstest (14) und Zufallstest (19) lassen sich damit auf GENAU der Spur rechnen,
+    die die anderen Pruefungen messen und die spaeter gehandelt wird - inklusive der Kosten, wenn
+    zwischen zwei Testjahren der Parameter wechselt."""
+    gehalten, cache = [], {}
+    for schluessel, von, bis in wf.fenster:
+        if schluessel not in cache:              # abends entschieden -> am naechsten Tag gehalten
+            cache[schluessel] = gewichte_fuer(json.loads(schluessel)).reindex(index).shift(1)
+        gehalten.append(cache[schluessel].loc[von:bis])
+    gehalten = pd.concat(gehalten)
+    erster, letzter = index.get_loc(gehalten.index[0]), index.get_loc(gehalten.index[-1])
+    spur = gehalten.reindex(index[max(erster - 1, 0):letzter + 1])
+    # zurueck zu "am Abend entschieden"; am letzten Tag bleibt alles, wie es ist (kein erfundener Verkauf)
+    return spur.shift(-1).ffill().fillna(0.0)
 
 
 # ===========================================================================

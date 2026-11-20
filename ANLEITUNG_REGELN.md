@@ -106,6 +106,14 @@ Jetzt zählt: Der Trainings-Sharpe muss mindestens 0,25 sein. Und der Sharpe üb
 
 Ehrlich dazu: Die neue Rechnung wurde festgelegt, bevor die neuen Werte der 15 Regeln bekannt waren. Sie kann einzelne Punkte in beide Richtungen verschieben. In einer Simulation mit 2000 künstlichen Regeln je Fall lässt sie weniger Zufallsregeln durch (5,5 % statt 15,4 % bei einer Regel ohne Parameter-Auswahl) und erkennt echte Vorteile öfter (66,6 % statt 57,3 % bei wahrem Sharpe 0,5 und sechs Varianten). Sie ist nicht in jedem Fall strenger: Bei neun Varianten kommen etwas mehr Zufallsregeln durch (7,0 % statt 5,2 %), bei Regeln, die nur an 1 % der Tage investiert sind, ebenfalls (6,2 % statt 1,6 %). Gegen solche Zufallstreffer gibt es die Prüfungen 4 und 5.
 
+### Prüfung 2 und 4 messen seit dem 20.11.2026 dasselbe wie der Handel
+
+Eine unabhängige Gegenprüfung hat einen Widerspruch gefunden: Prüfung 2 (doppelte Kosten) und Prüfung 4 (Timing) haben mit dem **Standard-Parameter** über die ganze Zeit gerechnet. Gehandelt wird eine freigegebene Regel aber mit dem Parameter, den der Walk-Forward **zuletzt gewählt** hat. Die gehandelte Variante war also durch zwei der fünf Prüfungen nie gelaufen.
+
+Jetzt messen alle fünf Prüfungen dieselbe Spur: die Testjahre des Walk-Forward, in jedem Jahr mit dem Parameter, der im Training davor am besten war. Genau so würde die Regel auch gehandelt. Wechselt der Parameter zwischen zwei Jahren, zählen die Kosten für diesen Wechsel mit.
+
+Ehrlich dazu: Auch diese Änderung kann Punkte einzelner Regeln in beide Richtungen verschieben. An den Freigaben vom 19.11.2026 ändert sie nichts, weil alle 15 Regeln an Prüfung 5 gescheitert sind und Prüfung 5 gleich geblieben oder strenger geworden ist. Bei Regeln ohne Stellschraube (Trend-Korb, Gold-Paket, Prognosemodell) ändert sich nur der Zeitraum: gemessen werden die Testjahre statt der ganzen Entwicklungszeit.
+
 ### Das Versuchsbuch (für Prüfung 5)
 
 Wer viele Varianten ausprobiert, findet immer eine, die gut aussieht, auch bei reinem Zufall. Prüfung 5 verlangt deshalb umso mehr, je mehr Varianten getestet wurden. Damit dabei nichts vergessen wird, gibt es das **Versuchsbuch** (`versuchsbuch.json`, liegt nur auf deinem Rechner):
