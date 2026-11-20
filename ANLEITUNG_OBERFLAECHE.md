@@ -13,6 +13,8 @@ Die Oberfläche zeigt im Browser, was die Argos-Bausteine ausrechnen:
 
 Die Oberfläche handelt nicht und verbindet sich nicht mit MetaTrader. Sie liest nur.
 
+Mit echten Kursen endet der Reiter „Backtest & Risiko“ am ersten Tag des Holdouts. Das sind die letzten 20 % der Zeit, sie bleiben für die Schlussprüfung in `regeln_pruefen.py` verschlossen. Unter der Überschrift der Karte steht, ab welchem Tag das gilt. Mit `--demo` siehst du die ganze künstliche Zeit.
+
 ## Starten (kein Node.js nötig)
 
 In PowerShell:

@@ -36,7 +36,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from risiko import (Order, Position, RisikoEinstellungen, RisikoManager, atr,
+from risiko import (FASSUNGEN, Order, Position, RisikoEinstellungen, RisikoManager, atr, handelstag_danach,
                     lade_termine)
 import regeln as rg
 import validierung as v
@@ -55,6 +55,16 @@ STIMMEN_DATEI = "regeln_stimmen.csv"
 MAGIC = 200200                   # Kennzahl: so erkennt das Programm SEINE Positionen
 MAX_ABWEICHUNG_PUNKTE = 50       # akzeptierte Kursabweichung bei Ausfuehrung (in Punkten)
 VORHERSAGE_TAGE = 20             # 18: jeder Einstieg wird als Vorhersage "in 20 Handelstagen hoeher" gespeichert
+# Fassung der Risiko-Schicht: "standard" oder "notbremse".
+#   "standard"   Der Stop wird jeden Abend nachgezogen, und nach einem Stop wird erst wieder gekauft, wenn die
+#                Regeln einmal "raus" gesagt haben.
+#   "notbremse"  Der Stop bleibt, wo er beim Kauf lag, und nach einem Stop wird 14 Handelstage pausiert
+#                (HYPOTHESEN.md, Eintrag "Risiko-Schicht: Notbremse"; ANLEITUNG_RISIKO.md).
+# Eingestellt ist seit dem 20.11.2026 die Notbremse: Die Messung in  python risiko_diagnose.py  (Abschnitt 8)
+# hat sie nicht widerlegt, und Awa hat sich danach fuer das Demokonto so entschieden.
+# Zurueck: "standard" schreiben, mehr nicht. Eine Aenderung an dieser Zeile braucht Awas ausdrueckliches Ja.
+# Mit der Datei NOTAUS.txt hat die Notbremse nichts zu tun.
+RISIKO_FASSUNG = "notbremse"
 ORDNER = Path(__file__).parent
 
 mt5 = None                       # wird in verbinden() geladen (Tests setzen hier ein Fake ein)
@@ -146,7 +156,20 @@ def zustand_laden(risiko: RisikoManager) -> dict:
     return z
 
 
-def zustand_speichern(risiko: RisikoManager, offen: list[str], ausgestoppt: list[str]):
+def gestoppt_am_lesen(z: dict, ausgestoppt: set[str], heute: dt.date) -> dict[str, dt.date]:
+    """An welchem Abend hat der Lauf den Stop je Symbol bemerkt? Fehlt das Datum (alter Zustand aus der
+    Zeit vor dieser Angabe) oder ist es unlesbar, zaehlt der heutige Abend: lieber zu lange pausieren."""
+    tage = {}
+    for s_ in ausgestoppt:
+        try:
+            tage[s_] = dt.date.fromisoformat(str(z.get("gestoppt_am", {}).get(s_)))
+        except (AttributeError, ValueError):
+            tage[s_] = heute
+    return tage
+
+
+def zustand_speichern(risiko: RisikoManager, offen: list[str], ausgestoppt: list[str],
+                      gestoppt_am: dict[str, dt.date] | None = None):
     """In einem Schritt schreiben (erst Nachbardatei, dann umbenennen): nie eine halbe Datei."""
     v.schreibe_sicher(ZUSTAND, json.dumps({
         "hoechststand": risiko.hoechststand,
@@ -156,6 +179,7 @@ def zustand_speichern(risiko: RisikoManager, offen: list[str], ausgestoppt: list
         "dd_gesperrt": risiko.dd_gesperrt,
         "tagesverlust_sperre_bis": str(risiko.tagesverlust_sperre_bis) if risiko.tagesverlust_sperre_bis else None,
         "offen": sorted(offen), "ausgestoppt": sorted(ausgestoppt),
+        "gestoppt_am": {s_: str(tag) for s_, tag in sorted((gestoppt_am or {}).items()) if s_ in ausgestoppt},
     }, indent=2))
 
 
@@ -265,6 +289,14 @@ def regel_entscheidungen(symbole: list[str]) -> tuple[dict, list[dict]]:
     for h in hinweise:
         if h.regeln == "alle":                       # ein ganzer Bereich konnte nicht geladen werden
             print(f"  HINWEIS: Bereich {h.bereich} konnte nicht geladen werden ({h.grund})")
+    # Regeln mit zu alten Zusatzdaten (Makro-Zahlen, Konflikt-Index, Suchdaten) stimmen heute nicht mit und
+    # schreiben nichts mit: Eine Stimme mit eingefrorenen Daten saehe sonst aus wie eine von heute.
+    zu_alt = rg.veraltet_melden(regeln)
+    if zu_alt:
+        print(f"  HINWEIS: {len(zu_alt)} Zusatzquelle(n) sind zu alt. Die Regel stimmt heute nicht mit und "
+              "schreibt nichts mit:")
+        for zeile in zu_alt:
+            print(f"           {zeile}")
     stimmen = rg.stimmen_heute(regeln, freigabe)
     # Fehlt eine Regel, die abstimmen muesste (Quelle ausgefallen), wird ihr Symbol "unklar" statt "raus"
     return rg.entscheiden(stimmen, symbole, rg.erwartete_regeln(freigabe)), stimmen
@@ -272,6 +304,9 @@ def regel_entscheidungen(symbole: list[str]) -> tuple[dict, list[dict]]:
 
 # ---- Ein Tageslauf ------------------------------------------------------------
 def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]:
+    if RISIKO_FASSUNG not in FASSUNGEN:              # Tippfehler: lieber gar nicht starten als mit der falschen Fassung
+        raise SystemExit(f"Unbekannte RISIKO_FASSUNG '{RISIKO_FASSUNG}' in paper_trading_mt5.py. "
+                         f"Erlaubt: {', '.join(FASSUNGEN)}.")
     konto = verbinden()
     heute = heute or dt.date.today()
     zeit = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -280,11 +315,16 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
     print("MODUS: " + ("HANDELN (Demokonto)" if handeln else "TROCKENLAUF - es wird nichts gesendet"))
 
     termine = ORDNER / "termine.csv"
-    risiko = RisikoManager(RisikoEinstellungen(ganze_stuecke=False),
+    risiko = RisikoManager(RisikoEinstellungen(ganze_stuecke=False, **FASSUNGEN[RISIKO_FASSUNG]),
                            termine=lade_termine(termine) if termine.exists() else [],
                            notaus_datei=ORDNER / "NOTAUS.txt")
+    pause_tage = risiko.e.sperre_nach_stop_tage      # None = Standard: gesperrt, bis die Regeln einmal "raus" sagten
+    if FASSUNGEN[RISIKO_FASSUNG]:
+        print(f'Risiko-Schicht: Fassung "{RISIKO_FASSUNG}" ist eingeschaltet ('
+              + ", ".join(f"{k}={wert}" for k, wert in sorted(FASSUNGEN[RISIKO_FASSUNG].items())) + ")")
     z = zustand_laden(risiko)
     ausgestoppt = set(z.get("ausgestoppt", []))
+    gestoppt_am = gestoppt_am_lesen(z, ausgestoppt, heute)
     risiko.update(heute, konto.equity)
 
     # Daten und Positionen holen
@@ -304,6 +344,7 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
     for s in z.get("offen", []):
         if s not in meine:
             ausgestoppt.add(s)
+            gestoppt_am[s] = heute                   # ab heute Abend zaehlt die Pause (nur mit fester Dauer wichtig)
 
     # Positionen fuer die Risiko-Schicht in KONTO-WAEHRUNG umrechnen:
     # 1 "Stueck" = 1 Lot, Kurs = Wert von 1 Lot in Konto-Waehrung
@@ -326,7 +367,7 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
         traegt die Sperren der Risiko-Schicht. Deshalb nach JEDER ausgefuehrten Order, nicht erst am Ende:
         Bricht der Lauf danach ab, ist die Order trotzdem gemerkt."""
         if handeln:
-            zustand_speichern(risiko, [s_ for s_ in meine if s_ in SYMBOLE], list(ausgestoppt))
+            zustand_speichern(risiko, [s_ for s_ in meine if s_ in SYMBOLE], list(ausgestoppt), gestoppt_am)
 
     aktionen = []
     gedaechtnis = VorhersageGedaechtnis(ORDNER)
@@ -343,8 +384,11 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
         investiert = e.investiert                    # True = rein/halten, False = raus, None = unklar
         lage = f"Schluss {kurs:.2f}, Regeln: {e.text}"
         status[s] = lage
-        if investiert is False:
-            ausgestoppt.discard(s)
+        if pause_tage is None:
+            if investiert is False:                  # Standard: Die Regeln haben einmal "raus" gesagt
+                ausgestoppt.discard(s)
+        elif s in ausgestoppt and heute >= handelstag_danach(gestoppt_am[s], pause_tage):
+            ausgestoppt.discard(s)                   # Pause mit fester Dauer: Sie endet nur durch Zeit
         w = geld_pro_kurspunkt(info)
 
         if s in meine:
@@ -369,13 +413,20 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
                                  "Position bleibt offen")
                 continue
             neu_sl = round(risiko.stop_kurs(kurs, a), info.digits)          # 3 Trailing Stop
-            if neu_sl > p.sl:
+            if not risiko.e.stop_nachziehen and p.sl:
+                status[s] = f"{lage} -> Position halten (Stop {p.sl} bleibt, wo er beim Kauf lag)"
+            elif neu_sl > p.sl:
+                # Fester Stop und trotzdem hier: Die Position hat gar keinen Stop (z. B. in MT5 von Hand
+                # entfernt). Ohne Stop bleibt keine Position, auch nicht mit der Notbremse.
+                fehlte = not risiko.e.stop_nachziehen
                 anfrage = dict(action=mt5.TRADE_ACTION_SLTP, symbol=s, position=p.ticket,
                                sl=neu_sl, tp=p.tp, magic=MAGIC)
-                aktionen.append({"zeit": zeit, "symbol": s, "aktion": "STOP NACHZIEHEN", "lots": p.volume,
-                                 "kurs": kurs, "stop": neu_sl, "info": f"vorher {p.sl}"})
+                aktionen.append({"zeit": zeit, "symbol": s, "aktion": "STOP SETZEN" if fehlte else "STOP NACHZIEHEN",
+                                 "lots": p.volume, "kurs": kurs, "stop": neu_sl,
+                                 "info": "Stop fehlte" if fehlte else f"vorher {p.sl}"})
                 senden(anfrage, handeln, risiko)
-                status[s] = f"{lage} -> Position halten, Stop nachziehen"
+                status[s] = (f"{lage} -> Position halten, fehlenden Stop gesetzt" if fehlte
+                             else f"{lage} -> Position halten, Stop nachziehen")
             else:
                 status[s] = f"{lage} -> Position halten (Stop {p.sl} bleibt)"
             continue
@@ -385,6 +436,11 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
             continue
         if not investiert:
             status[s] = f"{lage} -> kein Einstieg"
+            continue
+        if s in ausgestoppt and pause_tage is not None:
+            wieder = handelstag_danach(gestoppt_am[s], pause_tage)
+            status[s] = (f"{lage} -> kein Einstieg, am {gestoppt_am[s]:%d.%m.%Y} ausgestoppt ({pause_tage} "
+                         f"Handelstage Pause, wieder moeglich ab dem Lauf am {wieder:%d.%m.%Y})")
             continue
         if s in ausgestoppt:
             status[s] = (f"{lage} -> kein Einstieg, wurde ausgestoppt (erst wieder, nachdem die Regeln einmal "

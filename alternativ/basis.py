@@ -49,6 +49,7 @@ from pandas.tseries.holiday import USFederalHolidayCalendar
 
 ORDNER = Path(__file__).parent
 CACHE_ORDNER = ORDNER / "cache"          # steht ueber 'cache/' in .gitignore
+CACHE_STUNDEN = 20                      # aelter als das: Die Quelle wird neu geholt (also einmal am Tag)
 BOERSENSCHLUSS = "16:00"                 # New York
 _N = NormalDist()
 
@@ -99,7 +100,7 @@ def cache_pfad(name: str) -> Path:
     return CACHE_ORDNER / f"{name}.csv"
 
 
-def aus_cache(name: str, max_alter_stunden: float = 20) -> pd.DataFrame | None:
+def aus_cache(name: str, max_alter_stunden: float = CACHE_STUNDEN) -> pd.DataFrame | None:
     """Liest eine zwischengespeicherte Tabelle, wenn sie juenger als max_alter_stunden ist."""
     p = CACHE_ORDNER / f"{name}.csv"
     if not p.exists() or (time.time() - p.stat().st_mtime) / 3600 > max_alter_stunden:

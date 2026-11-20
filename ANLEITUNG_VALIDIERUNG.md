@@ -35,8 +35,8 @@ Ziel: Die KI soll unterscheiden können, ob eine Strategie einen **echten Vortei
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
-python -m unittest test_validierung.py -v    # erwartet: 25 Tests, am Ende "OK"
-python -m unittest test_risiko.py -v         # muss weiter "OK" zeigen (13 Tests)
+python -m unittest test_validierung.py -v    # am Ende muss "OK" stehen
+python -m unittest test_risiko.py -v         # muss weiter "OK" zeigen
 python validierung_starten.py --demo         # künstliche Kurse, dauert ca. 10 Sekunden
 python validierung_starten.py                # echte Kurse von Yahoo
 ```

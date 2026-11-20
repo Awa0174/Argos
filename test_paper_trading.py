@@ -12,12 +12,14 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
+from unittest import mock
 
 import numpy as np
 import pandas as pd
 
 import paper_trading_mt5 as pt
 import regeln as rg
+from risiko import FASSUNGEN, NOTBREMSE
 
 
 def regeln_attrappe(investiert, regeln=("SMA 200 (SPY)",)):
@@ -87,6 +89,12 @@ class TestPaperTrading(unittest.TestCase):
         pt.ZUSTAND = pt.ORDNER / "paper_zustand.json"
         pt.SYMBOLE = {"US500": "Aktien USA"}
         self.alt_frage = pt.regel_entscheidungen
+        # Die Tests pruefen beide Fassungen der Risiko-Schicht. Ohne Angabe gilt hier "standard", egal was oben
+        # in paper_trading_mt5.py gerade eingestellt ist. Die Tests zur Notbremse stellen selbst um.
+        self.eingestellt = pt.RISIKO_FASSUNG
+        fassung = mock.patch.object(pt, "RISIKO_FASSUNG", "standard")
+        fassung.start()
+        self.addCleanup(fassung.stop)
 
     def tearDown(self):
         pt.ORDNER, pt.ZUSTAND, pt.mt5 = self.alt_ordner, self.alt_zustand, None
@@ -199,6 +207,41 @@ class TestPaperTrading(unittest.TestCase):
             pt.mt5 = f = FakeMT5(trend=+1, positionen=[pos])
             pt.tageslauf(handeln=True, heute=dt.date.today())
             self.assertFalse(any(o.get("type") == f.ORDER_TYPE_SELL for o in f.gesendet))
+        finally:
+            rg.freigabe_laden = alt[0]
+            rg.QUELLEN.clear()
+            rg.QUELLEN.update(alt[1])
+
+    def test_alte_zusatzdaten_werden_abends_gemeldet_und_die_position_bleibt(self):
+        """Fund (mittel): Eine Regel mit Zusatzdaten stimmte abends mit beliebig alten Zusatzdaten ab.
+        Jetzt gibt sie keine Stimme ab, der Lauf sagt warum, und eine offene Position wird gehalten."""
+        def quelle(demo):
+            regeln, hinweise = rg._grundregel(True)
+            for r in regeln:
+                r.staende = [rg.DatenStand("Makro-Zahlen von FRED", pd.Timestamp.today() - pd.Timedelta(days=30),
+                                           rg.MAX_DATEN_ALTER_TAGE, "python makro_starten.py --neu-laden")]
+            return regeln, hinweise
+        eintrag = {"freigegeben": True, "ziel": "SPY", "mt5": "US500", "handelbar": True, "params": {"sma": 200}}
+        alt = rg.freigabe_laden, dict(rg.QUELLEN)
+        rg.freigabe_laden = lambda *a, **k: {"geprueft_am": "2026-11-19T10:00", "regeln": {"SMA 200 (SPY)": eintrag}}
+        rg.QUELLEN.clear()
+        rg.QUELLEN["Grundregel"] = quelle
+        try:
+            puffer = io.StringIO()
+            with contextlib.redirect_stdout(puffer):
+                entscheidungen, stimmen = pt.regel_entscheidungen(["US500"])
+            text = puffer.getvalue()
+            self.assertIn("2 Zusatzquelle(n) sind zu alt", text)
+            self.assertIn("SMA 200 (SPY): Makro-Zahlen von FRED: Stand", text)
+            self.assertIn("Erneuern: python makro_starten.py --neu-laden", text)
+            self.assertTrue(all(z["gewicht"] is None and z["fehler"].startswith(rg.VERALTET) for z in stimmen))
+            self.assertIsNone(entscheidungen["US500"].investiert)
+            pos = NS(symbol="US500", magic=pt.MAGIC, volume=0.5, price_open=4000, sl=3800, tp=0,
+                     price_current=4100, ticket=7)
+            pt.mt5 = f = FakeMT5(trend=-1, positionen=[pos])
+            with contextlib.redirect_stdout(io.StringIO()):
+                pt.tageslauf(handeln=True, heute=dt.date.today())
+            self.assertEqual([o for o in f.gesendet if o.get("type") in (f.ORDER_TYPE_SELL, f.ORDER_TYPE_BUY)], [])
         finally:
             rg.freigabe_laden = alt[0]
             rg.QUELLEN.clear()
@@ -327,6 +370,111 @@ class TestPaperTrading(unittest.TestCase):
         self.regeln(True)                                           # ... danach darf wieder gekauft werden
         pt.mt5 = f = FakeMT5(trend=+1)
         self.assertEqual([a["aktion"] for a in pt.tageslauf(handeln=True, heute=dt.date(2026, 11, 22))], ["KAUF"])
+
+    # ---- Notbremse (HYPOTHESEN.md): fester Stop, nach einem Stop 14 Handelstage Pause.
+    def test_eingestellt_ist_seit_dem_20_11_2026_die_notbremse(self):
+        """Awa hat am 20.11.2026 nach der Messung entschieden: Im Paper Trading (Demokonto) gilt die Notbremse.
+        Wer die Zeile in paper_trading_mt5.py aendert, merkt es hier: Das braucht wieder Awas ausdrueckliches Ja."""
+        self.assertEqual(self.eingestellt, "notbremse")
+        self.assertIn(self.eingestellt, FASSUNGEN)
+
+    def test_standard_fassung_der_risiko_schicht_ist_unveraendert(self):
+        self.assertEqual(pt.RISIKO_FASSUNG, "standard")          # in setUp gewaehlt
+        self.assertEqual(FASSUNGEN, {"standard": {}, "notbremse": NOTBREMSE})
+        self.regeln(True)
+        pt.mt5 = f = FakeMT5(trend=+1, positionen=[self._position(sl=100)])   # Stop weit unter dem Kurs
+        aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertEqual([a["aktion"] for a in aktionen], ["STOP NACHZIEHEN"])
+        self.assertEqual([o["action"] for o in f.gesendet], [f.TRADE_ACTION_SLTP])
+        self.assertNotIn("ist eingeschaltet", text)
+
+    def test_unbekannte_fassung_startet_gar_nicht(self):
+        pt.mt5 = f = FakeMT5(trend=+1)
+        with mock.patch.object(pt, "RISIKO_FASSUNG", "Notbremse "), self.assertRaises(SystemExit) as e:
+            pt.tageslauf(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertIn("Unbekannte RISIKO_FASSUNG", str(e.exception))
+        self.assertIn("standard, notbremse", str(e.exception))
+        self.assertEqual(f.gesendet, [])
+
+    def test_notbremse_zieht_den_stop_nicht_nach(self):
+        self.regeln(True)
+        pt.mt5 = f = FakeMT5(trend=+1, positionen=[self._position(sl=100)])
+        with mock.patch.object(pt, "RISIKO_FASSUNG", "notbremse"):
+            aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertEqual((aktionen, f.gesendet), ([], []))
+        self.assertIn("Position halten (Stop 100 bleibt, wo er beim Kauf lag)", text)
+        self.assertIn('Risiko-Schicht: Fassung "notbremse" ist eingeschaltet (sperre_nach_stop_tage=14, '
+                      "stop_nachziehen=False, stop_risiko_ab_kauf=True)", text)
+
+    def test_notbremse_setzt_einen_fehlenden_stop(self):
+        """Ohne Stop bleibt keine Position, auch nicht mit festem Stop (z. B. in MT5 von Hand entfernt)."""
+        self.regeln(True)
+        pt.mt5 = f = FakeMT5(trend=+1, positionen=[self._position(sl=0.0)])
+        with mock.patch.object(pt, "RISIKO_FASSUNG", "notbremse"):
+            aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertEqual([(a["aktion"], a["info"]) for a in aktionen], [("STOP SETZEN", "Stop fehlte")])
+        self.assertEqual([o["action"] for o in f.gesendet], [f.TRADE_ACTION_SLTP])
+        self.assertGreater(f.gesendet[0]["sl"], 0)
+        self.assertIn("fehlenden Stop gesetzt", text)
+
+    def test_notbremse_pause_endet_nur_durch_zeit_nach_14_handelstagen(self):
+        """Kauf am Donnerstag 19.11., am Freitag 20.11. ist die Position weg (Stop beim Broker). 14 Handelstage
+        spaeter ist Donnerstag, der 10.12.: Erst an diesem Abend darf wieder gekauft werden. Dass die Regeln
+        dazwischen einmal 'raus' sagen, verkuerzt die Pause nicht (im Standard waere sie damit erledigt)."""
+        lauf = lambda tag, **k: self._status(handeln=True, heute=tag, **k)        # noqa: E731
+        zustand = lambda: json.loads(pt.ZUSTAND.read_text(encoding="utf-8"))      # noqa: E731
+        with mock.patch.object(pt, "RISIKO_FASSUNG", "notbremse"):
+            self.regeln(True)
+            pt.mt5 = FakeMT5(trend=+1)
+            self.assertEqual([a["aktion"] for a in lauf(dt.date(2026, 11, 19))[0]], ["KAUF"])
+            pt.mt5 = f = FakeMT5(trend=+1)                          # Freitag: Position ist weg
+            aktionen, text = lauf(dt.date(2026, 11, 20))
+            self.assertEqual((aktionen, f.gesendet), ([], []))
+            self.assertIn("am 20.11.2026 ausgestoppt (14 Handelstage Pause, wieder moeglich ab dem Lauf am "
+                          "10.12.2026)", text)
+            self.assertEqual((zustand()["ausgestoppt"], zustand()["gestoppt_am"]),
+                             (["US500"], {"US500": "2026-11-20"}))
+            self.regeln(False)                                      # Montag: Die Regeln sagen einmal 'raus'
+            pt.mt5 = FakeMT5(trend=+1)
+            lauf(dt.date(2026, 11, 23))
+            self.assertEqual(zustand()["ausgestoppt"], ["US500"])   # die Pause laeuft weiter
+            self.regeln(True)
+            pt.mt5 = f = FakeMT5(trend=+1)                          # Mittwoch 09.12.: 13. Handelstag, noch Pause
+            aktionen, text = lauf(dt.date(2026, 12, 9))
+            self.assertEqual((aktionen, f.gesendet), ([], []))
+            self.assertIn("am 20.11.2026 ausgestoppt", text)
+            pt.mt5 = f = FakeMT5(trend=+1)                          # Donnerstag 10.12.: Pause vorbei
+            self.assertEqual([a["aktion"] for a in lauf(dt.date(2026, 12, 10))[0]], ["KAUF"])
+            self.assertEqual((zustand()["offen"], zustand()["ausgestoppt"], zustand()["gestoppt_am"]),
+                             (["US500"], [], {}))
+
+    def test_notbremse_alter_zustand_ohne_datum_zaehlt_ab_heute(self):
+        """Wer umstellt, waehrend ein Symbol nach altem Muster gesperrt ist: Die Pause zaehlt ab dem ersten
+        Lauf, der das Datum kennt. Lieber zu lange pausieren als zu kurz."""
+        for alt in ({}, {"gestoppt_am": {"US500": "kein Datum"}}, {"gestoppt_am": None}):
+            with self.subTest(alt=alt):
+                pt.ZUSTAND.write_text(json.dumps({"offen": [], "ausgestoppt": ["US500"], **alt}), encoding="utf-8")
+                self.regeln(True)
+                pt.mt5 = f = FakeMT5(trend=+1)
+                with mock.patch.object(pt, "RISIKO_FASSUNG", "notbremse"):
+                    aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+                self.assertEqual((aktionen, f.gesendet), ([], []))
+                self.assertIn("am 19.11.2026 ausgestoppt", text)
+                gemerkt = json.loads(pt.ZUSTAND.read_text(encoding="utf-8"))
+                self.assertEqual(gemerkt["gestoppt_am"], {"US500": "2026-11-19"})
+
+    def test_standard_merkt_sich_den_tag_des_stops_und_sperrt_wie_bisher(self):
+        self.regeln(True)
+        pt.mt5 = FakeMT5(trend=+1)
+        pt.tageslauf(handeln=True, heute=dt.date(2026, 11, 19))     # kauft
+        pt.mt5 = FakeMT5(trend=+1)                                  # naechster Abend: Position ist weg
+        _, text = self._status(handeln=True, heute=dt.date(2026, 11, 20))
+        self.assertIn("erst wieder, nachdem die Regeln einmal 'raus' sagten", text)
+        gemerkt = json.loads(pt.ZUSTAND.read_text(encoding="utf-8"))
+        self.assertEqual((gemerkt["ausgestoppt"], gemerkt["gestoppt_am"]), (["US500"], {"US500": "2026-11-20"}))
+        pt.mt5 = f = FakeMT5(trend=+1)                              # viele Wochen spaeter: im Standard weiter gesperrt
+        aktionen, _ = self._status(handeln=True, heute=dt.date(2027, 3, 1))
+        self.assertEqual((aktionen, f.gesendet), ([], []))
 
     def test_abgelehnter_verkauf_bleibt_als_offen_gemerkt(self):
         class Lehnt_ab(FakeMT5):

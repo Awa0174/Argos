@@ -26,7 +26,7 @@ Alles liegt im Ordner `geopolitik/`. Bestehende Dateien wurden **nicht** veränd
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
-python -m unittest discover -s geopolitik -t . -v     # erwartet: 81 Tests, am Ende "OK"
+python -m unittest discover -s geopolitik -t . -v     # am Ende muss "OK" stehen
 python -m geopolitik.geopolitik_starten --demo        # Lagebericht mit Beispieldaten, ca. 10 Sekunden
 python -m geopolitik.geopolitik_starten --demo --validieren   # plus Validierung, ca. 1 Minute
 ```
@@ -81,6 +81,8 @@ python -m geopolitik.geopolitik_starten --gdelt "C:\Users\HP\Downloads\gdelt\*.e
 ```
 
 Das liest die Dateien, zählt je Tag und hängt das Ergebnis an `geopolitik_daten\gdelt_tage.csv` an. Für einen sinnvollen Index braucht es **mindestens ein Jahr** an Tagen (der Index vergleicht jeden Tag mit dem Jahr davor). Das sind sehr viele Dateien. Wer mehr Jahre will, fragt besser die GDELT-Tabellen in Google BigQuery ab (kostenloses Kontingent) und speichert eine CSV mit den Spalten `meldungen, material, verbal, gewalt` je Tag.
+
+**Die Datei muss aktuell bleiben.** Die Regel „56 Konflikt-Index“ rechnet nach dem letzten Tag der Datei mit dem letzten bekannten Wert weiter. Seit dem 20.11.2026 gilt deshalb: Ist der letzte Tag in `gdelt_tage.csv` älter als 5 Tage, gibt die Regel abends keine Stimme ab und schreibt im Schattenbetrieb nichts mit. Der Abendlauf sagt das dann. Wer die Regel im Schatten mitlaufen lassen will, muss also regelmäßig neue GDELT-Dateien einlesen. Tust du das nicht, ist das in Ordnung: Die Regel bleibt dann einfach stumm.
 
 Danach: `python -m geopolitik.geopolitik_starten --validieren` lädt Goldkurse (GLD, Yahoo) und prüft die Beispiel-Strategie „Gold halten, wenn der Konflikt-Index über der Schwelle liegt“ mit Walk-Forward, Benchmarks und Zufallstest. `--holdout` läuft nur noch zusammen mit `--demo` (Funktionstest). Mit echten Daten wird der Holdout allein über `python regeln_pruefen.py --holdout "Regelname"` geöffnet, einmal je freigegebener Regel.
 

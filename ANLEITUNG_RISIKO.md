@@ -45,13 +45,17 @@ Reihenfolge in `pruefe_order()`:
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
-python -m unittest test_risiko.py -v     # erwartet: 13 Tests, am Ende "OK"
+python -m unittest test_risiko.py -v     # am Ende muss "OK" stehen
 python backtest_mit_risiko.py --demo     # ohne Internet, mit künstlichen Kursen
 python backtest_mit_risiko.py            # mit echten Kursen von Yahoo, zeigt danach ein Diagramm
 ```
 
 Nach dem Lauf steht in `risiko_protokoll.txt` jede einzelne Entscheidung der Risiko-Schicht
 (z. B. „SPY: abgelehnt - Event-Sperre: FOMC …“).
+
+Mit echten Kursen endet der Backtest seit dem 20.11.2026 am ersten Tag des Holdouts. Die letzten 20 % der Zeit
+bleiben zu, denn SMA 200 auf SPY und GLD steht auch in der Regel-Zentrale und hat dort eine Schlussprüfung.
+Mehr dazu in `ANLEITUNG_REGELN.md` im Abschnitt „Die Schlussprüfung“.
 
 **Hinweis zum Demo-Lauf:** Die künstlichen Kurse sind Zufall. Die Rendite dort sagt nichts über die Strategie aus.
 Sie zeigen nur, dass die Schutzfunktionen greifen.
@@ -68,7 +72,7 @@ aber fast nichts. `risiko_diagnose.py` misst, woran das liegt. Es ändert nichts
 ```powershell
 python risiko_diagnose.py --demo             # ohne Internet, künstliche Kurse (nur zum Ausprobieren)
 python risiko_diagnose.py                    # echte Kurse von Yahoo, dauert etwa eine Minute
-python -m unittest test_risiko_diagnose -v   # erwartet: 18 Tests, am Ende "OK"
+python -m unittest test_risiko_diagnose -v   # am Ende muss "OK" stehen
 ```
 
 Das Ergebnis steht danach auch in `risiko_diagnose_bericht.txt`. Der Holdout (die letzten 20 % der Zeit) bleibt zu.
@@ -90,6 +94,8 @@ So liest du den Bericht:
    nichts. Bei stark steigenden Kursen wächst der Abstand von selbst, weil die einfache Regel jeden Tag auf feste
    Anteile zurückstellt und der Backtest einmal kauft und laufen lässt.
 5. **Jahr für Jahr**, 6. **Rechenbeispiel zur Positionsgröße**, 7. **Kurz gesagt**.
+8. **Die Notbremse.** Eine geänderte Fassung der Risiko-Schicht, gemessen an drei Grenzen, die vorher im
+   Hypothesen-Buch standen. Mehr dazu im Abschnitt „Die Notbremse“ weiter unten.
 
 **Wichtig:** Der Bericht erklärt, er empfiehlt nichts. Ein Schutz, der im Rückblick Ertrag gekostet hat, kann trotzdem
 richtig sein: Er ist für seltene große Verluste da. Und jede Zeile ist ein Versuch an denselben Daten. Wer danach die
@@ -113,13 +119,100 @@ Zwei Eigenheiten, die der Bericht sichtbar macht:
 
 - **Sperre nach einem Stop.** Wird eine Position ausgestoppt, kauft die Regel diesen Wert erst wieder, wenn der Kurs
   einmal unter dem SMA 200 lag. In einem langen Aufwärtstrend kann das sehr lange dauern. Dieselbe Sperre gibt es im
-  Paper Trading (`paper_trading_mt5.py`).
+  Paper Trading (`paper_trading_mt5.py`). Genau das ändert die Notbremse im nächsten Abschnitt.
 - **Drawdown-Sperre.** Ab 20 % Verlust vom Höchststand kauft die Risiko-Schicht nichts mehr, bis du sie von Hand
   aufhebst. Im Backtest hebt sie niemand auf, danach bleibt das Konto für immer in Bargeld.
 
 **Feste Gebühr:** `backtest()` kennt jetzt `gebuehr_fix` (feste Gebühr je ausgeführter Order, Standard 0, also wie
 bisher). Der Validierungsbericht gibt dort dieselbe Gebühr mit wie bei der einfachen Regel. Vorher rechnete die Zeile
 „SMA 200 + Risiko-Schicht“ ohne diese Gebühr und stand deshalb etwas zu gut da.
+
+## Die Notbremse: seit dem 20.11.2026 im Paper Trading eingeschaltet
+
+Die Diagnose vom 20.11.2026 hat gezeigt: Der nachgezogene Stop und die lange Sperre danach halten die Regel fast immer
+aus dem Markt. Im Mittel waren nur 11 % des Kontos investiert, bei der einfachen Regel 72 %. Die „Notbremse“ ist eine
+Fassung der Risiko-Schicht, in der der Stop nur noch für den Notfall da ist. Mit der Datei `NOTAUS.txt` hat sie nichts
+zu tun. Die stoppt alle neuen Käufe.
+
+**Was sie ändert.** Es sind drei Dinge, die zusammengehören:
+
+| | Standard | Notbremse |
+|---|---|---|
+| Stop | wird jeden Abend nachgezogen | bleibt, wo er beim Kauf lag (3 ATR unter dem Kaufkurs) |
+| Nach einem Stop | erst wieder kaufen, wenn die Regel einmal „raus“ gesagt hat | 14 Handelstage Pause. Danach wieder kaufen, sobald die Regel „kaufen“ sagt. Die Pause endet nur durch Zeit. |
+| Budgets für das Stop-Risiko (alle zusammen 5 %, ein Klumpen 2 %) | zählen den Abstand vom aktuellen Kurs zum Stop | zählen nur den Einsatz: Kaufkurs bis Stop |
+
+In `risiko.py` sind das die Einstellungen `stop_nachziehen`, `sperre_nach_stop_tage` und `stop_risiko_ab_kauf`.
+Zusammen heißen sie dort `NOTBREMSE`.
+
+**Warum 14 Handelstage?** So lang ist das Fenster, über das die ATR gemessen wird (die übliche Tagesschwankung). Nach
+14 Handelstagen besteht die Messung nur noch aus Tagen nach dem Stop. Der nächste Kauf passt also zur neuen Lage. Die
+Zahl ist damit keine neue Stellschraube und wird nicht an den Kursen ausprobiert.
+
+**Warum der dritte Punkt?** Bleibt der Stop am Kauf liegen, wächst der Abstand vom Kurs zum Stop mit jedem Kursgewinn.
+Die Budgets hätten das als Risiko gezählt. Eine Position von 30 % des Kontos hätte nach rund 14 % Kursanstieg das ganze
+Budget allein gefüllt, und neue Käufe wären gesperrt gewesen. Das ist beim Bauen mit künstlichen Kursen aufgefallen.
+Es steht als Nachtrag im Hypothesen-Buch, geschrieben vor der ersten Messung mit echten Kursen.
+
+**Erst aufgeschrieben, dann gemessen.** Die Idee steht in `HYPOTHESEN.md` (Eintrag „Risiko-Schicht: Notbremse“),
+zusammen mit drei Grenzen. Verglichen wird immer mit der einfachen Regel SMA 200:
+
+1. Die Notbremse ist mindestens 80 % so stark investiert.
+2. Ihr größter Rückgang ist höchstens 3 Prozentpunkte schlechter.
+3. Ihr Ertrag pro Jahr liegt höchstens 2 Prozentpunkte darunter.
+
+Trifft auch nur eine Grenze nicht zu, ist die Notbremse widerlegt und wird nicht Standard. Die Grenzen werden danach
+nicht verschoben.
+
+**Messen:**
+
+```powershell
+python risiko_diagnose.py
+```
+
+Abschnitt 8 des Berichts zeigt die Notbremse, die drei Grenzen und das Ergebnis. Die Zeile „ohne Nachtrag“ steht nur
+zum Vergleich da. Sie zeigt, was der dritte Punkt ausmacht, und entscheidet nichts.
+
+**Das Ergebnis der Messung vom 20.11.2026** (echte Kurse von SPY, QQQ, GLD und TLT, 18.10.2005 bis 30.06.2022, der
+Holdout blieb zu):
+
+| | Ertrag pro Jahr | Sharpe | größter Rückgang | im Mittel investiert | Stops |
+|---|---|---|---|---|---|
+| Einfache Regel SMA 200 | +5,90 % | 0,77 | -13,85 % | 72 % | keine |
+| Risiko-Schicht Standard | -0,72 % | -0,32 | -17,83 % | 11 % | 85 |
+| Notbremse | +4,96 % | 0,74 | -12,68 % | 65 % | 7 |
+| Notbremse ohne den dritten Punkt (nur zum Vergleich) | +3,00 % | 0,55 | -10,28 % | 43 % | 13 |
+
+Alle drei Grenzen sind eingehalten: Die Notbremse war 91 % so stark investiert wie die einfache Regel (Grenze 80 %),
+ihr größter Rückgang war 1,17 Punkte besser (erlaubt: bis 3 schlechter), und ihr Ertrag lag 0,94 Punkte darunter
+(erlaubt: bis 2). Sie ist auf diesen Daten **nicht widerlegt**. Ehrlich dazu: Ohne den dritten Punkt wären Grenze 1
+und Grenze 3 verletzt gewesen. Der Nachtrag hat das Ergebnis also entschieden. Er stand vor der ersten Messung im
+Hypothesen-Buch, aber er wurde geschrieben, nachdem die Schwäche mit künstlichen Kursen aufgefallen war.
+
+**Eingeschaltet.** Du hast dich am 20.11.2026 nach dieser Messung dafür entschieden, für das Demokonto. In
+`paper_trading_mt5.py` steht deshalb oben `RISIKO_FASSUNG = "notbremse"`. Der Abendlauf meldet oben in seiner
+Ausgabe, dass die Fassung eingeschaltet ist. Offene Positionen behalten ihren Stop. Er wird ab jetzt nicht mehr
+nachgezogen. Hat eine Position gar keinen Stop, setzt der Abendlauf einen. War ein Symbol beim Umstellen noch nach
+der alten Regel gesperrt, pausiert es 14 Handelstage ab dem Abend, an dem der Stop bemerkt wurde. Kennt das Programm
+diesen Abend nicht mehr, zählt es ab dem ersten Abendlauf mit der Notbremse.
+
+**Zurückstellen:** die Zeile wieder auf `RISIKO_FASSUNG = "standard"` setzen. Mehr ist nicht nötig. Ein Symbol, das
+gerade pausiert, ist danach wieder nach der alten Regel gesperrt (bis die Regeln einmal „raus“ sagen).
+
+**Was du dazu wissen musst:**
+
+- „Nicht widerlegt“ heißt nur: Die Schicht verändert die Regel auf den alten Kursen nicht mehr stark. Ob sie in
+  Zukunft schützt, zeigt nur neue Zeit, also das Paper Trading.
+- Die Notbremse wurde ausgesucht, nachdem die Zeilen der Diagnose bekannt waren. Ein gutes Ergebnis ist deshalb
+  schwächer, als es aussieht.
+- Nach einem langen Anstieg liegt der feste Stop weit unter dem Kurs. Läuft der Abendlauf wochenlang nicht, schützt
+  der Stop nur noch den Einsatz und nicht mehr die Gewinne. Mit der Notbremse ist der tägliche Abendlauf noch wichtiger.
+- Die Budgets begrenzen mit der Notbremse nur noch den Verlust des Einsatzes. Sie begrenzen nicht mehr, wie viel das
+  Konto von heute aus verliert, wenn alle Stops zugleich greifen.
+- Im Paper Trading zählt die Pause ab dem Abend, an dem der Lauf den Stop bemerkt. Feiertage kennt die Rechnung nicht.
+  Der Lauf rechnet nur mit abgeschlossenen Tageskerzen. Der Stop-Tag kann dort deshalb noch als ältester Tag in der
+  ATR-Messung stecken.
+- Backtest und Validierungsbericht rechnen weiter mit dem Standard. Nur der Abendlauf folgt `RISIKO_FASSUNG`.
 
 ## Selbst ausprobieren
 

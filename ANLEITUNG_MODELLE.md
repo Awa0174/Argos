@@ -31,7 +31,7 @@ Die Dateien kommen aus GitHub (Ordner `modelle/` und `ANLEITUNG_MODELLE.md`) in 
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
-python -m unittest discover -s modelle -t . -v     # erwartet: 88 Tests, am Ende "OK" (ca. 1 Minute)
+python -m unittest discover -s modelle -t . -v     # am Ende muss "OK" stehen (ca. 1 Minute)
 python -m unittest                                 # alle alten Tests müssen weiter "OK" zeigen
 python -m modelle.starten --demo                   # künstliche Kurse, ca. 2 bis 4 Minuten
 ```
@@ -132,7 +132,7 @@ Danach entscheidet `ablation.ablation(X, y, gruppen=gruppen)`, ob die Quelle ble
 
 ## Ehrlich: Was ist geprüft und was nicht?
 
-- **Nur mit künstlichen Daten getestet.** Alle 88 Tests laufen mit Zufallsdaten, bei denen die Wahrheit bekannt ist (welches Merkmal hilft, wo der Bruch liegt, wann Drift beginnt). Ein echter Lauf mit Yahoo-Daten steht aus, Yahoo ist aus der Cloud nicht erreichbar.
+- **Nur mit künstlichen Daten getestet.** Alle Tests laufen mit Zufallsdaten, bei denen die Wahrheit bekannt ist (welches Merkmal hilft, wo der Bruch liegt, wann Drift beginnt). Ein echter Lauf mit Yahoo-Daten steht aus, Yahoo ist aus der Cloud nicht erreichbar.
 - **Claude wurde nicht echt aufgerufen.** Die Tests simulieren die Antworten. Aufbau der Anfrage und das Verwerfen erfundener Zitate sind geprüft; wie gut Claude echte Meldungen zerlegt, nicht.
 - Die Fehlalarm-Raten von Drift und Strukturbruch sind auf künstlichen Daten gemessen. Echte Märkte haben dickere Ränder und Phasen; rechne dort mit mehr Alarmen.
 - Makro-Merkmale (Kategorie D) sind noch nicht im Startskript, weil sie den FRED-Schlüssel brauchen. Andocken geht mit `merkmale.tabellen_quelle("makro", makro_strategie.baue_merkmale(...), gruppe="D Makro")`.

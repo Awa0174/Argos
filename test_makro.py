@@ -272,6 +272,61 @@ class TestFredAbruf(unittest.TestCase):               # Abruf ohne Internet (Ant
             self.assertEqual(abruf.call_count, 2)
             self.assertEqual(r2.aktuell().tolist(), r.aktuell().tolist())
 
+    def _antwort(self, n, wert=1.0):
+        zeilen = [{"realtime_start": "2025-02-07", "realtime_end": "9999-12-31",
+                   "date": f"20{10 + i // 12}-{i % 12 + 1:02d}-01", "value": str(wert + i)} for i in range(n)]
+        return {"count": n, "observations": zeilen}
+
+    def _alt_machen(self, datei: Path, stunden: float):
+        zeit = datei.stat().st_mtime - stunden * 3600
+        os.utime(datei, (zeit, zeit))
+
+    def test_alter_cache_wird_erneuert_wenn_eine_frist_gesetzt_ist(self):
+        """Fund (mittel): Der Cache wurde nie von selbst erneuert. Die Makro-Regel stimmte abends mit einem
+        beliebig alten Stand ab, und nichts hat es gemerkt."""
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(md, "_abrufen", side_effect=[self._antwort(5), self._antwort(6)]) as abruf:
+            md.lade_vintages("TEST", cache=Path(d))
+            datei = md.cache_datei("TEST", Path(d))
+            self._alt_machen(datei, stunden=30)
+            self.assertEqual(len(md.lade_vintages("TEST", cache=Path(d)).aktuell()), 5)     # ohne Frist: wie bisher
+            self.assertEqual(abruf.call_count, 1)
+            vorher = md.abruf_stand("TEST", Path(d))
+            r = md.lade_vintages("TEST", cache=Path(d), max_alter_stunden=20)             # zu alt: neu holen
+            self.assertEqual((abruf.call_count, len(r.aktuell())), (2, 6))
+            self.assertGreater(md.abruf_stand("TEST", Path(d)), vorher)
+            md.lade_vintages("TEST", cache=Path(d), max_alter_stunden=20)                 # jetzt frisch
+            self.assertEqual(abruf.call_count, 2)
+            self.assertEqual([p.name for p in Path(d).iterdir()], ["TEST_alfred.csv"])    # keine Reste
+
+    def test_scheitert_das_erneuern_bleibt_der_alte_stand_und_sein_alter_sichtbar(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(md, "_abrufen") as abruf:
+            abruf.side_effect = [self._antwort(5), RuntimeError("Keine Verbindung zu FRED: timed out")]
+            md.lade_vintages("TEST", cache=Path(d))
+            self._alt_machen(md.cache_datei("TEST", Path(d)), stunden=24 * 9)
+            gescheitert = {}
+            r = md.lade_vintages("TEST", cache=Path(d), max_alter_stunden=20, gescheitert=gescheitert)
+            self.assertEqual(len(r.aktuell()), 5)                                         # alter Stand
+            self.assertIn("Keine Verbindung", gescheitert["TEST"])
+            alter = (pd.Timestamp.today() - md.abruf_stand("TEST", Path(d))).days
+            self.assertIn(alter, (8, 9))                                                  # nicht still "frisch"
+            self.assertIsNone(md.abruf_stand("GIBT_ES_NICHT", Path(d)))
+            self.assertIsNone(md.aeltester_abruf(["TEST", "GIBT_ES_NICHT"], Path(d)))
+            self.assertEqual(md.aeltester_abruf(["TEST"], Path(d)), md.abruf_stand("TEST", Path(d)))
+
+    def test_leere_oder_kuerzere_antwort_ueberschreibt_den_cache_nicht(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(md, "_abrufen") as abruf:
+            abruf.side_effect = [self._antwort(6), {"count": 0, "observations": []}, self._antwort(3)]
+            md.lade_vintages("TEST", cache=Path(d))
+            datei = md.cache_datei("TEST", Path(d))
+            for grund in ("keine Werte", "weniger als beim letzten Mal"):
+                self._alt_machen(datei, stunden=30)
+                gescheitert = {}
+                r = md.lade_vintages("TEST", cache=Path(d), max_alter_stunden=20, gescheitert=gescheitert)
+                self.assertEqual(len(r.aktuell()), 6)
+                self.assertIn(grund, gescheitert["TEST"])
+                self.assertEqual(len(md.VintageReihe.laden(datei, "TEST").aktuell()), 6)
+
     def test_termine_fuer_risiko(self):
         from risiko import lade_termine
         with tempfile.TemporaryDirectory() as d:

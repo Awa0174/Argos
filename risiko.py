@@ -47,6 +47,11 @@ class RisikoEinstellungen:
     # 3 Volatility-Aware Stops
     atr_tage: int = 14                   # ATR = durchschnittliche Tagesschwankung
     stop_atr_faktor: float = 3.0         # Stop liegt 3 ATR unter dem Einstieg
+    stop_nachziehen: bool = True         # jeden Abend nachziehen (Trailing Stop). False: Er bleibt, wo er beim Kauf lag
+    # Nach einem Stop so viele Handelstage nicht neu kaufen, egal was die Regel in der Zeit sagt.
+    # None = wie bisher: erst wieder kaufen, wenn die Regel einmal "raus" gesagt hat (das kann Monate
+    # dauern, solange der Trend haelt).
+    sperre_nach_stop_tage: int | None = None
 
     # 2 Daily Loss Circuit Breaker
     max_tagesverlust: float = 0.03       # mehr als 3 % Verlust an einem Tag ...
@@ -77,10 +82,31 @@ class RisikoEinstellungen:
     max_exposure_markt: float = 0.60     # ein Markt (z. B. "Aktien USA") max. 60 %
     max_exposure_strategie: float = 1.00 # eine Strategie max. 100 %
     max_offenes_risiko: float = 0.05     # Summe aller Stop-Risiken max. 5 % des Kontos
+    # Was als Stop-Risiko einer offenen Position zaehlt (fuer max_offenes_risiko und max_klumpenrisiko).
+    # False = wie bisher: aktueller Kurs bis Stop. True: nur der Einsatz, also Kaufkurs bis Stop.
+    # Das gehoert zum festen Stop: Bleibt der Stop am Kauf liegen, waere sonst jeder Kursgewinn "Risiko",
+    # und nach einem laengeren Anstieg liessen die Budgets keinen neuen Kauf mehr zu.
+    stop_risiko_ab_kauf: bool = False
 
     # 10 Emergency Kill Switch
     max_fehler_in_folge: int = 3         # 3 technische Fehler hintereinander -> Notaus
     max_kurssprung: float = 0.25         # Kurs springt > 25 % -> vermutlich Datenfehler
+
+
+# Die "Notbremse" (HYPOTHESEN.md, Eintrag "Risiko-Schicht: Notbremse"). Drei Dinge gehoeren zusammen:
+#   1. Der Stop bleibt, wo er beim Kauf lag.
+#   2. Nach einem Stop wird genau so lange pausiert, wie das ATR-Fenster lang ist (14 Handelstage). Danach
+#      besteht die ATR-Messung nur noch aus Tagen nach dem Stop, der naechste Kauf passt also zur neuen Lage.
+#   3. Die Budgets fuer das Stop-Risiko zaehlen nur den Einsatz (Nachtrag im Hypothesen-Buch, vor der
+#      ersten Messung): Bei festem Stop waere sonst jeder Kursgewinn "Risiko".
+# Das ist NICHT der Standard und hat nichts mit der Datei NOTAUS.txt zu tun (die sperrt alle neuen Kaeufe).
+# Einschalten: RisikoEinstellungen(**NOTBREMSE). Im Paper Trading gilt sie seit dem 20.11.2026 (Awas Ja nach der
+# Messung, paper_trading_mt5.RISIKO_FASSUNG). Die Standardwerte oben bleiben, wie sie sind: Backtest und
+# Validierung rechnen weiter damit.
+NOTBREMSE = {"stop_nachziehen": False, "sperre_nach_stop_tage": RisikoEinstellungen.atr_tage,
+             "stop_risiko_ab_kauf": True}
+# Die Fassungen mit Namen. paper_trading_mt5.py waehlt eine davon (RISIKO_FASSUNG).
+FASSUNGEN = {"standard": {}, "notbremse": NOTBREMSE}
 
 
 # ---------------------------------------------------------------------------
@@ -109,6 +135,14 @@ class Position:
     def stop_risiko(self) -> float:
         """So viel Geld geht verloren, wenn jetzt der Stop greift."""
         return max(0.0, (self.kurs - self.stop) * self.menge)
+
+    @property
+    def einsatz_risiko(self) -> float:
+        """So viel vom EINSATZ geht verloren, wenn der Stop greift: Kaufkurs bis Stop. Kursgewinne zaehlen
+        nicht mit. Steht der Kurs schon unter dem Kaufkurs, zaehlt nur noch der Rest bis zum Stop.
+        Nie mehr als stop_risiko."""
+        naeher = min(self.kurs, self.einstieg) if self.menge > 0 else max(self.kurs, self.einstieg)
+        return max(0.0, (naeher - self.stop) * self.menge)
 
 
 @dataclass
@@ -346,6 +380,10 @@ class RisikoManager:
         menge = max(0.0, menge)
         return float(math.floor(menge)) if self.e.ganze_stuecke else menge
 
+    def _stop_risiko(self, p: Position) -> float:
+        """Stop-Risiko einer offenen Position, wie es die Budgets zaehlen (siehe stop_risiko_ab_kauf)."""
+        return p.einsatz_risiko if self.e.stop_risiko_ab_kauf else p.stop_risiko
+
     # ------------------------------------------------------------------ 9
     def _budget_kuerzen(self, order: Order, menge: float, positionen: dict[str, Position],
                         kontostand: float, gruende: list[str]) -> float:
@@ -363,7 +401,7 @@ class RisikoManager:
             if menge * kurs > frei:
                 menge = self._runden(frei / kurs)
                 gruende.append(f"Exposure-Budget {name}: auf {menge:g} gekuerzt")
-        offen = sum(p.stop_risiko for p in positionen.values())
+        offen = sum(self._stop_risiko(p) for p in positionen.values())
         frei = max(0.0, self.e.max_offenes_risiko * kontostand - offen)
         if risiko_je_stueck > 0 and menge * risiko_je_stueck > frei:
             menge = self._runden(frei / risiko_je_stueck)
@@ -386,7 +424,7 @@ class RisikoManager:
                 klumpen.append(p)
         if not klumpen:
             return menge
-        belegt = sum(p.stop_risiko for p in klumpen)
+        belegt = sum(self._stop_risiko(p) for p in klumpen)
         frei = max(0.0, self.e.max_klumpenrisiko * kontostand - belegt)
         risiko_je_stueck = abs(order.erwarteter_kurs - order.stop)
         if risiko_je_stueck > 0 and menge * risiko_je_stueck > frei:

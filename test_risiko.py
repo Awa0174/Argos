@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from risiko import (Order, Position, RisikoEinstellungen, RisikoManager, atr, handelstag_danach,
+from risiko import (NOTBREMSE, Order, Position, RisikoEinstellungen, RisikoManager, atr, handelstag_danach,
                     lade_termine)
 
 HEUTE = dt.date(2026, 11, 17)
@@ -169,6 +169,58 @@ class TestRisiko(unittest.TestCase):
 
     def test_ohne_stop_kein_einstieg(self):
         self.assertFalse(self.rm.pruefe_order(Order("SPY", 1, 100), HEUTE, {}, 10_000).erlaubt)
+
+
+class TestStopRisikoAbKauf(unittest.TestCase):
+    """Bleibt der Stop am Kauf liegen (Notbremse), zaehlen die Budgets als Stop-Risiko nur den Einsatz.
+    Sonst waere jeder Kursgewinn "Risiko", und nach einem laengeren Anstieg ginge kein neuer Kauf mehr durch."""
+
+    def setUp(self):
+        self.standard = RisikoManager(RisikoEinstellungen())
+        self.ab_kauf = RisikoManager(RisikoEinstellungen(stop_risiko_ab_kauf=True))
+        for rm in (self.standard, self.ab_kauf):
+            rm.update(HEUTE, 10_000)
+
+    def test_standard_ist_aus_und_gehoert_zur_notbremse(self):
+        self.assertFalse(RisikoEinstellungen().stop_risiko_ab_kauf)
+        self.assertTrue(NOTBREMSE["stop_risiko_ab_kauf"])
+        self.assertEqual(sorted(NOTBREMSE), ["sperre_nach_stop_tage", "stop_nachziehen", "stop_risiko_ab_kauf"])
+        RisikoEinstellungen(**NOTBREMSE)                                    # alle drei Namen gibt es wirklich
+
+    def test_einsatz_risiko_zaehlt_keine_kursgewinne(self):
+        p = Position("SPY", 30, 100, 95)
+        self.assertEqual((p.stop_risiko, p.einsatz_risiko), (150, 150))     # am Kauf sind beide gleich
+        p.kurs = 120
+        self.assertEqual((p.stop_risiko, p.einsatz_risiko), (750, 150))     # 20 Gewinn je Stueck sind kein Einsatz
+        p.kurs = 97
+        self.assertEqual((p.stop_risiko, p.einsatz_risiko), (60, 60))       # unter dem Kauf: nur noch der Rest
+        p.kurs = 94
+        self.assertEqual((p.stop_risiko, p.einsatz_risiko), (0, 0))         # schon unter dem Stop
+        kurz = Position("SPY", -30, 100, 105, kurs=80)                      # Short: Der Stop liegt ueber dem Kurs
+        self.assertEqual((kurz.stop_risiko, kurz.einsatz_risiko), (750, 150))
+
+    def test_budget_fuer_alle_stop_risiken(self):
+        # SPY: 30 Stueck zu 100 gekauft, Stop 95, Kurs jetzt 120. Bis zum Stop sind es 750 = 7,5 % des Kontos.
+        pos = {"SPY": Position("SPY", 30, 100, 95, "Aktien USA", "Test", kurs=120)}
+        gold = kauf("GLD", markt="Rohstoffe")
+        e = self.standard.pruefe_order(gold, HEUTE, pos, 10_000)
+        self.assertFalse(e.erlaubt)                                         # Budget 5 % = 500 ist schon ueberzogen
+        self.assertTrue(any("Gesamtrisiko-Budget" in g for g in e.gruende))
+        e = self.ab_kauf.pruefe_order(gold, HEUTE, pos, 10_000)
+        self.assertEqual(e.menge, 20)                                       # Einsatz 150, es bleiben 350 frei
+        # Das Budget selbst gilt weiter: Drei Positionen mit je 150 Einsatz lassen von den 500 nur noch 50 frei
+        viele = {t: Position(t, 10, 100, 85, m, "Test", kurs=130) for t, m in [("A", "x"), ("B", "y"), ("C", "z")]}
+        e = self.ab_kauf.pruefe_order(gold, HEUTE, viele, 10_000)
+        self.assertEqual(e.menge, 10)
+        self.assertTrue(any("Gesamtrisiko-Budget" in g for g in e.gruende))
+
+    def test_budget_fuer_einen_klumpen(self):
+        korr = pd.DataFrame([[1, 0.9], [0.9, 1]], index=["SPY", "QQQ"], columns=["SPY", "QQQ"])
+        pos = {"SPY": Position("SPY", 30, 100, 95, "Aktien USA", "Test", kurs=108)}    # bis zum Stop 390
+        qqq = kauf("QQQ", markt="Tech")
+        self.assertFalse(self.standard.pruefe_order(qqq, HEUTE, pos, 10_000, korrelationen=korr).erlaubt)
+        e = self.ab_kauf.pruefe_order(qqq, HEUTE, pos, 10_000, korrelationen=korr)
+        self.assertEqual(e.menge, 10)                                       # Klumpen 2 % = 200, Einsatz 150, frei 50
 
 
 class TestBacktestDemo(unittest.TestCase):

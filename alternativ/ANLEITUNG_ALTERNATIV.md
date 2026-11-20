@@ -52,7 +52,7 @@ Neu ist, dass die Dateien in einem **Unterordner** liegen. Gestartet wird deshal
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
-python -m unittest alternativ.test_alternativ -v    # erwartet: 31 Tests, am Ende "OK"
+python -m unittest alternativ.test_alternativ -v    # am Ende muss "OK" stehen
 python -m alternativ.starten --demo                 # künstliche Daten, dauert ca. 30 Sekunden
 ```
 
@@ -114,6 +114,8 @@ Das erste Mal dauert das Laden länger, danach kommt fast alles aus `alternativ/
 1. https://trends.google.com öffnen, Begriff eingeben, Zeitraum wählen („2004 bis heute" gibt Monatswerte, „Letzte 5 Jahre" Wochenwerte).
 2. Mit dem Download-Pfeil die CSV speichern.
 3. In `alternativ/trends/` ablegen, Name **`TICKER_beschreibung.csv`**, z. B. `NKE_nike_schuhe.csv`. Der Teil vor dem ersten `_` ist der Yahoo-Ticker, der gehandelt wird.
+
+Die Datei bleibt so alt, wie du sie heruntergeladen hast. Ist ihr letzter nutzbarer Wert älter als 14 Tage (Wochenwerte) oder 40 Tage (Monatswerte), gibt die Regel abends keine Stimme mehr ab, bis du die Datei neu herunterlädst. Der Abendlauf sagt das dann. Der Cass-Frachtindex (75b) wird dagegen vom Programm selbst erneuert, sobald er älter als 20 Stunden ist.
 
 Wir rufen Google nicht automatisch ab (das inoffizielle Paket pytrends wird regelmäßig gesperrt und ist in den Bedingungen nicht vorgesehen). Google sagt selbst, dass die Werte normiert, aus Stichproben und teils verrauscht sind. Der Code rechnet deshalb nur mit Verhältnissen innerhalb einer Datei (dann kürzt sich die Normierung heraus) und hat einen Rausch-Test:
 

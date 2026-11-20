@@ -62,7 +62,7 @@ Was dabei passiert:
 |---|---|
 | `paper_protokoll.csv` | jede Aktion mit Zeit, Lots, Kurs und Stop |
 | `paper_konto.csv` | Kontostand pro Tag. Daraus wird ab 60 Tagen der Verfalls-Check (20) |
-| `paper_zustand.json` | Gedächtnis der Risiko-Schicht zwischen den Tagen (Höchststand, Sperren) |
+| `paper_zustand.json` | Gedächtnis der Risiko-Schicht zwischen den Tagen (Höchststand, Sperren, welche Symbole ausgestoppt wurden und an welchem Abend der Lauf das bemerkt hat) |
 | `vorhersagen.csv` | jeder Einstieg als Vorhersage „in 20 Handelstagen höher“ (18). Wird automatisch ausgewertet |
 
 Der Stop liegt als echte Stop-Loss-Order beim Broker. Er greift also auch, wenn dein Laptop aus ist.
@@ -86,24 +86,32 @@ nächsten Lauf an ihren Platz einsortiert. Bei `paper_protokoll.csv` und `paper_
 **Nach einem Abbruch:** Bricht ein Lauf mitten im Schreiben ab, bleibt eine halbe Zeile in der Datei. Der nächste Lauf
 beginnt eine neue Zeile, und alle Programme überspringen die halbe. Du musst nichts von Hand reparieren.
 
+**Zusatzdaten zu alt:** Manche Regeln brauchen neben den Kursen eigene Daten (Wirtschaftszahlen, Konflikt-Index,
+Suchdaten). Die Wirtschaftszahlen von FRED holt der Abendlauf seit dem 20.11.2026 selbst neu, sobald sie älter als
+20 Stunden sind. Das dauert etwa eine Minute. Sind Zusatzdaten trotzdem zu alt, meldet der Lauf zum Beispiel
+`HINWEIS: 1 Zusatzquelle(n) sind zu alt` mit dem Namen der Regel, dem Stand und dem Befehl zum Erneuern. Die Regel
+stimmt an dem Abend nicht mit und schreibt nichts mit. Vorher hätte sie still mit den alten Daten abgestimmt.
+Die Tabelle dazu steht in `ANLEITUNG_REGELN.md` im Abschnitt „Zusatzdaten müssen frisch sein“.
+
 ## Was im Vergleich zum Backtest anders ist
 
 - **Die Positionsgröße wird in Lots gerechnet** und auf die erlaubte Schrittweite **abgerundet**, oft 0,01 oder 0,1. Bei 10.000 € Demokonto und 1 % Risiko ist die Position manchmal kleiner als das Minimum. Dann steht dort „KEIN KAUF … unter Minimum“. Das ist Absicht, denn die Risiko-Schicht wird nie überschritten.
 - **Der Spread-Schutz (Baustein 6) arbeitet jetzt wirklich.** Der aktuelle Spread wird mit dem üblichen Spread der letzten 60 Tage verglichen.
 - **Bei CFDs fallen Übernachtkosten an** (Swap). Die tauchen im Backtest nicht auf. Ein fairer Vergleich wäre `KostenModell(finanzierung_pa=0.05)` in der Validierung, wobei der Wert vom Broker abhängt.
 - Das Programm behandelt **nur seine eigenen Positionen**, erkennbar an der Kennzahl `MAGIC`. Was du von Hand in MT5 handelst, fasst es nicht an.
+- **Fassung der Risiko-Schicht:** Oben in `paper_trading_mt5.py` steht seit dem 20.11.2026 `RISIKO_FASSUNG = "notbremse"`. Der Stop bleibt damit, wo er beim Kauf lag, und nach einem Stop wird 14 Handelstage pausiert. Das war deine Entscheidung, nachdem die Messung in `python risiko_diagnose.py` (Abschnitt 8) die Notbremse nicht widerlegt hat. Zurück geht es mit `RISIKO_FASSUNG = "standard"`. Alles dazu steht in `ANLEITUNG_RISIKO.md` im Abschnitt „Die Notbremse“. Ein Tippfehler im Namen startet den Lauf gar nicht.
 
 ## Testen ohne MetaTrader
 
 ```powershell
-python -m unittest test_paper_trading.py -v   # 23 Tests mit einem nachgebauten MT5, am Ende "OK"
+python -m unittest test_paper_trading.py -v   # mit einem nachgebauten MT5, am Ende muss "OK" stehen
 ```
 
 Die Tests prüfen: Ein Echtgeldkonto wird abgelehnt, der Trockenlauf sendet nichts, der Stop liegt unter dem Kurs, das Risiko bleibt höchstens 1 %, die Datei `NOTAUS.txt` blockiert, und fremde Positionen bleiben unberührt.
 **Ehrlich gesagt:** Mit einem echten MT5 konnte ich das Programm nicht testen. Beim ersten echten Lauf bitte immer zuerst den Trockenlauf machen und mir die Ausgabe schicken.
 
-## Notbremse und Rückgängig machen
+## Sofort stoppen und Rückgängig machen
 
-- **Sofort stoppen:** Lege im Ordner eine Datei `NOTAUS.txt` an. Dann eröffnet das Programm nichts Neues mehr. Zum Entsperren löschst du die Datei.
+- **Sofort stoppen:** Lege im Ordner eine Datei `NOTAUS.txt` an. Dann eröffnet das Programm nichts Neues mehr. Zum Entsperren löschst du die Datei. Das ist etwas anderes als die „Notbremse“ in `ANLEITUNG_RISIKO.md`. Die ist eine Fassung der Risiko-Schicht mit festem Stop.
 - **Alles schließen:** In MT5 im Fenster „Handel“ mit Rechtsklick auf die Position → Schließen.
 - **Rückgängig machen:** Lösche `paper_trading_mt5.py`, `test_paper_trading.py`, `ANLEITUNG_PAPER_TRADING.md` und die `paper_*`-Dateien. Am Rest ändert sich nichts.

@@ -124,17 +124,21 @@ def abschnitt_status() -> dict | None:
 
 
 def abschnitt_backtest(demo: bool) -> dict:
-    """erster_backtest.py: SMA 200 gegen Kaufen und Halten (SPY)."""
+    """erster_backtest.py: SMA 200 gegen Kaufen und Halten (SPY).
+    Mit echten Kursen nur auf den Entwicklungsdaten: Der Holdout (letzte 20 %) bleibt zu, denn dieselbe
+    Regel steht als "SMA 200 (SPY)" in der Regel-Zentrale und hat dort eine Schlusspruefung."""
     import erster_backtest as eb
+    holdout_ab = None
     if demo:
         from backtest_mit_risiko import demo_daten
         kurs = demo_daten(["SPY"], "2005-01-03", tage=5200, seed=7)["SPY"]["Close"]
     else:
-        kurs = eb.lade_kurse(eb.TICKER, eb.START)
+        kurs, holdout_start = eb.ohne_holdout(eb.lade_kurse(eb.TICKER, eb.START))
+        holdout_ab = str(holdout_start.date())
     df = eb.backtest(kurs, eb.SMA_TAGE, eb.KOSTEN)
     return {
         "ticker": eb.TICKER, "sma_tage": eb.SMA_TAGE,
-        "von": str(df.index[0].date()), "bis": str(df.index[-1].date()),
+        "von": str(df.index[0].date()), "bis": str(df.index[-1].date()), "holdout_ab": holdout_ab,
         "trades": int(df["position"].diff().abs().sum()),
         "kennzahlen": {f"SMA {eb.SMA_TAGE}": kennzahlen(df["strategie"]),
                        "Kaufen und Halten": kennzahlen(df["rendite"])},
@@ -145,11 +149,18 @@ def abschnitt_backtest(demo: bool) -> dict:
 
 
 def abschnitt_risiko(demo: bool) -> dict:
-    """backtest_mit_risiko.py: dieselbe Regel, aber jede Order durch risiko.py."""
+    """backtest_mit_risiko.py: dieselbe Regel, aber jede Order durch risiko.py.
+    Mit echten Kursen nur auf den Entwicklungsdaten, der Holdout (letzte 20 %) bleibt zu (wie oben)."""
     import backtest_mit_risiko as b
+    import validierung as v
     from risiko import RisikoEinstellungen, RisikoManager, lade_termine
     werte = list(b.WERTE)
-    daten = b.demo_daten(werte, "2015-01-01") if demo else b.lade_ohlc(werte, b.START)
+    holdout_ab = None
+    if demo:
+        daten = b.demo_daten(werte, "2015-01-01")
+    else:
+        daten, holdout_start = v.teile_holdout(b.lade_ohlc(werte, b.START), 0.2)
+        holdout_ab = str(holdout_start.date())
     termine = ORDNER / "termine.csv"
     risiko = RisikoManager(RisikoEinstellungen(), termine=lade_termine(termine) if termine.exists() else [])
     df = b.backtest(daten, risiko).iloc[b.SMA_TAGE:]
@@ -166,7 +177,7 @@ def abschnitt_risiko(demo: bool) -> dict:
                      for k, w in vars(e).items() if not k.startswith("_")}
     return {
         "werte": b.WERTE, "start_kapital": b.START_KAPITAL,
-        "von": str(df.index[0].date()), "bis": str(df.index[-1].date()),
+        "von": str(df.index[0].date()), "bis": str(df.index[-1].date()), "holdout_ab": holdout_ab,
         "trades": df.attrs.get("trades"),
         "kennzahlen": {"SMA200 mit Risiko": kennzahlen(konto.pct_change()),
                        "Gleichgewichtet halten": kennzahlen(halten)},

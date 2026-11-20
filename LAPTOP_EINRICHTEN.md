@@ -71,6 +71,31 @@ python -m unittest test_makro.py
 python makro_starten.py
 ```
 
+## Umzug auf einen neuen Rechner: das Gedächtnis mitnehmen
+
+Das Programm merkt sich einiges in Dateien, die **nicht** auf GitHub liegen. Wer auf einem neuen Rechner nur das Repo von GitHub holt, fängt deshalb mit leerem Gedächtnis an. Dann sind alle Sperren aus der Schlussprüfung vergessen, und eine durchgefallene Regel könnte wieder freigegeben werden. Auch die gezählten Versuche wären weg, und Prüfung 5 wäre zu leicht.
+
+**Am einfachsten:** Kopiere den ganzen Ordner `trading_ki` vom alten Rechner, zum Beispiel mit einem USB-Stick. Den Unterordner `.venv` kannst du weglassen, der wird neu angelegt. Dann ist alles dabei.
+
+Wenn du nur einzelne Dateien mitnimmst, dann **vor dem ersten Lauf** mindestens diese:
+
+| Datei | Was darin steht |
+|---|---|
+| `holdout_tresor.json` | jeder Blick in den Holdout (die Sperre „nur einmal“) |
+| `regeln_freigabe.json` | welche Regeln handeln dürfen und welche gesperrt sind |
+| `versuchsbuch.json` und `versuchsbuch_sicherung.json` | jede Variante, die je getestet wurde (daraus entsteht die Hürde von Prüfung 5) |
+| `pruefung5_stand.json` | wie hoch die Hürde von Prüfung 5 schon einmal war |
+
+Für das Paper Trading kommen dazu: `paper_zustand.json`, `paper_protokoll.csv`, `paper_konto.csv`, `regeln_stimmen.csv` und `vorhersagen.csv`. Ohne sie fehlt nur der bisherige Verlauf.
+
+Deine Schlüssel stehen in `schluessel.env`. Diese Datei bitte nur mit dem USB-Stick übertragen, nie per E-Mail oder Chat.
+
+Nicht jede Datei gibt es schon. Was auf dem alten Rechner fehlt, musst du nicht mitnehmen.
+
+**Das Programm warnt dich:** Findet `python regeln_pruefen.py` im Ordner keine dieser Gedächtnis-Dateien, steht am Anfang und am Ende des Berichts eine Warnung mit „ACHTUNG“. Beim allerersten Lauf überhaupt ist das normal. Nach einem Umzug heißt es: erst die Dateien kopieren, dann noch einmal starten.
+
+Ehrlich dazu: Die Warnung kommt nur, wenn **alle** Dateien fehlen. Fehlt nur eine, merkt das Programm es an anderer Stelle: Ein kleineres Versuchsbuch als früher sperrt alle Freigaben, und eine Sperre aus der Schlussprüfung steht doppelt im Tresor und in der Freigabe-Liste.
+
 ## Rückgängig machen
 
 - MetaTrader5-Paket entfernen: `pip uninstall MetaTrader5`

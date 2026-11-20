@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import pandas as pd
 
+import validierung as v
 from modelle import boosting as gb
 from modelle import enthaltung as en
 from modelle import ensemble as es
@@ -48,7 +49,9 @@ ANLAUF = 756                     # 3 Jahre Daten, bevor das erste Modell trainie
 VORLAUF = ANLAUF
 LOOKAHEAD_STICHPROBEN = 4        # jede Stichprobe rechnet die ganze Kette neu
 
-_GEMERKT: dict = {}              # Datenstand -> Entscheidungen (spart Rechenzeit, aendert nichts)
+# Datenstand -> Entscheidungen (spart Rechenzeit, aendert nichts). Der Schluessel ist der Inhalt der Kurse:
+# Gekuerzte Kurse sind ein anderer Datenstand und werden neu gerechnet (siehe validierung.Gedaechtnis).
+_GEMERKT = v.Gedaechtnis(hoechstens=13)
 
 
 def signal_quelle() -> mm.MerkmalsQuelle:
@@ -81,16 +84,6 @@ def entscheidungen(daten: dict[str, pd.DataFrame], horizont: int = 5, ticker: st
     return en.entscheide(ensemble, en.EnthaltungsRegeln(), streuung=ensemble.extra["streuung"])
 
 
-def _datenstand(daten: dict[str, pd.DataFrame], horizont: int, ticker: str) -> tuple:
-    """Woran die Regel erkennt, dass sie genau diese Daten schon gerechnet hat."""
-    teile = [horizont, ticker]
-    for name in sorted(daten):
-        close = daten[name]["Close"]
-        teile += [name, len(close), str(close.index[0]), str(close.index[-1]),
-                  round(float(close.iloc[-1]), 6), round(float(close.sum()), 4)]
-    return tuple(teile)
-
-
 def baue_strategie(ticker: str = TICKER):
     """Strategie-Funktion fuer validierung.py und regeln.py."""
     def strategie(daten: dict[str, pd.DataFrame], params: dict) -> pd.DataFrame:
@@ -98,12 +91,8 @@ def baue_strategie(ticker: str = TICKER):
         tage = daten[ticker].index
         if len(tage) <= ANLAUF + 1:                  # zu wenig Historie: noch keine Prognose, also Cash
             return pd.DataFrame({ticker: 0.0}, index=tage)
-        stand = _datenstand(daten, horizont, ticker)
-        if stand not in _GEMERKT:
-            if len(_GEMERKT) > 12:                   # nicht unbegrenzt wachsen lassen
-                _GEMERKT.clear()
-            _GEMERKT[stand] = entscheidungen(daten, horizont, ticker)
-        return pg.als_gewichte(_GEMERKT[stand]["signal"], ticker)
+        tabelle = _GEMERKT.hole(daten, [horizont, ticker], lambda: entscheidungen(daten, horizont, ticker))
+        return pg.als_gewichte(tabelle["signal"], ticker)
     return strategie
 
 

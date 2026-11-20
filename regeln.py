@@ -66,6 +66,38 @@ MT5_SYMBOL = {
 
 
 MIN_ANTEIL_HANDELBAR = 0.8       # so viele Maerkte einer Korb-Regel brauchen ein MT5-Symbol
+MAX_DATEN_ALTER_TAGE = 5         # sind die Daten aelter, wird heute nicht neu entschieden
+CACHE_STUNDEN = 20               # FRED-Daten im Cache: aelter als das -> neu holen (also einmal am Tag)
+MAX_ALTER_TEXTE_TAGE = 70        # Fed-Sitzungen liegen hoechstens rund 8 Wochen auseinander
+VERALTET = "Zusatzdaten veraltet"    # so beginnt der Fehlertext einer Stimme, deren Zusatzdaten zu alt sind
+
+
+@dataclass
+class DatenStand:
+    """Wie frisch ist eine ZUSATZQUELLE einer Regel (Makro-Zahlen, Konflikt-Index, Suchdaten)?
+
+    Kurse prueft stimmen_heute() selbst am letzten Kurstag. Zusatzdaten liegen aber in eigenen Dateien.
+    Werden die nicht erneuert, rechnet die Regel mit dem letzten bekannten Wert einfach weiter, und am
+    Ergebnis faellt das nicht auf. Deshalb bringt jede solche Quelle ihren Stand mit."""
+    quelle: str                          # z. B. "Makro-Zahlen von FRED"
+    stand: pd.Timestamp | None           # Tag des letzten Abrufs bzw. letzter Tag in der Datei; None = unbekannt
+    max_alter_tage: int                  # aelter als das: Die Regel stimmt heute nicht mit
+    erneuern: str = ""                   # wie man die Quelle erneuert (ein Befehl oder ein Satz)
+
+    def alter_tage(self, heute=None) -> int | None:
+        if self.stand is None or pd.isna(self.stand):
+            return None
+        heute = pd.Timestamp(heute if heute is not None else pd.Timestamp.today()).normalize()
+        return int((heute - pd.Timestamp(self.stand).normalize()).days)
+
+    def veraltet(self, heute=None) -> bool:
+        alter = self.alter_tage(heute)
+        return alter is None or alter > self.max_alter_tage
+
+    def text(self) -> str:
+        if self.stand is None or pd.isna(self.stand):
+            return f"{self.quelle}: Stand unbekannt"
+        return f"{self.quelle}: Stand {pd.Timestamp(self.stand):%d.%m.%Y}"
 
 
 @dataclass
@@ -91,6 +123,8 @@ class Regel:
     # nur die Kurse und saehe einen Fehler beim Bauen nicht. bau_check() baut das Merkmal aus den
     # Rohdaten von damals nach und gibt die Abweichungen zurueck (leere Liste = in Ordnung).
     bau_check: Callable[[], list[str]] | None = field(default=None, repr=False)
+    # Stand der Zusatzquellen (siehe DatenStand). Leer = die Regel braucht nur Kurse.
+    staende: list = field(default_factory=list, repr=False)
 
     @property
     def mt5_symbol(self) -> str | None:
@@ -183,7 +217,11 @@ def _makro(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
     import makro_signale as ms
     import makro_starten as mst_start
     import makro_strategie as mst
-    quellen, kurse = mst_start.lade(demo, neu_laden=False)
+    # Die FRED-Reihen liegen im Cache. Aelter als CACHE_STUNDEN: neu holen. Frueher wurden sie hier nie
+    # erneuert, und die Regel stimmte still mit einem beliebig alten Stand ab.
+    gescheitert: dict[str, str] = {}
+    quellen, kurse = mst_start.lade(demo, neu_laden=False, max_alter_stunden=CACHE_STUNDEN,
+                                    gescheitert=gescheitert)
     tage = kurse[mst_start.TICKER].index
     konsens = ms.lade_konsens(ORDNER / "konsens.csv")
     merkmale = mst.baue_merkmale(quellen, tage, konsens)
@@ -201,8 +239,22 @@ def _makro(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
             return mst.gold_scores(mst.baue_merkmale(damals, tage, md.archiv_bis(konsens, t)))
         return v.pruefe_bau(bauen, stichproben=4)    # jede Stichprobe baut alle Merkmale neu
 
+    staende, hinweise = [], []
+    if not demo:
+        import makro_daten as md
+        staende.append(DatenStand("Makro-Zahlen von FRED", md.aeltester_abruf(mst.FRED_ID.values()),
+                                  MAX_DATEN_ALTER_TAGE, "python makro_starten.py --neu-laden"))
+        texte = quellen.get("texte")
+        if texte is not None and len(texte) and (texte["bank"] == "FED").any():
+            staende.append(DatenStand("Fed-Texte", texte.loc[texte["bank"] == "FED", "datum"].max(),
+                                      MAX_ALTER_TEXTE_TAGE, "python makro_starten.py --texte-laden"))
+        if gescheitert:
+            reihe, grund = next(iter(gescheitert.items()))
+            hinweise.append(Hinweis("Makro", "31-35", f"FRED-Daten nicht erneuert ({reihe}: {grund}), es gilt "
+                                    f"der alte Stand ({staende[0].text()})", "Internet pruefen"))
     return [Regel("31-35 Makro-Score", "Makro", mst_start.TICKER, strategie, mst_start.GITTER,
-                  {"signal": "alle", "schwelle": 0.0}, kurse, vorlauf=252, bau_check=bau_check)], []
+                  {"signal": "alle", "schwelle": 0.0}, kurse, vorlauf=252, bau_check=bau_check,
+                  staende=staende)], hinweise
 
 
 def _konflikt(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
@@ -242,9 +294,30 @@ def _konflikt(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
             return konflikt.index_auf_handelstage(konflikt.konflikt_index(bekannt)["index"], handelstage)
         return v.pruefe_bau(bauen)
 
+    # gdelt_tage.csv wird von Hand erneuert. Der Index gilt nach dem letzten Tag der Datei einfach weiter:
+    # Ohne diesen Stand saehe eine Stimme mit monatealten Meldungen aus wie eine von heute.
+    staende = [] if demo else [DatenStand(
+        "GDELT-Tageswerte (gdelt_tage.csv)", tage.dropna(how="all").index.max(), MAX_DATEN_ALTER_TAGE,
+        "neue GDELT-Dateien einlesen: python -m geopolitik.geopolitik_starten --gdelt ...")]
     return [Regel("56 Konflikt-Index", "Geopolitik", "GLD", strategie,
                   v.parameter_gitter(schwelle=[0.5, 1.0, 2.0]), {"schwelle": 1.0}, kurse, vorlauf=120,
-                  bau_check=bau_check)], []
+                  bau_check=bau_check, staende=staende)], []
+
+
+def _alternativ_staende(quelle: str | None, quellen: dict) -> list[DatenStand]:
+    """Stand der Zusatzquelle einer Regel aus den alternativen Daten. Energie (EIA) und Wetter brauchen
+    keinen: Sie holen sich bei jedem Lauf selbst frische Daten oder fallen ganz aus (dann fehlt die Regel).
+    Der Cass-Index kommt ueber den FRED-Cache, Suchdaten sind von Hand heruntergeladene Dateien."""
+    from alternativ import fracht, suchinteresse
+    if quelle == fracht.QUELLE_CASS:
+        import makro_daten as md
+        return [DatenStand("Cass-Frachtindex von FRED", md.abruf_stand(fracht.CASS_SENDUNGEN),
+                           MAX_DATEN_ALTER_TAGE, "python -m alternativ.starten --neu-laden")]
+    if quelle and quelle.startswith("alt:trends:") and quelle in quellen:
+        stand, max_alter = suchinteresse.stand(quellen[quelle])
+        return [DatenStand(f"Suchdaten {quelle.split(':', 2)[2]}.csv", stand, max_alter,
+                           "die Datei bei Google Trends neu herunterladen (siehe ANLEITUNG_ALTERNATIV.md)")]
+    return []
 
 
 def _alternativ(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
@@ -259,7 +332,8 @@ def _alternativ(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
             continue
         # 80 statt 200 Stichproben je Variante: Diese Regeln rechnen etwa 20-mal so lange wie eine SMA-Regel
         regeln.append(Regel(name, "Alternative Daten", strategie.ziel, strategie, gitter, standard,
-                            daten, vorlauf=120, lookahead_stichproben=80))
+                            daten, vorlauf=120, lookahead_stichproben=80,
+                            staende=[] if demo else _alternativ_staende(strategie.quelle, quellen)))
     for text in meldungen:
         hinweise.append(Hinweis("Alternative Daten", "-", text, ""))
     return regeln, hinweise
@@ -334,8 +408,12 @@ def sammeln(demo: bool = False, nur: list[str] | None = None) -> tuple[list[Rege
 # ---------------------------------------------------------------------------
 # So MUSS eine Zeile des Eintrags anfangen, damit sie als Pflichtfeld zaehlt (nach '- **')
 PFLICHT_IM_EINTRAG = ("idee", "was die idee widerlegt", "vor dem ersten test")
-# Passt auf "ja" und "nein (nachtraeglich ...)", aber nicht auf "ja oder nein"
-_JA_ODER_NEIN = re.compile(r"(ja|nein)(\s*[(,.;:-].*)?", re.S)
+FELD_ANFANG = ("- **", "* **")                   # nur solche Zeilen sind Felder, Fliesstext zaehlt nicht
+MIN_ZEICHEN = 15                                 # so lang muessen Idee und Widerlegung mindestens sein
+# Passt auf "ja" und "nein (nachtraeglich ...)", aber nicht auf "ja oder nein" und nicht auf
+# "ja - eigentlich nein": Nach dem Wort ist nur EIN Zusatz in Klammern erlaubt.
+_JA_ODER_NEIN = re.compile(r"(ja|nein)(\s*\(.*\))?\s*\.?", re.S)
+_KLAMMER_ZUSATZ = re.compile(r" \([^()]*\)")      # genau ein Zusatz in Klammern, z. B. " (GLD)"
 
 
 def _feld(zeile: str) -> tuple[str, str]:
@@ -353,7 +431,17 @@ def hypothesen_laden(datei: Path | None = None) -> dict[str, dict]:
       familie      endet die Ueberschrift mit ' *', gilt der Eintrag fuer alle Regeln, deren Name mit ihr
                    beginnt (z. B. eine Regel je Suchbegriff). Der Stern gehoert nicht zum Namen.
     Zeilen in Code-Bloecken (zwischen ```) zaehlen nicht: Dort steht nur das Muster. Wer den Text aus
-    dem Muster unveraendert stehen laesst, hat das Feld nicht ausgefuellt."""
+    dem Muster unveraendert stehen laesst, hat das Feld nicht ausgefuellt.
+
+    Streng gelesen wird seit der zweiten Gegenpruefung (20.11.2026), im Zweifel gilt ein Eintrag als
+    unvollstaendig:
+      - Ein Eintrag endet an JEDER Ueberschrift (jede Zeile, die mit '#' beginnt), nicht nur an '## '.
+        Sonst liefen die Zeilen eines fremden Abschnitts in den Eintrag davor.
+      - Ein Feld ist eine Zeile, die mit '- **' beginnt. Fliesstext mit Doppelpunkt zaehlt nicht.
+      - Jedes Pflichtfeld steht genau einmal da. Steht es zweimal mit verschiedenem Inhalt, ist der
+        Eintrag unvollstaendig (welche Zeile soll gelten?).
+      - Idee und Widerlegung brauchen mindestens MIN_ZEICHEN Zeichen. Ein '-' oder '?' ist keine Idee.
+      - In der Vorab-Zeile zaehlt nur 'ja' oder 'nein', danach hoechstens ein Zusatz in Klammern."""
     datei = datei or HYPOTHESEN_DATEI
     if not datei.exists():
         return {}
@@ -373,34 +461,50 @@ def hypothesen_laden(datei: Path | None = None) -> dict[str, dict]:
         elif zeile.startswith("## "):
             titel = zeile[3:].strip()
             name = titel.rstrip("*").strip()
-            eintraege[name] = {"vorab": False, "gefunden": set(), "familie": titel.endswith("*")}
-        elif name:
+            eintraege[name] = {"vorab": False, "gefunden": set(), "familie": titel.endswith("*"),
+                               "werte": {}, "doppelt": False}
+        elif zeile.lstrip().startswith("#"):         # jede andere Ueberschrift beendet den Eintrag davor
+            name = None
+        elif name and zeile.lstrip().startswith(FELD_ANFANG):
             kopf, wert = _feld(zeile)
             pflicht = next((x for x in PFLICHT_IM_EINTRAG if kopf.startswith(x)), None)
-            if pflicht is None or not wert or wert in muster:
+            if pflicht is None:
+                continue
+            e = eintraege[name]
+            if pflicht in e["werte"]:                # das Feld gab es schon: Die erste Zeile zaehlt
+                e["doppelt"] = e["doppelt"] or wert != e["werte"][pflicht]
+                continue
+            e["werte"][pflicht] = wert
+            if not wert or wert in muster:
                 continue
             if pflicht == "vor dem ersten test":     # hier zaehlt nur ein klares ja oder nein
                 antwort = _JA_ODER_NEIN.fullmatch(wert.lower())
                 if antwort is None:
                     continue
-                eintraege[name]["vorab"] = antwort.group(1) == "ja"
-            eintraege[name]["gefunden"].add(pflicht)
-    return {n: {"vorab": e["vorab"], "vollstaendig": len(e["gefunden"]) == len(PFLICHT_IM_EINTRAG),
+                e["vorab"] = antwort.group(1) == "ja"
+            elif len(wert) < MIN_ZEICHEN:
+                continue
+            e["gefunden"].add(pflicht)
+    return {n: {"vorab": e["vorab"] and not e["doppelt"],
+                "vollstaendig": len(e["gefunden"]) == len(PFLICHT_IM_EINTRAG) and not e["doppelt"],
                 "familie": e["familie"]} for n, e in eintraege.items()}
 
 
 def hypothese_fuer(regelname: str, hypothesen: dict[str, dict]) -> str | None:
     """Der Eintrag, der zu einem Regelnamen gehoert. None = kein Eintrag.
 
-    Der Name muss gleich der Ueberschrift sein oder direkt danach mit ' (' weitergehen:
-    'SMA 200 (GLD)' gehoert zu 'SMA 200', aber 'SMA 2000 (GLD)' und 'SMA 200 mit Hebel (SPY)' nicht.
+    Der Name muss gleich der Ueberschrift sein, oder danach kommt genau EIN Zusatz in Klammern:
+    'SMA 200 (GLD)' gehoert zu 'SMA 200', aber 'SMA 2000 (GLD)', 'SMA 200 mit Hebel (SPY)',
+    'SMA 200 (SPY) mit Hebel 3' und 'SMA 200 (SPY) (neu)' nicht.
     So kann eine neue Regel nicht still den Eintrag einer anderen erben. Nur bei einem Familien-Eintrag
     (Ueberschrift mit ' *') darf nach einem Leerzeichen beliebiger Text folgen. Bei mehreren Treffern
     gilt der laengste."""
     def passt(n: str) -> bool:
+        if not regelname.startswith(n):
+            return False
         rest = regelname[len(n):]
-        return regelname.startswith(n) and (rest == "" or rest.startswith(" (") or (
-            bool(hypothesen[n].get("familie")) and rest.startswith(" ")))
+        return (rest == "" or _KLAMMER_ZUSATZ.fullmatch(rest) is not None
+                or (bool(hypothesen[n].get("familie")) and rest.startswith(" ")))
     passend = [n for n in hypothesen if passt(n)]
     return max(passend, key=len) if passend else None
 
@@ -408,10 +512,13 @@ def hypothese_fuer(regelname: str, hypothesen: dict[str, dict]) -> str | None:
 # ---------------------------------------------------------------------------
 # Freigabe-Liste lesen und die heutige Entscheidung bilden
 # ---------------------------------------------------------------------------
-def freigabe_laden(datei: Path = FREIGABE_DATEI) -> dict:
+def freigabe_laden(datei: Path | None = None) -> dict:
     """Freigabe-Liste lesen. Fehlt die Datei: leeres dict. Ist sie beschaedigt (z. B. weil ein Lauf
-    beim Schreiben abgebrochen wurde): ValueError mit einer Meldung, die sagt, was zu tun ist."""
+    beim Schreiben abgebrochen wurde): ValueError mit einer Meldung, die sagt, was zu tun ist.
+    Ohne Angabe gilt FREIGABE_DATEI, nachgesehen erst beim Aufruf und nicht beim Import: Wer den Ordner
+    umstellt (zum Beispiel ein Test), laese sonst weiter die echte Liste."""
     import json
+    datei = Path(datei) if datei is not None else FREIGABE_DATEI
     if not datei.exists():
         return {}
     try:
@@ -438,7 +545,6 @@ class Entscheidung:
 # Risiko-Schicht lernen. Das ist KEINE Gewinnerwartung. Leere Menge = wieder ganz streng.
 UEBUNGSREGELN = {"SMA 200 (SPY)"}
 
-MAX_DATEN_ALTER_TAGE = 5         # sind die Yahoo-Daten aelter, wird heute nicht neu entschieden
 MAX_TAGE_OHNE_PRUEFUNG = 45      # so lange bleibt eine Freigabe stehen, wenn die Regel nicht neu pruefbar war
 WARN_ALTER_FREIGABE_TAGE = 35    # ist die Freigabe-Liste aelter, erinnert der Abendlauf an eine neue Pruefung
 
@@ -501,6 +607,24 @@ def holdout_begonnen(tresor: Path) -> dict[str, dict]:
             if "bestanden" not in eintrag["ergebnis"]}
 
 
+def aehnlicher_blick(tresor: Path, name: str, spur: dict | None, schwelle: float) -> tuple[dict, float] | None:
+    """Wurde der Holdout schon fuer eine ANDERE Regel geoeffnet, die fast dasselbe tut?
+
+    Die Sperre "nur einmal" hing frueher nur am Namen: Dieselbe Regel mit leicht anderem Namen bekam einen
+    zweiten Blick. Jetzt merkt sich der Tresor zu jedem Blick, was die Regel auf den Entwicklungsdaten getan
+    hat (validierung.wochen_spur). Laeuft eine Regel damit fast gleich (validierung.gleichlauf ab 'schwelle'),
+    ist es dieselbe Wette. Rueckgabe: (Tresor-Eintrag, Gleichlauf) des aehnlichsten Blicks oder None.
+    Blicke ohne Spur (aus der Zeit davor) lassen sich nicht vergleichen und zaehlen hier nicht."""
+    bester = None
+    for anderer, eintrag in _erste_blicke(tresor).items():
+        if anderer == name:
+            continue
+        g = v.gleichlauf(spur, eintrag.get("spur"))
+        if g is not None and g >= schwelle and (bester is None or g > bester[1]):
+            bester = (eintrag, g)
+    return bester
+
+
 def holdout_sperren(freigabe: dict, tresor: Path | None = None, melde=print) -> tuple[dict, list[str]]:
     """Die Freigabe-Liste so, wie sie nach dem TRESOR gilt: Wer in der Schlusspruefung durchgefallen ist,
     zaehlt nicht als freigegeben, auch wenn die Liste das (noch) nicht weiss.
@@ -523,9 +647,26 @@ def holdout_sperren(freigabe: dict, tresor: Path | None = None, melde=print) -> 
     return {**freigabe, "regeln": regeln}, gesperrt
 
 
+def veraltete_quellen(regel: Regel, heute=None) -> list[DatenStand]:
+    """Die Zusatzquellen der Regel, deren Stand zu alt (oder unbekannt) ist. Leer = alles frisch genug."""
+    return [q for q in getattr(regel, "staende", None) or [] if q.veraltet(heute)]
+
+
+def veraltet_melden(regeln: list[Regel], heute=None) -> list[str]:
+    """Je Regel mit zu alten Zusatzdaten ein Satz fuer die Ausgabe: was zu alt ist und wie man es erneuert."""
+    zeilen = []
+    for r in regeln:
+        for q in veraltete_quellen(r, heute):
+            zeilen.append(f"{r.name}: {q.text()}, erlaubt sind {q.max_alter_tage} Tage."
+                          + (f" Erneuern: {q.erneuern}" if q.erneuern else ""))
+    return zeilen
+
+
 def stimmen_heute(regeln: list[Regel], freigabe: dict, heute: pd.Timestamp | None = None) -> list[dict]:
     """Jede Regel rechnet ihr Gewicht fuer den letzten Tag. Freigegebene Regeln nutzen die Parameter
-    aus der Pruefung, alle anderen ihre Standard-Parameter (nur zum Mitschreiben)."""
+    aus der Pruefung, alle anderen ihre Standard-Parameter (nur zum Mitschreiben).
+    Sind die ZUSATZDATEN einer Regel zu alt (siehe DatenStand), gibt sie heute keine Stimme ab: Gewicht
+    None und ein Fehlertext, der mit VERALTET beginnt."""
     heute = pd.Timestamp(heute or pd.Timestamp.today().normalize())
     eintraege = freigabe.get("regeln", {})
     stimmen = []
@@ -535,10 +676,16 @@ def stimmen_heute(regeln: list[Regel], freigabe: dict, heute: pd.Timestamp | Non
         uebung = r.name in UEBUNGSREGELN and not geprueft
         frei = geprueft or uebung
         params = e.get("params") if geprueft and e.get("params") else r.standard
-        try:
-            gewichte, fehler = r.strategie(r.daten, params), ""
-        except Exception as ex:                      # noqa: BLE001
-            gewichte, fehler = None, f"{type(ex).__name__}: {ex}"
+        zu_alt = veraltete_quellen(r, heute)
+        if zu_alt:
+            # Keine Stimme statt einer Stimme mit eingefrorenen Daten: Freigegeben heisst das "unklar"
+            # (halten), im Schatten bleibt der Tag ohne Eintrag.
+            gewichte, fehler = None, f"{VERALTET} ({'; '.join(q.text() for q in zu_alt)})"
+        else:
+            try:
+                gewichte, fehler = r.strategie(r.daten, params), ""
+            except Exception as ex:                  # noqa: BLE001
+                gewichte, fehler = None, f"{type(ex).__name__}: {ex}"
         for markt in r.maerkte:                      # Korb-Regel: eine Zeile je Markt
             # freigegeben = darf heute mitstimmen (geprueft ODER Uebung); geprueft = hat die Pruefung bestanden
             zeile = {"regel": r.name, "bereich": r.bereich, "ziel": markt, "mt5": MT5_SYMBOL.get(markt),
