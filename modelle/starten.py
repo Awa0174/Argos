@@ -18,6 +18,12 @@ Ablauf:
    8  Ablation (90): welche Merkmalsgruppe hilft nachweisbar?
    9  Heute: Signal oder bewusst keins
 Ergebnis auch in modelle_bericht.txt.
+
+Der Holdout bleibt zu: Die letzten 20 % der Zeit werden gleich nach dem Laden abgeschnitten. Die
+Abschnitte 1 bis 8 rechnen nur mit den Kursen davor. Bis zum 20.11.2026 lief der Bericht ueber die
+ganze Zeit und zeigte damit bei jedem Lauf, wie die Modelle im Holdout abgeschnitten haben (Fund der
+zweiten Gegenpruefung). Dann waere die Schlusspruefung der Regel "81-90 Prognosemodell" kein blinder
+Test mehr gewesen. Nur Abschnitt 9 nutzt alle Kurse bis heute, und er zeigt nur das Signal von heute.
 """
 from __future__ import annotations
 
@@ -38,6 +44,8 @@ from modelle import prognose as pg
 from modelle import regime as rg
 from modelle import strukturbruch as sb
 
+HOLDOUT_ANTEIL = 0.2             # die letzten 20 % der Zeit bleiben zu, wie ueberall im Projekt
+
 bericht: list[str] = []
 
 
@@ -57,6 +65,16 @@ def prozent(x) -> str:
     return "-" if x is None or (isinstance(x, float) and np.isnan(x)) else f"{x:.1%}"
 
 
+def heute_ohne_belege(entscheidungen: pd.DataFrame) -> str:
+    """Ein Satz zur letzten Zeile, aber OHNE die Treffer frueherer Prognosen. Diese Treffer stammen zum
+    Teil aus dem Holdout. Wer sie druckt, zeigt ein Stueck Holdout-Ergebnis."""
+    z, tag = entscheidungen.iloc[-1], entscheidungen.index[-1].date()
+    p = "-" if np.isnan(z["p"]) else f"{z['p']:.1%}"
+    if z["signal"] != 0:
+        return f"{tag}: Signal {'STEIGT' if z['signal'] > 0 else 'FAELLT'} (p={p})"
+    return f"{tag}: KEIN Signal - {z['grund']}; p={p}"
+
+
 def main(argv=None):
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("--demo", action="store_true")
@@ -65,15 +83,22 @@ def main(argv=None):
     a.add_argument("--bericht", default="modelle_bericht.txt")
     args = a.parse_args(argv)
     t0 = time.perf_counter()
+    bericht.clear()
 
     import signale as s
     import validierung as v
+    from modelle import regel
     ticker = s.GOLD
-    daten = s.demo_daten() if args.demo else s.lade_daten()
+    alles = s.demo_daten() if args.demo else s.lade_daten()
+    # Der Holdout bleibt zu: Ab hier rechnet alles bis Abschnitt 8 nur mit den Entwicklungsdaten.
+    # 'alles' wird erst in Abschnitt 9 wieder angefasst, fuer das Signal von heute.
+    daten, holdout_start = v.teile_holdout(alles, HOLDOUT_ANTEIL)
     h = args.horizont
     tage = daten[ticker].index
     kopf(f"Argos - Prognosemodelle (Kategorie I) | {'KUENSTLICHE DEMO-DATEN' if args.demo else 'Yahoo'} | "
          f"{tage[0].date()} bis {tage[-1].date()} | Horizont {h} Tage")
+    sag(f"Der Holdout (alles ab {holdout_start.date()}) bleibt zu. Die Abschnitte 1 bis 8 rechnen nur mit den "
+        "Kursen davor.")
     if args.demo:
         sag("ACHTUNG: Demo-Kurse sind Zufall. Erwartetes Ergebnis: KEIN Vorteil, fast nur Enthaltung.")
 
@@ -172,7 +197,10 @@ def main(argv=None):
 
     # 9 Heute -------------------------------------------------------------------
     kopf("9  Heute")
-    sag("  " + en.heute(entsch))
+    sag("  " + heute_ohne_belege(regel.entscheidungen(alles, h, ticker)))
+    sag(f"  Das ist die feste Kette der Regel '{regel.NAME}' mit allen Kursen bis heute. Genau so stimmt die")
+    sag("  Regel abends ab. Wie gut sie im Holdout war, zeigt dieses Programm mit Absicht nicht. Dafuer gibt")
+    sag("  es nur eine Tuer: python regeln_pruefen.py --holdout (einmal, und erst nach einer Freigabe).")
     sag(f"\nLaufzeit: {time.perf_counter() - t0:.0f} s")
     with open(args.bericht, "w", encoding="utf-8") as f:
         f.write("\n".join(bericht))

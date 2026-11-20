@@ -19,7 +19,7 @@ Die Kette ist fest (eine einzige Variante, nichts zum Aussuchen):
      richtig lagen als stumpfes Raten. Sonst: Cash.
 
 Bewusst NICHT uebernommen aus modelle/starten.py: Dort wird am Ende das Modell gewaehlt, das
-ueber die GANZE Historie besser war. Das ist fuer einen Bericht in Ordnung, in einer Handelsregel
+ueber die ganze gezeigte Zeit besser war. Das ist fuer einen Bericht in Ordnung, in einer Handelsregel
 waere es ein Blick in die Zukunft. Hier gilt immer das Ensemble. Die Waechter fuer Drift (89)
 und Strukturbruch (82) laufen weiter im Bericht, sind aber nicht Teil der Regel.
 
