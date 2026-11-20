@@ -62,7 +62,7 @@ Was dabei passiert:
 |---|---|
 | `paper_protokoll.csv` | jede Aktion mit Zeit, Lots, Kurs und Stop |
 | `paper_konto.csv` | Kontostand pro Tag. Daraus wird ab 60 Tagen der Verfalls-Check (20) |
-| `paper_zustand.json` | Gedächtnis der Risiko-Schicht zwischen den Tagen (Höchststand, Sperren) |
+| `paper_zustand.json` | Gedächtnis der Risiko-Schicht zwischen den Tagen (Höchststand, Sperren, welche Symbole ausgestoppt wurden und an welchem Abend der Lauf das bemerkt hat) |
 | `vorhersagen.csv` | jeder Einstieg als Vorhersage „in 20 Handelstagen höher“ (18). Wird automatisch ausgewertet |
 
 Der Stop liegt als echte Stop-Loss-Order beim Broker. Er greift also auch, wenn dein Laptop aus ist.
@@ -99,6 +99,7 @@ Die Tabelle dazu steht in `ANLEITUNG_REGELN.md` im Abschnitt „Zusatzdaten müs
 - **Der Spread-Schutz (Baustein 6) arbeitet jetzt wirklich.** Der aktuelle Spread wird mit dem üblichen Spread der letzten 60 Tage verglichen.
 - **Bei CFDs fallen Übernachtkosten an** (Swap). Die tauchen im Backtest nicht auf. Ein fairer Vergleich wäre `KostenModell(finanzierung_pa=0.05)` in der Validierung, wobei der Wert vom Broker abhängt.
 - Das Programm behandelt **nur seine eigenen Positionen**, erkennbar an der Kennzahl `MAGIC`. Was du von Hand in MT5 handelst, fasst es nicht an.
+- **Fassung der Risiko-Schicht:** Oben in `paper_trading_mt5.py` steht `RISIKO_FASSUNG = "standard"`. Mit `"notbremse"` bleibt der Stop, wo er beim Kauf lag, und nach einem Stop wird 14 Handelstage pausiert. Bitte erst umstellen, wenn die Messung in `python risiko_diagnose.py` (Abschnitt 8) die Notbremse nicht widerlegt hat. Alles dazu steht in `ANLEITUNG_RISIKO.md` im Abschnitt „Die Notbremse“. Ein Tippfehler im Namen startet den Lauf gar nicht.
 
 ## Testen ohne MetaTrader
 
@@ -109,8 +110,8 @@ python -m unittest test_paper_trading.py -v   # 23 Tests mit einem nachgebauten 
 Die Tests prüfen: Ein Echtgeldkonto wird abgelehnt, der Trockenlauf sendet nichts, der Stop liegt unter dem Kurs, das Risiko bleibt höchstens 1 %, die Datei `NOTAUS.txt` blockiert, und fremde Positionen bleiben unberührt.
 **Ehrlich gesagt:** Mit einem echten MT5 konnte ich das Programm nicht testen. Beim ersten echten Lauf bitte immer zuerst den Trockenlauf machen und mir die Ausgabe schicken.
 
-## Notbremse und Rückgängig machen
+## Sofort stoppen und Rückgängig machen
 
-- **Sofort stoppen:** Lege im Ordner eine Datei `NOTAUS.txt` an. Dann eröffnet das Programm nichts Neues mehr. Zum Entsperren löschst du die Datei.
+- **Sofort stoppen:** Lege im Ordner eine Datei `NOTAUS.txt` an. Dann eröffnet das Programm nichts Neues mehr. Zum Entsperren löschst du die Datei. Das ist etwas anderes als die „Notbremse“ in `ANLEITUNG_RISIKO.md`. Die ist eine Fassung der Risiko-Schicht mit festem Stop.
 - **Alles schließen:** In MT5 im Fenster „Handel“ mit Rechtsklick auf die Position → Schließen.
 - **Rückgängig machen:** Lösche `paper_trading_mt5.py`, `test_paper_trading.py`, `ANLEITUNG_PAPER_TRADING.md` und die `paper_*`-Dateien. Am Rest ändert sich nichts.
