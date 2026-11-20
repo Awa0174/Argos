@@ -88,6 +88,8 @@ Wenn du nur einzelne Dateien mitnimmst, dann **vor dem ersten Lauf** mindestens 
 
 Für das Paper Trading kommen dazu: `paper_zustand.json`, `paper_protokoll.csv`, `paper_konto.csv`, `regeln_stimmen.csv` und `vorhersagen.csv`. Ohne sie fehlt nur der bisherige Verlauf.
 
+**Wichtig, falls es sie gibt:** `NOTAUS.txt`. Diese Datei ist der Notaus. Solange sie im Ordner liegt, eröffnet das Paper Trading nichts Neues. Du kannst sie selbst angelegt haben, oder das Programm hat sie nach drei technischen Fehlern in Folge geschrieben. Bleibt sie auf dem alten Rechner zurück, ist der Notaus auf dem neuen Rechner aufgehoben, ohne dass du das entschieden hast. Nimm sie also mit und lösche sie erst, wenn du den Grund kennst.
+
 Deine Schlüssel stehen in `schluessel.env`. Diese Datei bitte nur mit dem USB-Stick übertragen, nie per E-Mail oder Chat.
 
 Nicht jede Datei gibt es schon. Was auf dem alten Rechner fehlt, musst du nicht mitnehmen.
