@@ -24,6 +24,8 @@ im Training davor am besten war. Genau so wird eine freigegebene Regel auch geha
 Vorher: Blick-in-die-Zukunft-Check (11). Wer da durchfaellt, ist sofort raus. Regeln, die ein vorab
 gebautes Merkmal mitbringen (Makro-Score, Konflikt-Index), muessen zusaetzlich zeigen, dass es sich
 aus den Rohdaten von damals genauso ergibt (Bau-Check). Ohne Bau-Check werden sie nicht geprueft.
+Als "mitgebracht" gilt alles, was mehr ist als eine Einstellung: Tabellen, Listen von Tagen, ein gelerntes
+Modell, ein Zwischenspeicher, eine Datei, die beim Rechnen gelesen wird (validierung.fertige_daten).
 Noch davor: Die Regel braucht einen Eintrag in HYPOTHESEN.md (erst die Idee, dann der Test).
 
 Freigegeben wird eine Regel nur, wenn sie ALLE fuenf besteht (MIN_PUNKTE).
@@ -150,12 +152,14 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int, seed: int 
     # JEDE Variante pruefen, nicht nur den Standard: Schaut nur eine in die Zukunft, hat sie den besten
     # Sharpe, der Walk-Forward waehlt genau sie, und sie stuende als Parameter in der Freigabe-Liste.
     varianten, verglichen = lookahead_varianten(regel), 0
-    for p in varianten:
-        fehler = v.pruefe_lookahead(regel.strategie, entw, p, stichproben=regel.lookahead_stichproben, seed=seed)
-        verglichen += fehler.verglichen
-        if fehler:
-            sag(f"  11 FEHLER Blick in die Zukunft (Variante {p}):\n    " + "\n    ".join(fehler[:3]))
-            return {**ergebnis, "urteil": "durchgefallen: Blick in die Zukunft"}
+    with v.dateien_beobachten() as gelesen:          # liest die Regel beim Rechnen eine Datei? (siehe unten)
+        for p in varianten:
+            fehler = v.pruefe_lookahead(regel.strategie, entw, p, stichproben=regel.lookahead_stichproben,
+                                        seed=seed)
+            verglichen += fehler.verglichen
+            if fehler:
+                sag(f"  11 FEHLER Blick in die Zukunft (Variante {p}):\n    " + "\n    ".join(fehler[:3]))
+                return {**ergebnis, "urteil": "durchgefallen: Blick in die Zukunft"}
     umfang = (f"{len(varianten)} Variante{'n' if len(varianten) != 1 else ''}, zusammen {verglichen} Tage "
               f"verglichen, Startwert {seed}")
     if regel.bau_check is not None:
@@ -167,13 +171,19 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int, seed: int 
             return {**ergebnis, "urteil": "durchgefallen: Blick in die Zukunft"}
         sag(f"  11 Kein Blick in die Zukunft: OK ({umfang}; auch das vorab gebaute Merkmal: aus den Rohdaten")
         sag("     von damals nachgebaut)")
-    elif v.traegt_fertige_daten(regel.strategie):
-        sag("  11 NICHT PRUEFBAR: Die Regel bringt fertig gerechnete Daten mit. Ob darin ein Blick in die "
-            "Zukunft steckt,")
-        sag("     sieht der Check so nicht. Sie braucht einen Bau-Check (bau_check in regeln.py) und wird "
-            "bis dahin nicht geprueft.")
-        return {**ergebnis, "urteil": "nicht geprueft: Bau-Check fehlt"}
     else:
+        # Erst NACH den Aufrufen fragen: Dann ist auch sichtbar, was sich die Regel beim Rechnen gemerkt hat.
+        mitgebracht = v.fertige_daten(regel.strategie, hoechstens=3)
+        mitgebracht += [f"liest beim Rechnen die Datei {d}" for d in sorted(set(gelesen))[:3]]
+        if mitgebracht:
+            sag("  11 NICHT PRUEFBAR: Die Regel bringt mehr mit als Einstellungen (fertig gerechnete Daten, ein "
+                "gelerntes")
+            sag("     Modell, eine Datei). Ob darin ein Blick in die Zukunft steckt, sieht der Check so nicht. "
+                "Sie braucht")
+            sag("     einen Bau-Check (bau_check in regeln.py) und wird bis dahin nicht geprueft. Gefunden:")
+            for fund in mitgebracht:
+                sag(f"       - {fund}")
+            return {**ergebnis, "urteil": "nicht geprueft: Bau-Check fehlt"}
         sag(f"  11 Kein Blick in die Zukunft: OK ({umfang})")
 
     gemerkt = {}

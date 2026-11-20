@@ -5,6 +5,8 @@ Wichtig: Hier wird auch geprueft, dass die Pruefungen ECHTE Fehler finden
 (z. B. eine Strategie, die absichtlich in die Zukunft schaut).
 """
 import datetime as dt
+import functools
+import importlib.metadata
 import json
 import tempfile
 import unittest
@@ -33,6 +35,34 @@ def schummel_strategie(daten, params):
     """Kauft, wenn der Kurs MORGEN steigt - unmoeglich in echt (Look-ahead)."""
     close = pd.DataFrame({t: d["Close"] for t, d in daten.items()})
     return (close.shift(-1) > close).astype(float) / close.shape[1]
+
+
+# Fuer TestMelder: ein vorab gebautes Merkmal, das im MODUL liegt und nicht in der Funktion
+_TAGE_IM_MODUL = [f"2020-01-{t:02d}" for t in range(1, 29)]
+_TICKER_IM_MODUL = [f"T{i:03d}" for i in range(60)]          # reiner Text: eine Einstellung
+
+
+def _hilfe_liest_die_tage(tag) -> float:
+    return float(str(tag)[:10] in _TAGE_IM_MODUL)
+
+
+def strategie_ueber_modul_variable(daten, params):
+    """Nennt _TAGE_IM_MODUL nicht selbst. Sie ruft eine Hilfsfunktion, die es tut."""
+    index = daten["A"].index
+    return pd.DataFrame({"A": [_hilfe_liest_die_tage(t) for t in index]}, index=index)
+
+
+def strategie_mit_ticker_liste(daten, params):
+    return pd.DataFrame({t: 0.0 for t in _TICKER_IM_MODUL if t in daten}, index=daten["A"].index)
+
+
+@functools.lru_cache(maxsize=None)
+def _gemerkt_je_ticker(ticker: str) -> float:
+    return 1.0
+
+
+def strategie_mit_lru_cache(daten, params):
+    return pd.DataFrame({"A": _gemerkt_je_ticker("A")}, index=daten["A"].index)
 
 
 class TestReplay(unittest.TestCase):          # 11
@@ -95,7 +125,6 @@ class TestReplay(unittest.TestCase):          # 11
         self.assertTrue(v.pruefe_bau(lambda t: pd.Series(np.nan, index=roh.index)))
 
     def test_traegt_fertige_daten_erkennt_mitgebrachte_zeitreihen(self):
-        import functools
         reihe = kurse(ticker=("A",))["A"]["Close"]
 
         def bauer(mitgebracht):
@@ -125,6 +154,196 @@ class TestReplay(unittest.TestCase):          # 11
                         "Funktion ohne Daten": bauer(v.sma_strategie)}.items():
             self.assertFalse(v.traegt_fertige_daten(f), name)
 
+
+class TestMelder(unittest.TestCase):
+    """11, Fund der zweiten Gegenpruefung: Der Melder kannte nur Tabellen von pandas und lange numpy-Reihen.
+    Dasselbe Merkmal in anderer Verpackung kam durch. Jetzt gilt umgekehrt: Was nicht sicher nur eine
+    Einstellung ist, wird gemeldet."""
+
+    @staticmethod
+    def bauer(mitgebracht):
+        def strategie(daten, params):
+            return mitgebracht
+        return strategie
+
+    def setUp(self):
+        self.reihe = kurse(ticker=("A",))["A"]["Close"]
+        self.tage = list(self.reihe.index[:300])
+
+    def test_jede_verpackung_aus_dem_fund_wird_gemeldet(self):
+        reihe, tage = self.reihe, self.tage
+
+        class Schlitz:                               # Objekt ohne __dict__
+            __slots__ = ("s",)
+
+            def __init__(self, s):
+                self.s = s
+
+            def __call__(self, daten, params):
+                return self.s
+
+        class AnDerKlasse:                           # das Merkmal haengt an der Klasse, nicht am Objekt
+            s = reihe
+
+            def __call__(self, daten, params):
+                return self.s
+
+        def erzeuger():
+            while True:
+                yield reihe
+        faelle = {
+            "dict Datum -> Zahl": self.bauer(reihe.to_dict()),
+            "set von Tagen": self.bauer(set(tage)),
+            "Liste von (Tag, Zahl)": self.bauer(list(zip(tage, reihe.tolist()))),
+            "Liste von Tagen als Text": self.bauer([str(t.date()) for t in tage[:10]]),
+            "Liste von Zahlen": self.bauer(reihe.tolist()[:40]),
+            "Zahlen als Text": self.bauer([f"{x:.4f}" for x in reihe.tolist()[:40]]),
+            "viele kurze Listen ineinander": self.bauer([[float(i), i + 0.5] for i in range(12)]),
+            "Objekt mit __slots__": Schlitz(reihe),
+            "Eigenschaft der Klasse": AnDerKlasse(),
+            "5 dicts tief": self.bauer({"a": {"b": {"c": {"d": {"e": reihe}}}}}),
+            "Erzeuger": self.bauer(erzeuger()),
+            "Zwischenspeicher lru_cache": strategie_mit_lru_cache,
+            "Variable des Moduls ueber eine Hilfsfunktion": strategie_ueber_modul_variable,
+            "Zahlenreihe von numpy mit 30 Werten": self.bauer(np.arange(30.0)),
+            "Zufallsgenerator von numpy": self.bauer(np.random.default_rng(0)),
+            "langer Text": self.bauer("2020-01-01;1.5\n" * 200),
+        }
+        try:
+            from sklearn.linear_model import LogisticRegression
+            faelle["Modell von sklearn"] = self.bauer(LogisticRegression())
+        except ImportError:                          # ohne sklearn bleibt der Fall weg
+            pass
+        for name, f in faelle.items():
+            funde = v.fertige_daten(f)
+            self.assertTrue(funde, name)
+            self.assertTrue(v.traegt_fertige_daten(f), name)
+            self.assertTrue(funde[0].startswith("Strategie"), funde[0])
+
+    def test_die_fundstelle_nennt_weg_und_grund(self):
+        fund = v.fertige_daten(self.bauer(set(self.tage)))[0]
+        self.assertEqual(fund, "Strategie > Variable 'mitgebracht': set mit 300 Eintraegen, darin 300 Zeitpunkte "
+                               "(mehr als 3: Eine Liste von Tagen ist keine Einstellung)")
+        fund = v.fertige_daten(strategie_ueber_modul_variable)[0]
+        self.assertIn("Modul-Variable '_hilfe_liest_die_tage' (test_validierung) > Modul-Variable "
+                      "'_TAGE_IM_MODUL' (test_validierung): list mit 28 Eintraegen, darin 28 Zeitpunkte", fund)
+        self.assertIn("lru_cache um _gemerkt_je_ticker", v.fertige_daten(strategie_mit_lru_cache)[0])
+
+    def test_einstellungen_werden_nicht_gemeldet(self):
+        import logging
+        from typing import Callable
+
+        class Regler:                                # eigenes Objekt mit lauter einzelnen Werten
+            stufe = 3
+
+            def __init__(self):
+                self.kosten, self.name, self.start = v.KostenModell(), "Regler", pd.Timestamp("2015-01-01")
+
+            def __call__(self, daten, params):
+                return None
+
+        protokoll = logging.getLogger("argos-test")
+
+        def mit_protokoll(daten, params, melden: Callable = protokoll.info):
+            return None
+        faelle = {
+            "rechnet nur aus daten": v.sma_strategie,
+            "Parameter": self.bauer({"ticker": "GLD", "sma": 200, "stop": 3.0, "ab": "2015-01-01",
+                                     "bis": "2020-12-31"}),
+            "20 Zahlen": self.bauer(list(range(20))),
+            "drei Tage": self.bauer([pd.Timestamp("2020-01-01"), dt.date(2021, 1, 1), "2022-01-01"]),
+            "60 Ticker": self.bauer(_TICKER_IM_MODUL),
+            "60 Ticker aus dem Modul": strategie_mit_ticker_liste,
+            "dict Ticker -> Bereich": self.bauer({f"T{i}": "Aktien" for i in range(40)}),
+            "kurze Gewichte": self.bauer(np.array([0.5, 0.3, 0.2])),
+            "eigenes Objekt mit Einstellungen": Regler(),
+            "Protokoll und Typ-Angabe": mit_protokoll,
+            "Funktion einer Bibliothek": self.bauer(np.mean),
+            "partial mit Zahl": functools.partial(v.sma_strategie, extra=5),
+            "leere Tabelle": self.bauer(self.reihe.iloc[:0]),
+        }
+        for name, f in faelle.items():
+            self.assertEqual(v.fertige_daten(f), [], name)
+
+    def test_grenzen_genau(self):
+        self.assertEqual(v.MAX_EINTRAEGE, 20)
+        self.assertEqual(v.MAX_ZEITPUNKTE, 3)
+        self.assertFalse(v.traegt_fertige_daten(self.bauer([0.5] * 20)))
+        self.assertTrue(v.traegt_fertige_daten(self.bauer([0.5] * 21)))
+        self.assertFalse(v.traegt_fertige_daten(self.bauer(np.zeros(20))))
+        self.assertTrue(v.traegt_fertige_daten(self.bauer(np.zeros(21))))
+        self.assertFalse(v.traegt_fertige_daten(self.bauer(self.tage[:3])))
+        self.assertTrue(v.traegt_fertige_daten(self.bauer(self.tage[:4])))
+        # Verteilt auf zwei Listen in einer Liste zaehlt es zusammen
+        self.assertTrue(v.traegt_fertige_daten(self.bauer([[0.5] * 11, [0.5] * 10])))
+
+    def test_ein_kleines_modell_sieht_aus_wie_einstellungen(self):
+        # Ehrlich festgehalten: Fuenf gelernte Koeffizienten kann niemand von fuenf Gewichten unterscheiden.
+        # So ein Modell muss in der Strategie aus 'daten' gelernt werden - dann sieht es pruefe_lookahead.
+        self.assertFalse(v.traegt_fertige_daten(self.bauer(np.array([0.11, -0.42, 0.07, 0.31, -0.05]))))
+
+    def test_gedaechtnis_rechnet_fuer_gekuerzte_daten_neu(self):
+        daten = kurse(tage=400)
+        self.assertEqual(v.datenstand(daten), v.datenstand({t: d.copy() for t, d in daten.items()}))
+        gekuerzt = {t: d.iloc[:-1] for t, d in daten.items()}
+        self.assertNotEqual(v.datenstand(daten), v.datenstand(gekuerzt))
+        anders = {t: d.copy() for t, d in daten.items()}
+        anders["A"].iloc[200, anders["A"].columns.get_loc("Close")] += 0.01       # eine einzige Zahl
+        self.assertNotEqual(v.datenstand(daten), v.datenstand(anders))
+
+        speicher, gerechnet = v.Gedaechtnis(hoechstens=2), []
+
+        def strategie(daten, params):                # "teure" Rechnung, je Datenstand nur einmal
+            def rechnen():
+                gerechnet.append(len(daten["A"]))
+                return v.sma_strategie(daten, params)
+            return speicher.hole(daten, params, rechnen)
+        g = strategie(daten, {"sma": 50})
+        strategie(daten, {"sma": 50})
+        self.assertEqual((gerechnet, len(speicher)), ([400], 1))             # zweiter Aufruf: aus dem Gedaechtnis
+        strategie(daten, {"sma": 20})
+        self.assertEqual(gerechnet, [400, 400])                              # andere Parameter: neu gerechnet
+        self.assertTrue(strategie(gekuerzt, {"sma": 50}).index.equals(gekuerzt["A"].index))
+        self.assertEqual(gerechnet, [400, 400, 399])                         # gekuerzte Kurse: neu gerechnet
+        self.assertEqual(len(speicher), 1)                                   # ... und vorher geleert (hoechstens 2)
+        pd.testing.assert_frame_equal(g, v.sma_strategie(daten, {"sma": 50}))
+        # Deshalb bleibt der Blick-in-die-Zukunft-Check scharf, und der Melder laesst das Gedaechtnis durch
+        self.assertEqual(v.pruefe_lookahead(strategie, daten, {"sma": 50}, stichproben=10), [])
+        self.assertEqual(v.fertige_daten(strategie), [])
+
+    def test_selbst_gebauter_zwischenspeicher_wird_nach_dem_aufruf_gemeldet(self):
+        daten, gemerkt = kurse(tage=400), {}
+
+        def strategie(daten, params):                # merkt sich das Ergebnis nur je Ticker: falsch sortiert
+            if "A" not in gemerkt:
+                gemerkt["A"] = v.sma_strategie(daten, params)
+            return gemerkt["A"].reindex(daten["A"].index)
+        self.assertEqual(v.fertige_daten(strategie), [])                     # vor dem ersten Aufruf ist er leer
+        strategie(daten, {"sma": 50})
+        self.assertIn("Variable 'gemerkt' > Inhalt: DataFrame von pandas mit 400 Zeilen",
+                      v.fertige_daten(strategie)[0])
+
+    def test_dateien_beobachten_sieht_was_eigener_code_liest(self):
+        with tempfile.TemporaryDirectory() as ordner:
+            datei = Path(ordner) / "merkmal.csv"
+            pd.DataFrame({"x": [1.0, 2.0]}).to_csv(datei)
+            echt = open
+            with v.dateien_beobachten() as gelesen:
+                pd.read_csv(datei)                                   # ueber pandas
+                datei.read_text()                                    # ueber pathlib
+                with open(datei) as f:                               # direkt
+                    f.read()
+                with open(Path(ordner) / "neu.txt", "w") as f:       # schreiben zaehlt nicht
+                    f.write("x")
+                importlib.metadata.version("numpy")                  # eine Bibliothek liest fuer sich selbst
+            self.assertEqual(gelesen, [str(datei)] * 3)
+            self.assertIs(open, echt)                                # danach ist alles wie vorher
+            with self.assertRaises(ValueError):
+                with v.dateien_beobachten():
+                    raise ValueError("Abbruch mittendrin")
+            self.assertIs(open, echt)
+
+class TestHandelszeitpunkt(unittest.TestCase):          # 11
     def test_handel_erst_am_naechsten_tag(self):
         d = kurse(ticker=("A",))
         g = pd.DataFrame({"A": 1.0}, index=d["A"].index)

@@ -58,6 +58,8 @@ class TestModellRegel(unittest.TestCase):
         self.assertEqual(len(mr._GEMERKT), 1)
         strategie(self.daten, mr.STANDARD)                          # zweiter Aufruf: aus dem Gedaechtnis
         self.assertEqual(len(mr._GEMERKT), 1)
+        # Das Gedaechtnis ist nach dem Datenstand sortiert. Deshalb laesst es der Melder durch, auch gefuellt
+        self.assertEqual(v.fertige_daten(strategie), [])
         kurz = v.daten_bis(self.daten, self.daten[mr.TICKER].index[500])
         self.assertEqual(strategie(kurz, mr.STANDARD).abs().sum().sum(), 0.0)   # zu wenig Historie: Cash
 

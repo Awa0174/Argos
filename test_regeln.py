@@ -1379,6 +1379,46 @@ class TestPruefen(unittest.TestCase):
         self.assertNotIn("werte", e)                 # nichts gerechnet ...
         self.assertEqual(len(buch), 0)               # ... und nichts ins Versuchsbuch geschrieben
 
+    def test_auch_andere_verpackungen_brauchen_einen_bau_check(self):
+        # Fund der zweiten Gegenpruefung: Dasselbe Merkmal als Liste von Tagen kam frueher durch den Melder
+        # und wurde mit 5/5 freigegeben. Der Blick-in-die-Zukunft-Check allein sieht es nicht.
+        kurse = demo_daten(["GLD"], "2005-01-03", tage=3000, seed=4)
+        close, offen = kurse["GLD"]["Close"], kurse["GLD"]["Open"]
+        gute_tage = set(close.index[(close.shift(-1) > offen.shift(-1)).values])     # kennt den naechsten Tag
+
+        def strategie(daten, params):
+            index = daten["GLD"].index
+            return pd.DataFrame({"GLD": [float(t in gute_tage) for t in index]}, index=index)
+        r = rg.Regel("Tageliste", "Test", "GLD", strategie, [{}], {}, kurse)
+        self.assertEqual(v.pruefe_lookahead(r.strategie, r.daten, {}), [])
+        rp.bericht.clear()
+        buch = v.Versuchsbuch()
+        e = rp.pruefe(r, buch, 10)
+        self.assertEqual(e["urteil"], "nicht geprueft: Bau-Check fehlt")
+        self.assertEqual(len(buch), 0)
+        self.assertTrue(any("Variable 'gute_tage': set mit" in z for z in rp.bericht), rp.bericht[-6:])
+
+    def test_regel_die_beim_rechnen_eine_datei_liest_braucht_einen_bau_check(self):
+        # Sie traegt nichts bei sich. Die Datei bleibt aber gleich, wenn der Check die Kurse kuerzt
+        kurse = demo_daten(["GLD"], "2005-01-03", tage=3000, seed=4)
+        close = kurse["GLD"]["Close"]
+        with tempfile.TemporaryDirectory() as ordner:
+            datei = Path(ordner) / "merkmal.csv"
+            (close.shift(-3) / close - 1).rename("m").to_csv(datei)      # die Rendite der NAECHSTEN drei Tage
+
+            def strategie(daten, params):
+                m = pd.read_csv(datei, index_col=0, parse_dates=True)["m"]
+                index = daten["GLD"].index
+                return pd.DataFrame({"GLD": (m.reindex(index) > 0).astype(float)}, index=index)
+            r = rg.Regel("Liest Datei", "Test", "GLD", strategie, [{}], {}, kurse, lookahead_stichproben=20)
+            self.assertEqual(v.fertige_daten(r.strategie), [])
+            self.assertEqual(v.pruefe_lookahead(r.strategie, r.daten, {}, stichproben=20), [])
+            rp.bericht.clear()
+            e = rp.pruefe(r, v.Versuchsbuch(), 10)
+        self.assertEqual(e["urteil"], "nicht geprueft: Bau-Check fehlt")
+        self.assertTrue(any("liest beim Rechnen die Datei" in z and "merkmal.csv" in z for z in rp.bericht),
+                        rp.bericht[-6:])
+
     def test_bau_check_findet_merkmal_das_die_zukunft_kennt(self):
         e = rp.pruefe(self._regel_mit_fertigem_merkmal(kennt_zukunft=True, mit_bau_check=True), v.Versuchsbuch(), 10)
         self.assertEqual(e["urteil"], "durchgefallen: Blick in die Zukunft")

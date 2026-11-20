@@ -115,6 +115,28 @@ Jetzt gibt es dafür den **Bau-Check**: Das Merkmal wird für einige Tage noch e
 
 Ehrlich dazu: Der Bau-Check findet Rechenfehler mit Tagen. Er findet nicht, wenn eine Zahl am selben Tag erst nach Börsenschluss veröffentlicht wurde und trotzdem für diesen Tag zählt. Dafür gibt es bei den Makrodaten die Uhrzeiten der Veröffentlichung (siehe `ANLEITUNG_MAKRO.md`).
 
+**Der Melder dafür ist seit dem 20.11.2026 strenger.** Ob eine Regel fertige Daten mitbringt, entscheidet ein kleiner Melder im Programm. Die zweite Gegenprüfung hat gezeigt, dass er zu wenig kannte: nur Tabellen und lange Zahlenreihen. Dasselbe Merkmal in anderer Verpackung kam durch, zum Beispiel als Liste von Tagen, als Wörterbuch (Datum und Zahl), in einem Objekt oder als gelerntes Modell. In der Gegenprüfung wurde eine Regel mit einer vorab gebauten Liste von Tagen, die den Kurs der nächsten Tage kannte, im ganzen Lauf mit 5 von 5 freigegeben. Ich habe das nachgestellt: Der alte Melder sagte nichts, der Check davor sagte „OK“.
+
+Jetzt fragt der Melder umgekehrt. Er sucht nicht mehr nach bekannten Sorten von Daten. Er fragt: Ist das, was die Regel mitbringt, sicher nur eine Einstellung?
+
+- **Das geht durch:** einzelne Zahlen, Texte und Tage, kurze Listen davon (bis 20 Zahlen, bis 3 Tage) und Listen aus reinem Text, zum Beispiel Ticker.
+- **Das wird gemeldet:** Tabellen, längere Zahlenreihen, Listen von Tagen, Objekte aus Bibliotheken (zum Beispiel ein gelerntes Modell), Zwischenspeicher und Erzeuger (ein Stück Programm, das Werte nach und nach liefert).
+- **Er schaut weiter als bisher.** Er sieht auch in die Variablen der Datei, die eine Regel benutzt, und folgt dabei den eigenen Hilfsfunktionen.
+- **Er fragt erst nach dem Check,** also nachdem die Regel gerechnet hat. Dann sieht er auch, was sie sich beim Rechnen gemerkt hat.
+- **Dateien zählen auch.** Liest eine Regel beim Rechnen eine Datei (zum Beispiel eine CSV-Datei mit einem fertigen Merkmal), wird das bemerkt und genauso behandelt.
+
+Eine gemeldete Regel wird nicht geprüft, bis sie einen Bau-Check hat. Im Bericht steht die Fundstelle, zum Beispiel: `Strategie > Variable 'mitgebracht': set mit 300 Eintraegen, darin 300 Zeitpunkte (mehr als 3: Eine Liste von Tagen ist keine Einstellung)`.
+
+**Zwischenspeicher:** Manche Regeln rechnen lange und merken sich deshalb ihr Ergebnis. Das ist nur mit `validierung.Gedaechtnis` erlaubt. Es merkt sich ein Ergebnis je Datenstand, also je genauem Inhalt der Kurse. Kürzt der Check die Kurse, ist das ein anderer Datenstand, und es wird neu gerechnet. Ein selbst gebauter Zwischenspeicher kann nach etwas anderem sortiert sein, zum Beispiel nur nach dem Ticker. Dann bekäme der Check für gekürzte Kurse das Ergebnis aus allen Kursen und sähe keinen Unterschied. Das Prognosemodell (81 bis 90) benutzt jetzt dieses Gedächtnis.
+
+Ehrlich dazu, was der Melder nicht sieht:
+
+- Ein kleines gelerntes Modell aus wenigen Zahlen. Fünf gelernte Zahlen sehen genauso aus wie fünf Gewichte, die jemand eingestellt hat.
+- Was eine Regel erst beim Rechnen aus einer Datenbank oder dem Internet holt.
+- Was jemand mit Absicht versteckt. Das Netz ist für Versehen gebaut.
+
+Die Faustregel für neue Regeln: Alles, was sich mit der Zeit ändert, gehört in `daten` hinein. Dann wird es beim Check mit gekürzt. Was nicht in `daten` passt, braucht einen Bau-Check.
+
 ### Prüfung 1 wurde am 20.11.2026 repariert
 
 Vorher wurde gerechnet: Mittel der Sharpes der einzelnen Testjahre geteilt durch das Mittel der Trainings-Sharpes, bestanden ab 0,5. Das hatte zwei Fehler:
