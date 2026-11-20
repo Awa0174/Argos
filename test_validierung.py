@@ -56,6 +56,29 @@ def haelt_im_rueckblick_strategie(daten, params):
     return g
 
 
+def signal_von_morgen_strategie(daten, params):
+    """Der haeufigste Fehler: Das Signal ist um einen Tag nach vorn gezogen. Mit allen Daten steht am Tag t
+    schon das Signal von t+1, mit den Daten bis t steht dort eine Luecke."""
+    return v.sma_strategie(daten, params).shift(-1)
+
+
+def verkauft_zu_spaet_im_rueckblick_strategie(daten, params):
+    """Kauft am ersten Tag, danach nur Luecken. Am VORLETZTEN Tag, den sie sieht, sagt sie 'verkaufen'.
+    Am letzten Tag steht in beiden Rechnungen eine Luecke, verschieden ist nur die Entscheidung davor."""
+    g = pd.DataFrame({"A": np.nan}, index=daten["A"].index)
+    g.iloc[0] = 1.0
+    g.iloc[-2] = 0.0
+    return g
+
+
+def monats_strategie(daten, params):
+    """Kausal mit langen Luecken: entscheidet nur am ersten Handelstag jedes Monats, sonst Luecke."""
+    g = v.sma_strategie(daten, params)
+    monat = pd.Series(g.index.to_period("M"), index=g.index)
+    g.loc[(monat == monat.shift()).to_numpy()] = np.nan
+    return g
+
+
 # Fuer TestMelder: ein vorab gebautes Merkmal, das im MODUL liegt und nicht in der Funktion
 _TAGE_IM_MODUL = [f"2020-01-{t:02d}" for t in range(1, 29)]
 _TICKER_IM_MODUL = [f"T{i:03d}" for i in range(60)]          # reiner Text: eine Einstellung
@@ -481,10 +504,42 @@ class TestLuecken(unittest.TestCase):
         # Kausal mit Luecken: kein Fehlalarm
         self.assertEqual(v.pruefe_lookahead(luecken_strategie, d, {"sma": 20}, stichproben=40), [])
         # Im Rueckblick halten, am letzten Tag verkaufen: Frueher galt NaN beim Vergleich als 0, und der
-        # Check sah keinen Unterschied. Jetzt zaehlt, was an dem Tag gilt (1 gegen 0).
+        # Check sah keinen Unterschied. Jetzt ist eine Luecke etwas anderes als eine 0.
         fehler = v.pruefe_lookahead(haelt_im_rueckblick_strategie, d, {}, stichproben=10)
         self.assertEqual(len(fehler), fehler.verglichen)
         self.assertGreater(fehler.verglichen, 0)
+        self.assertIn("mit allen Daten {'A': 'Luecke'}, nur bis zu diesem Tag {'A': 0.0}", fehler[0])
+
+    def test_vorgezogenes_signal_faellt_an_jedem_stichprobentag_auf(self):
+        """Fund der dritten Gegenpruefung: Ein paar Stunden lang verglich der Check nur noch, was an einem Tag
+        GILT (Luecke = halten). Ein um einen Tag vorgezogenes Signal fiel damit nur noch an den Tagen auf, an
+        denen das Signal gerade wechselt: Mit den Daten bis t steht am Tag t eine Luecke, und die wurde mit
+        dem Wert von gestern gefuellt. Bei 80 Stichproben rutschte so eine Regel in 29 von 200 Kursreihen
+        durch die ganze Pruefung, zehnmal bis zur Freigabe."""
+        d, p = kurse(tage=1500, ticker=("A",)), {"sma": 200}
+        voll = v.gewichte_fuellen(signal_von_morgen_strategie(d, p))
+        tage = v.stichproben_tage(len(voll), 15, 0)
+
+        def gilt_bis(t):                             # was am Tag t gilt, gerechnet nur mit den Daten bis t
+            return v.gewichte_fuellen(signal_von_morgen_strategie(v.daten_bis(d, voll.index[t]), p)).iloc[-1]
+        unsichtbar = [t for t in tage if np.allclose(voll.iloc[t], gilt_bis(t))]
+        self.assertGreaterEqual(len(unsichtbar), 12)             # so viele der 15 Tage sah der Vergleich nicht
+        fehler = v.pruefe_lookahead(signal_von_morgen_strategie, d, p, stichproben=15)
+        self.assertEqual((len(fehler), fehler.verglichen), (15, 15))
+        self.assertIn("nur bis zu diesem Tag {'A': 'Luecke'}", fehler[0])
+
+    def test_check_sieht_auch_die_entscheidung_vor_einer_luecke(self):
+        d = kurse(tage=400, ticker=("A",))
+        fehler = v.pruefe_lookahead(verkauft_zu_spaet_im_rueckblick_strategie, d, {}, stichproben=10)
+        self.assertEqual(len(fehler), fehler.verglichen)
+        self.assertGreater(fehler.verglichen, 0)
+        self.assertTrue(any("die letzte Entscheidung davor ist anders" in f for f in fehler))
+
+    def test_kausale_regel_mit_langen_luecken_gibt_keinen_fehlalarm(self):
+        d = kurse(tage=1500, ticker=("A",))
+        g = monats_strategie(d, {"sma": 50})
+        self.assertGreater(float(g["A"].isna().mean()), 0.9)     # fast nur Luecken
+        self.assertEqual(v.pruefe_lookahead(monats_strategie, d, {"sma": 50}, stichproben=60), [])
 
     def test_zufallstest_verschiebt_die_gefuellte_spur(self):
         d = kurse(tage=600, ticker=("A",), seed=3)

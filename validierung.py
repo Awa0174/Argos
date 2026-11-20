@@ -259,6 +259,11 @@ def stichproben_tage(n: int, stichproben: int, seed: int = 0) -> list[int]:
     return sorted(tage)
 
 
+def _zeile_als_text(werte: np.ndarray, spalten) -> str:
+    """Eine Zeile Gewichte fuer die Meldung: {'GLD': 1.0}, eine Luecke steht als 'Luecke' da."""
+    return str({str(s): ("Luecke" if np.isnan(w) else round(float(w), 4)) for s, w in zip(spalten, werte)})
+
+
 def pruefe_lookahead(strategie: Callable, daten: dict[str, pd.DataFrame], params: dict,
                      stichproben: int = 15, seed: int = 0) -> Abweichungen:
     """Findet 'Blick in die Zukunft' (Look-ahead-Bias), den haeufigsten Backtest-Fehler.
@@ -267,21 +272,40 @@ def pruefe_lookahead(strategie: Callable, daten: dict[str, pd.DataFrame], params
     GANZE Historie sieht oder nur die Daten bis t. Ist es anders, hat die Strategie
     Daten nach t benutzt. Rueckgabe: Liste der Abweichungen (leer = alles in Ordnung).
 
+    Verglichen wird am Tag t zweierlei:
+      1. Was die Regel an dem Tag SAGT (der rohe Wert). Eine Luecke gegen eine Zahl ist eine Abweichung:
+         Mit den Daten bis t wusste die Regel noch nichts, mit den spaeteren Daten doch. So sieht der
+         haeufigste Fehler aus, ein um einen Tag vorgezogenes Signal (shift(-1)): Mit allen Daten steht am
+         Tag t schon der Wert von morgen, mit den Daten bis t steht dort eine Luecke.
+      2. Was an dem Tag GILT (nach gewichte_fuellen: eine Luecke heisst halten). Das faengt den Fall, dass
+         beide Male eine Luecke dasteht, die letzte Entscheidung davor aber verschieden ist.
+    Vom 20.11.2026 nachmittags bis abends zaehlte nur Punkt 2. Ein vorgezogenes Signal fiel dann nur noch an
+    den Tagen auf, an denen es gerade wechselt, und rutschte bei Regeln mit wenig Stichproben durch.
+    Eine saubere Regel hat an Tag t in beiden Rechnungen denselben rohen Wert, auch dieselbe Luecke: Beide
+    Vergleiche schlagen bei ihr nie an.
+
     Das ist eine STICHPROBE (welche Tage: siehe stichproben_tage). Ein Fehler, der nur an wenigen
     Tagen wirkt, kann durchrutschen: Aendert er das Gewicht an 5 % der Tage, uebersehen ihn 15
     Stichproben in fast der Haelfte der Faelle, 200 Stichproben praktisch nie. Die Regel-Pruefung
     (regeln_pruefen.py) nimmt deshalb 200 je Variante und jeden Tag andere (seed)."""
-    voll = gewichte_fuellen(strategie(daten, params))    # verglichen wird, was am Tag t wirklich GILT
+    voll_roh = strategie(daten, params)
+    voll = gewichte_fuellen(voll_roh)                    # was am Tag t wirklich GILT
     index = voll.index
     fehler = Abweichungen()
     for i in stichproben_tage(len(index), stichproben, seed):
         datum = index[i]
-        teil = gewichte_fuellen(strategie(daten_bis(daten, datum), params))
+        teil_roh = strategie(daten_bis(daten, datum), params)
+        teil = gewichte_fuellen(teil_roh)
+        a_roh = voll_roh.loc[datum].to_numpy(dtype=float)
+        b_roh = teil_roh.loc[datum].to_numpy(dtype=float)
         a, b = voll.loc[datum], teil.loc[datum]
         fehler.verglichen += 1
-        if not np.allclose(a.values, b.values, atol=1e-9):
-            fehler.append(f"{datum.date()}: mit allen Daten {a.round(4).to_dict()}, "
-                          f"nur bis zu diesem Tag {b.round(4).to_dict()}")
+        if not np.allclose(a_roh, b_roh, atol=1e-9, equal_nan=True):
+            fehler.append(f"{datum.date()}: mit allen Daten {_zeile_als_text(a_roh, voll_roh.columns)}, "
+                          f"nur bis zu diesem Tag {_zeile_als_text(b_roh, teil_roh.columns)}")
+        elif not np.allclose(a.values, b.values, atol=1e-9):
+            fehler.append(f"{datum.date()}: an dem Tag gilt mit allen Daten {a.round(4).to_dict()}, "
+                          f"nur bis zu diesem Tag {b.round(4).to_dict()} (die letzte Entscheidung davor ist anders)")
     return fehler
 
 
