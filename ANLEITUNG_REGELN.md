@@ -152,7 +152,7 @@ Ehrlich dazu: Die neue Rechnung wurde festgelegt, bevor die neuen Werte der 15 R
 
 Eine unabhängige Gegenprüfung hat einen Widerspruch gefunden: Prüfung 2 (doppelte Kosten) und Prüfung 4 (Timing) haben mit dem **Standard-Parameter** über die ganze Zeit gerechnet. Gehandelt wird eine freigegebene Regel aber mit dem Parameter, den der Walk-Forward **zuletzt gewählt** hat. Die gehandelte Variante war also durch zwei der fünf Prüfungen nie gelaufen.
 
-Jetzt messen alle fünf Prüfungen dieselbe Spur: die Testjahre des Walk-Forward, in jedem Jahr mit dem Parameter, der im Training davor am besten war. Genau so würde die Regel auch gehandelt. Wechselt der Parameter zwischen zwei Jahren, zählen die Kosten für diesen Wechsel mit.
+Jetzt messen alle fünf Prüfungen dieselbe Spur: die Testjahre des Walk-Forward, in jedem Jahr mit dem Parameter, der im Training davor am besten war. So ungefähr würde die Regel auch gehandelt (wie alt die gewählte Einstellung dabei ist, steht weiter unten). Wechselt der Parameter zwischen zwei Jahren, zählen die Kosten für diesen Wechsel mit.
 
 Ehrlich dazu: Auch diese Änderung kann Punkte einzelner Regeln in beide Richtungen verschieben. An den Freigaben vom 19.11.2026 sollte sie nichts ändern, weil alle 15 Regeln deutlich an Prüfung 5 gescheitert sind und Prüfung 5 dadurch nicht leichter geworden ist. Sicher weiß man das erst nach dem nächsten Gesamt-Lauf. Bei Regeln ohne Stellschraube (Trend-Korb, Gold-Paket, Prognosemodell) ändert sich nur der Zeitraum: gemessen werden die Testjahre statt der ganzen Entwicklungszeit.
 
@@ -161,6 +161,30 @@ Ehrlich dazu: Auch diese Änderung kann Punkte einzelner Regeln in beide Richtun
 Die zweite Gegenprüfung hat gefunden, dass das vorher nicht einheitlich war. Die Simulation hat an einem Tag mit Lücke verkauft. Die Spur für Prüfung 2 und 4 und der Abendlauf haben gehalten. Bei einer Regel mit Lücken haben Prüfung 2 und 4 deshalb etwas anderes gemessen als Prüfung 1, 3 und 5. In meinem Test mit einer solchen Regel und künstlichen Kursen waren es andere Renditen an 270 von 1004 Tagen. Auch der Blick-in-die-Zukunft-Check vergleicht jetzt, was an dem Tag wirklich gilt, und nicht mehr die Lücke selbst.
 
 Ehrlich dazu: Von den 22 Regeln liefert mit künstlichen Kursen und Standard-Einstellungen keine einzige eine Lücke. Der Fehler hätte erst eine künftige Regel getroffen. Liefert eine Regel mit echten Kursen doch Lücken, rechnet sie jetzt anders als im letzten Lauf. Ihr alter Stand bleibt dann als eigener Versuch im Versuchsbuch.
+
+### Wie viele Jahre gelernt und getestet wird
+
+Der Walk-Forward lernt auf 2, 3 oder 4 Jahren und testet dann ein Jahr. Wie viele Lernjahre es sind, hängt davon ab, wie viele Jahre einer Regel nach ihrem Vorlauf bleiben. Der Vorlauf sind die ersten Tage, in denen zum Beispiel ein Durchschnitt über 200 Tage noch gar nicht rechnen kann.
+
+| Nutzbare Jahre | Lernjahre | Testjahre |
+|---|---|---|
+| 3 bis unter 6 | 2 | 1 bis 3 |
+| 6 bis unter 8 | 3 | 3 bis 4 |
+| ab 8 | 4 | 4 und mehr |
+
+Im Bericht steht bei Prüfung 1, wie viele Testjahre es geworden sind. Bei weniger als 3 Testjahren steht eine Warnung dabei, denn dann stützen sich alle fünf Prüfungen auf sehr wenige Tage.
+
+Bis zum 20.11.2026 sprang das Lernen bei 7 Jahren Daten von 2 auf 4 Jahre. Die zweite Gegenprüfung hat gezeigt: Ein einziger Tag mehr Daten machte so aus drei Testjahren eines (1763 gegen 1764 Tage Entwicklungsdaten). Weil jeden Tag ein Tag dazukommt, wäre eine Regel von einem Lauf zum nächsten plötzlich auf einer viel kürzeren Strecke gemessen worden. Jetzt wird die Zahl der Testjahre nie kleiner, wenn Daten dazukommen.
+
+Ehrlich dazu: Das ändert, wie Regeln mit kurzer Geschichte geprüft werden. Sie lernen auf weniger Jahren und haben dafür mehr Testjahre. Ihre Punkte können sich dadurch in beide Richtungen verschieben. Mit künstlichen Kursen betrifft es eine der 22 Regeln (Trockenfracht mit BDRY: 3 Lernjahre und 3 Testjahre statt 4 und 2). Regeln mit langer Geschichte lernen weiter auf 4 Jahren, für sie ändert sich nichts.
+
+### Wie alt die gewählte Einstellung ist
+
+Die fünf Prüfungen messen: in jedem Testjahr die Einstellung, die in den Lernjahren direkt davor am besten war. Gehandelt wird eine freigegebene Regel mit der Einstellung des **letzten** Testjahres. Sie bleibt fest bis zum nächsten Gesamt-Lauf.
+
+Ehrlich dazu: Diese Wahl ist alt. Sie stützt sich auf Lernjahre, die ein bis zwei Jahre vor dem Ende der Entwicklungsdaten aufhören. Danach kommt noch der Holdout, also die letzten 20 % der Zeit. Bei 20 Jahren Kursen sind das rund 4 Jahre. Zusammen ist die Wahl dann etwa 5 bis 6 Jahre alt. In meinem Test mit 40 künstlichen Kursreihen (SMA über 150, 200 oder 250 Tage) hätte der Walk-Forward am Ende der Entwicklungsdaten in 22 Fällen eine andere Einstellung gewählt als die in der Freigabe. Bei Zufallskursen ist das zu erwarten, weil dort keine Einstellung wirklich besser ist. Es zeigt aber: Der Satz „genau so wird gehandelt“ stimmt nur ungefähr.
+
+Ganz vermeiden lässt sich das nicht, solange der Holdout zu bleibt. Wer die Einstellung mit den neuesten Jahren wählt, hat dafür in den Holdout geschaut, und die Schlussprüfung wäre nicht mehr blind.
 
 ### Prüfung 4 zieht seit dem 20.11.2026 jede Verschiebung
 

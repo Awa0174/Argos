@@ -20,7 +20,10 @@ Fuer JEDE Regel dieselben fuenf Pruefungen (nur auf den Entwicklungsdaten, der H
   4  Timing besser als Zufall, p < 0,05      (19: steckt der Gewinn im Timing oder nur im Markt?)
   5  Deflated Sharpe signifikant             (19: Huerde steigt mit der Zahl ALLER getesteten Varianten)
 Alle fuenf messen dieselbe Spur: die Testjahre des Walk-Forward, in jedem Jahr mit dem Parameter, der
-im Training davor am besten war. Genau so wird eine freigegebene Regel auch gehandelt.
+im Training davor am besten war. Gelernt wird auf 2, 3 oder 4 Jahren, je nach Laenge der Daten (lern_jahre).
+Gehandelt wird eine freigegebene Regel mit dem Parameter des LETZTEN Testjahres, fest bis zum naechsten
+Gesamt-Lauf. Diese Wahl ist alt: Ihre Lernjahre enden ein bis zwei Jahre vor dem Ende der Entwicklungsdaten,
+dazu kommt der Holdout (20 % der Zeit). Naeher heran geht es nicht, ohne in den Holdout zu schauen.
 Vorher: Blick-in-die-Zukunft-Check (11). Wer da durchfaellt, ist sofort raus. Regeln, die ein vorab
 gebautes Merkmal mitbringen (Makro-Score, Konflikt-Index), muessen zusaetzlich zeigen, dass es sich
 aus den Rohdaten von damals genauso ergibt (Bau-Check). Ohne Bau-Check werden sie nicht geprueft.
@@ -97,6 +100,11 @@ HOLDOUT_SCHON_GESEHEN = {
                      'eines Korbs aus vier Werten',
 }
 
+# Wie viele Jahre der Walk-Forward lernt, bevor er ein Jahr testet: (ab so vielen nutzbaren Jahren, Lernjahre).
+# Darunter sind es 2 Jahre. Siehe lern_jahre().
+LERN_JAHRE = ((8, 4), (6, 3))
+WENIG_TESTJAHRE = 3                  # darunter steht im Bericht eine Warnung
+
 bericht: list[str] = []
 
 
@@ -127,6 +135,25 @@ def lookahead_varianten(regel: rg.Regel) -> list[dict]:
     return list({json.dumps(p, sort_keys=True, default=str): p for p in [regel.standard, *regel.gitter]}.values())
 
 
+def lern_jahre(nutzbar: int) -> int:
+    """Wie viele Jahre der Walk-Forward lernt, bevor er ein Jahr testet: 2, 3 oder 4.
+
+    nutzbar: Entwicklungstage NACH dem Vorlauf. Mehr Lernjahre gibt es erst, wenn danach noch genug Testjahre
+    bleiben: 3 Jahre ab 6 nutzbaren Jahren, 4 Jahre ab 8. So wird die Zahl der Testjahre nie kleiner, wenn
+    Daten dazukommen (siehe zahl_testjahre). Bis zum 20.11.2026 sprang das Lernen bei 7 Jahren von 2 auf 4:
+    Ein einziger Tag mehr Daten konnte aus drei Testjahren eines machen, und alle fuenf Pruefungen stuetzten
+    sich ploetzlich auf 252 Tage."""
+    for ab, jahre in LERN_JAHRE:
+        if nutzbar >= ab * 252:
+            return jahre
+    return 2
+
+
+def zahl_testjahre(nutzbar: int) -> int:
+    """So viele Testjahre misst der Walk-Forward bei so vielen nutzbaren Tagen (0 = nicht pruefbar)."""
+    return max(0, (nutzbar - lern_jahre(nutzbar) * 252) // 252)
+
+
 def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int, seed: int = 0) -> dict:
     """Eine Regel pruefen. Rueckgabe: Zwischenergebnis (Deflated Sharpe kommt am Ende dazu).
     Jede gerechnete Variante wird ins Versuchsbuch eingetragen.
@@ -154,8 +181,8 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int, seed: int 
         sag(f"           reicht der Stand. Abends stimmt die Regel so aber nicht mit. Erneuern: {q.erneuern}")
     jahre = len(index) / 252
     nutzbar = len(index) - regel.vorlauf             # nur die Tage NACH dem Vorlauf kann der Walk-Forward nutzen
-    training = 4 if jahre >= 7 and nutzbar >= 5 * 252 else 2
-    if jahre < 4 or nutzbar < (training + 1) * 252:
+    training = lern_jahre(nutzbar)
+    if jahre < 4 or zahl_testjahre(nutzbar) < 1:
         sag(f"  zu wenig Entwicklungsdaten ({jahre:.1f} Jahre, davon {max(nutzbar, 0) / 252:.1f} nach dem "
             f"Vorlauf) - nicht pruefbar")
         return {**ergebnis, "urteil": "zu wenig Daten"}
@@ -217,8 +244,13 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int, seed: int 
     von, bis = oos.index[0], oos.index[-1]
     params = json.loads(wf.tabelle["bester_Param"].iloc[-1])
     ueb = wf.uebertragung()
-    sag(f"  12 Walk-Forward {von.date()} bis {bis.date()} ({training} Jahre lernen, 1 testen): "
+    n_test = len(wf.fenster)
+    sag(f"  12 Walk-Forward {von.date()} bis {bis.date()} ({training} Jahre lernen, 1 testen, "
+        f"{n_test} Testjahr{'e' if n_test != 1 else ''}): "
         f"Sharpe im Training {ueb.training:.2f}, in den Testjahren {ueb.test:.2f} -> {ueb.text}")
+    if n_test < WENIG_TESTJAHRE:
+        sag(f"     ACHTUNG: nur {n_test} Testjahr{'e' if n_test != 1 else ''}. Alle fuenf Pruefungen stuetzen sich "
+            f"auf {len(oos)} Tage. Das ist wenig: Ein gutes Ergebnis kann hier leicht Zufall sein.")
     sag(f"     zuletzt gewaehlt {params}")
 
     # Pruefung 2 und 4 messen dieselbe Spur wie 1, 3 und 5 und wie spaeter der Handel: die Testjahre,
@@ -253,6 +285,7 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int, seed: int 
     # _spur: was die Regel mit dem gewaehlten Parameter auf den Entwicklungsdaten tut (fuer die Holdout-Sperre)
     return {**ergebnis, "params": params, "_oos": oos, "_spur": v.wochen_spur(bewerte(params)),
             "werte": {"wf_training": round(ueb.training, 3), "wf_test": round(ueb.test, 3),
+                      "lernjahre": training, "testjahre": n_test,
                       "wf_bestanden": ueb.bestanden, "sharpe_kosten_x2": round(kosten2, 3),
                       "sharpe_oos": round(float(k_oos["Sharpe"]), 3),
                       "sharpe_halten": round(float(k_halten["Sharpe"]), 3),

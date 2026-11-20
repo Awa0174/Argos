@@ -1308,6 +1308,39 @@ class TestPruefen(unittest.TestCase):
         e = rp.pruefe(regel(int(4.01 * 252 / 0.8), 260), v.Versuchsbuch(), 10)
         self.assertEqual(e["urteil"], "zu wenig Daten")
 
+    def test_ein_tag_mehr_daten_kostet_keine_testjahre(self):
+        """Fund der zweiten Gegenpruefung: Ab 7 Jahren Entwicklungsdaten wurde mit 4 statt 2 Jahren gelernt.
+        Mit 1763 Entwicklungstagen gab es 3 Testjahre, mit 1764 nur noch eines."""
+        vor = 0
+        for nutzbar in range(600, 6000):                     # mehr Daten -> nie weniger Testjahre
+            n = rp.zahl_testjahre(nutzbar)
+            self.assertGreaterEqual(n, vor, nutzbar)
+            vor = n
+        self.assertEqual([rp.lern_jahre(j * 252) for j in (3, 5, 6, 7, 8, 20)], [2, 2, 3, 3, 4, 4])
+        self.assertEqual((rp.lern_jahre(6 * 252 - 1), rp.lern_jahre(8 * 252 - 1)), (2, 3))
+        self.assertEqual([rp.zahl_testjahre(n) for n in (755, 756, 1511, 1512, 2015, 2016)], [0, 1, 3, 3, 4, 4])
+
+        def halten(daten, params):
+            return pd.DataFrame({"GLD": 1.0}, index=daten["GLD"].index)
+
+        def lauf(tage_gesamt):                               # Vorlauf 300 wie im Fund
+            kurse = demo_daten(["GLD"], "2005-01-03", tage=tage_gesamt, seed=4)
+            self.assertEqual(len(v.teile_holdout(kurse, rp.HOLDOUT_ANTEIL)[0]["GLD"]), int(tage_gesamt * 0.8))
+            rp.bericht.clear()
+            e = rp.pruefe(rg.Regel("Grenze", "Test", "GLD", halten, [{}], {}, kurse, vorlauf=300),
+                          v.Versuchsbuch(), 10)
+            return e, "\n".join(rp.bericht)
+        for tage_gesamt in (2204, 2205):                     # 1763 und 1764 Entwicklungstage
+            e, text = lauf(tage_gesamt)
+            self.assertEqual((e["werte"]["lernjahre"], e["werte"]["testjahre"], len(e["_oos"])), (2, 3, 3 * 252))
+            self.assertIn("(2 Jahre lernen, 1 testen, 3 Testjahre)", text)
+            self.assertNotIn("ACHTUNG: nur", text)
+        # Wenige Testjahre stehen im Bericht: 1100 Entwicklungstage, davon 800 nach dem Vorlauf -> ein Testjahr
+        e, text = lauf(1375)
+        self.assertEqual(e["werte"]["testjahre"], 1)
+        self.assertIn("(2 Jahre lernen, 1 testen, 1 Testjahr)", text)
+        self.assertIn("ACHTUNG: nur 1 Testjahr. Alle fuenf Pruefungen stuetzen sich auf 252 Tage.", text)
+
     def test_blick_in_die_zukunft_faellt_durch(self):
         kurse = demo_daten(["GLD"], "2005-01-03", tage=3000, seed=4)
 
