@@ -127,6 +127,27 @@ Alle Rückrechnungen haben eine Schwäche: Die Vergangenheit war beim Bauen der 
 - Brauchbar wird die Auswertung frühestens nach einem Jahr. Bis dahin bitte keine Regel wegen dieser Tabelle ändern.
 - Voraussetzung: Der tägliche Lauf muss wirklich jeden Handelstag laufen. Ohne ihn entsteht `regeln_stimmen.csv` nicht.
 
+## Die Schlussprüfung: der Holdout, einmal und nur über eine Tür
+
+Die letzten 20 % der Zeit sieht keine der fünf Prüfungen. Dieser weggeschlossene Rest heißt Holdout. Er ist die letzte Kontrolle für eine Regel, die schon freigegeben ist: Hält sie auch auf Tagen, die beim Bauen und Prüfen niemand gesehen hat?
+
+```powershell
+python regeln_pruefen.py --holdout "SMA 200 (GLD)"
+```
+
+Den Namen schreibst du genau so, wie er im Bericht steht. Das Programm zeigt zuerst, was passieren wird, und rechnet erst, wenn du `OEFFNEN` tippst.
+
+- **Nur eine Tür:** Mit echten Daten geht der Holdout nur noch über diesen Befehl auf. Die älteren Programme (`validierung_starten.py`, `signale_validieren.py`, `makro_starten.py`, `alternativ.starten`, `geopolitik_starten`) brechen bei `--holdout` mit echten Daten ab.
+- **Nur für freigegebene Regeln:** Wer nicht alle fünf Prüfungen bestanden hat, bekommt den Holdout nicht zu sehen. Sonst würde man ihn für Regeln verbrauchen, die ohnehin nicht handeln dürfen.
+- **Nur einmal je Regel:** Jeder Blick steht in `holdout_tresor.json`. Ein zweiter Versuch wird abgelehnt. Die Datei bitte nie löschen.
+- **Der Maßstab steht vorher fest:** Bestanden ist nur, wenn der Sharpe im Holdout über 0 liegt und mindestens halb so hoch ist wie der Sharpe aus den Testjahren. Das ist dieselbe Idee wie bei Prüfung 1.
+- **Durchgefallen heißt gesperrt:** Die Regel verliert die Freigabe und bekommt sie auch in späteren Gesamt-Läufen nicht zurück. Sie schreibt im Schattenbetrieb weiter mit.
+- **Zu kurzer Holdout bleibt zu:** Unter 252 Handelstagen sagt die Schlussprüfung nichts, dann wird gar nicht erst geöffnet.
+
+Ehrlich dazu: Auch diese Prüfung ist unsicher. Der Holdout ist meist nur etwa vier Jahre lang. In so kurzer Zeit ist ein gemessener Sharpe nur auf etwa plus/minus 1 genau. Eine gute Regel kann also durchfallen und eine schlechte kann bestehen. Die Schlussprüfung fängt grobe Fälle ab, mehr nicht. Und sie verliert an Wert, je mehr Regeln man durch sie schickt.
+
+Nach einer durchgefallenen Schlussprüfung bitte **nicht** an der Regel drehen und noch einmal schauen. Dann wäre der Holdout nur noch eine weitere Stellschraube. Ehrlich ist ab da nur noch neue Zeit, siehe Abschnitt davor.
+
 ## Wichtig
 
 - „Freigegeben“ heißt **nicht** „macht Gewinn“. Es heißt nur: Die Regel hat die Prüfung bestanden und darf mit Spielgeld zeigen, was sie kann.

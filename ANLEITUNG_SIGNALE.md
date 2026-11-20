@@ -73,13 +73,9 @@ Rechne damit, dass die meisten Signale durchfallen. Das ist normal und genau der
 
 ### Holdout (erst ganz am Ende!)
 
-Die letzten 20 % der Daten bleiben gesperrt. Erst wenn ein Signal im Bericht überzeugt, **einmal**:
+Die letzten 20 % der Daten bleiben gesperrt. Seit dem 20.11.2026 gibt es dafür nur noch **eine Tür**, und zwar für alle Regeln dieselbe: `python regeln_pruefen.py --holdout "Regelname"`. Sie geht nur für Regeln auf, die alle fünf Prüfungen bestanden haben, und für jede Regel nur einmal (siehe `ANLEITUNG_REGELN.md`, Abschnitt „Die Schlussprüfung“).
 
-```powershell
-python signale_validieren.py --holdout "30 Cross-Asset"
-```
-
-Jeder Blick wird in `holdout_tresor.json` notiert (dieselbe Datei wie bei `validierung_starten.py`).
+`python signale_validieren.py --holdout "30 Cross-Asset"` bricht deshalb mit echten Kursen sofort ab. Zusammen mit `--demo` läuft der Schalter weiter, aber nur als Funktionstest mit künstlichen Kursen.
 
 ## Stundendaten für 23 (später, wenn MT5 läuft)
 

@@ -13,7 +13,8 @@ zugangsdaten*
 
 # Ergebnisse und Zustaende aus Laeufen (entstehen lokal neu)
 NOTAUS.txt
-holdout_tresor.json
+holdout_tresor*.json
+holdout_bericht*.txt
 tresor.json
 paper_konto.csv
 paper_protokoll.csv

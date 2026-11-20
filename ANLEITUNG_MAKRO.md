@@ -81,7 +81,7 @@ Die Überraschung wird durch die typische Größe **früherer** Überraschungen 
 
 In der Demo bestehen 5 von 7 Prüfungen. Das ist Absicht und lehrreich. Weil Gold in den künstlichen Daten im Schnitt steigt, sieht der Sharpe gut aus. Die zwei entscheidenden Prüfungen fallen aber durch: „Timing besser als Zufall“ und „besser als einfach halten“. Es gibt in den Demo-Daten keinen echten Zusammenhang, und genau das erkennen diese zwei Prüfungen. Ein Test (`test_kein_lookahead_und_echter_vorteil_wird_erkannt`) zeigt umgekehrt: Ist ein Zusammenhang wirklich da, findet die Strategie ihn.
 
-Den Holdout (`--holdout`) prüfst du erst am Schluss und nur **einmal**, genau wie bei `validierung_starten.py`. Er nutzt dieselbe Datei `holdout_tresor.json`.
+Den Holdout prüfst du erst am Schluss und nur **einmal**. Seit dem 20.11.2026 gibt es dafür nur noch **eine Tür**, und zwar für alle Regeln dieselbe: `python regeln_pruefen.py --holdout "Regelname"`. Sie geht nur für Regeln auf, die alle fünf Prüfungen bestanden haben, und für jede Regel nur einmal (siehe `ANLEITUNG_REGELN.md`, Abschnitt „Die Schlussprüfung“). Der Schalter `--holdout` von `makro_starten.py` läuft deshalb nur noch zusammen mit `--demo` (Funktionstest mit künstlichen Daten).
 
 ## Rückgängig machen
 

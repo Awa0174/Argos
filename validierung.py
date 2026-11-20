@@ -71,6 +71,13 @@ def sharpe(renditen: pd.Series) -> float:
     return float(r.mean() / s * math.sqrt(TAGE_PRO_JAHR)) if s > 0 else 0.0
 
 
+def sharpe_unsicherheit(sharpe_jahr: float, tage: int) -> float:
+    """Halbe Breite des 95-%-Bereichs um einen gemessenen Jahres-Sharpe (Faustformel nach Lo, 2002).
+    Beispiel: 4 Jahre Daten, Sharpe 1,0 -> etwa +/- 1,2. Kurze Zeitraeume sagen also sehr wenig."""
+    jahre = tage / TAGE_PRO_JAHR
+    return 1.96 * math.sqrt((1 + sharpe_jahr ** 2 / 2) / jahre) if jahre > 0 else float("nan")
+
+
 def zeige(tabelle: pd.DataFrame) -> str:
     """Huebsche Ausgabe: Prozente als Prozent, Sharpe mit 2 Stellen."""
     t = tabelle.copy().astype(object)
@@ -214,6 +221,18 @@ def teile_holdout(daten: dict[str, pd.DataFrame], anteil: float = 0.2):
     return entwicklung, start
 
 
+def _fuer_json(wert):
+    """Zahlen so umwandeln, dass sie in eine JSON-Datei passen: ja/nein bleibt ja/nein, ganze
+    Zahlen bleiben ganz, Kommazahlen werden auf vier Stellen gerundet."""
+    if isinstance(wert, (bool, np.bool_)):
+        return bool(wert)
+    if isinstance(wert, (int, np.integer)):
+        return int(wert)
+    if isinstance(wert, (float, np.floating)):
+        return round(float(wert), 4)
+    return wert
+
+
 class HoldoutTresor:
     """Merkt sich in einer Datei, wie oft der Holdout schon angeschaut wurde.
 
@@ -249,11 +268,24 @@ class HoldoutTresor:
             "zeit": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
             "strategie": strategie_name, "params": params, "fingerabdruck": fingerabdruck,
             "holdout_start": str(holdout_start)[:10],
-            "ergebnis": {k: (round(float(v), 4) if isinstance(v, (int, float, np.floating)) else v)
-                         for k, v in ergebnis.items()},
+            "ergebnis": {k: _fuer_json(w) for k, w in ergebnis.items()},
         })
         self.pfad.write_text(json.dumps(eintraege, indent=2, ensure_ascii=False), encoding="utf-8")
         return warnungen
+
+
+HOLDOUT_NUR_EINE_TUER = (
+    "Der Holdout wird mit echten Daten nur noch ueber EINE Tuer geoeffnet:\n"
+    '    python regeln_pruefen.py --holdout "Regelname"\n'
+    "und nur fuer Regeln, die alle fuenf Pruefungen bestanden haben. Jeder fruehere Blick macht\n"
+    "den Holdout als ehrlichen Schlusstest wertlos. Hier bleibt er deshalb zu.")
+
+
+def holdout_tuer_pruefen(demo: bool = False) -> None:
+    """Fuer die aelteren Pruefprogramme mit eigenem --holdout: Mit kuenstlichen Daten (demo) darf
+    der Schalter weiter als Funktionstest laufen, mit echten Daten wird abgebrochen."""
+    if not demo:
+        raise SystemExit(HOLDOUT_NUR_EINE_TUER)
 
 
 class Versuchsbuch:

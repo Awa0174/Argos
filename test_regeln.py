@@ -291,5 +291,200 @@ class TestPruefen(unittest.TestCase):
         self.assertIn("Zukunft", e["urteil"])
 
 
+class TestHoldoutTuer(unittest.TestCase):
+    """Die Schlusspruefung: Der Holdout geht nur ueber regeln_pruefen.py auf, nur fuer freigegebene
+    Regeln, nur nach Bestaetigung und nur einmal."""
+    NAME = "SMA 200 (GLD)"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+        self.alt = rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO, rg.sammeln
+        rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO = self.d, self.d / "f.json", self.d / "f_demo.json"
+        self.regeln_setzen(seed=4)
+
+    def tearDown(self):
+        rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO, rg.sammeln = self.alt
+        self.tmp.cleanup()
+
+    def regeln_setzen(self, seed, tage=3000):
+        self.kurse = demo_daten(["GLD"], "2005-01-03", tage=tage, seed=seed)
+        regel = rg.Regel(self.NAME, "Grundregel", "GLD", v.sma_strategie, [{"sma": 200}], {"sma": 200}, self.kurse)
+        self.geladen = []                            # merkt sich, ob ueberhaupt Daten geladen wurden
+
+        def sammeln(demo=False, nur=None):
+            self.geladen.append(nur)
+            return [regel], []
+        rg.sammeln = sammeln
+
+    def freigabe(self, sharpe_test, frei=True, **mehr):
+        eintrag = {"bereich": "Grundregel", "ziel": "GLD", "mt5": "XAUUSD", "freigegeben": frei, "punkte": 5,
+                   "urteil": "5/5 -> FREIGEGEBEN fuer Paper Trading" if frei else "3/5", "params": {"sma": 200},
+                   "werte": {"sharpe_oos": sharpe_test}, **mehr}
+        inhalt = {"geprueft_am": "2026-11-19T22:40", "kuenstlich": False, "regeln": {self.NAME: eintrag}}
+        (self.d / "f.json").write_text(json.dumps(inhalt), encoding="utf-8")
+
+    def gespeichert(self):
+        return json.loads((self.d / "f.json").read_text(encoding="utf-8"))["regeln"][self.NAME]
+
+    def erwartet(self):
+        """Unabhaengig nachgerechnet: Sharpe der Regel NUR in den Tagen ab der Holdout-Grenze."""
+        _, start = v.teile_holdout(self.kurse, rp.HOLDOUT_ANTEIL)
+        r = v.simuliere(self.kurse, v.sma_strategie(self.kurse, {"sma": 200}), rp.KOSTEN).renditen
+        return start, r.loc[start:]
+
+    def test_bestanden_bleibt_frei_und_steht_im_tresor(self):
+        start, r = self.erwartet()
+        self.assertGreater(v.sharpe(r), 0.35)                    # Vorbedingung des Tests (Seed 4: etwa 0,50)
+        self.freigabe(sharpe_test=0.6)                           # noetig also 0,30
+        h = rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "oeffnen")
+        self.assertTrue(h["bestanden"])
+        self.assertAlmostEqual(h["sharpe"], v.sharpe(r), places=3)
+        self.assertEqual((h["start"], h["tage"], h["noetig"]), (str(start.date()), len(r), 0.3))
+        e = self.gespeichert()
+        self.assertTrue(e["freigegeben"])
+        self.assertIn("Holdout bestanden", e["urteil"])
+        self.assertEqual(e["holdout"], h)
+        blicke = v.HoldoutTresor(self.d / rp.TRESOR).bisherige_blicke()
+        self.assertEqual([b["strategie"] for b in blicke], [self.NAME])
+        self.assertTrue((self.d / "holdout_bericht.txt").exists())
+
+    def test_zu_wenig_vom_sharpe_heisst_durchgefallen_und_gesperrt(self):
+        self.freigabe(sharpe_test=1.4)                           # noetig 0,70 - der Holdout bringt nur etwa 0,50
+        h = rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")
+        self.assertGreater(h["sharpe"], 0)
+        self.assertFalse(h["bestanden"])
+        e = self.gespeichert()
+        self.assertFalse(e["freigegeben"])
+        self.assertIn("Holdout NICHT bestanden", e["urteil"])
+        self.assertNotIn("FREIGEGEBEN", e["urteil"])
+
+    def test_negativer_sharpe_faellt_immer_durch(self):
+        self.regeln_setzen(seed=7)                               # hier ist der Sharpe im Holdout leicht negativ
+        self.assertLess(v.sharpe(self.erwartet()[1]), 0)
+        self.freigabe(sharpe_test=-0.5)                          # die Haelfte davon waere negativ: zaehlt nicht
+        h = rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")
+        self.assertEqual(h["noetig"], 0.0)
+        self.assertFalse(h["bestanden"])
+
+    def test_nur_einmal(self):
+        self.freigabe(sharpe_test=0.6)
+        self.assertIsNotNone(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN"))
+        self.assertIsNone(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN"))
+        self.assertEqual(len(v.HoldoutTresor(self.d / rp.TRESOR).bisherige_blicke()), 1)
+        # Auch wenn jemand den Tresor loescht: Die Freigabe-Liste weiss es noch
+        (self.d / rp.TRESOR).unlink()
+        self.assertIsNone(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN"))
+        self.assertFalse((self.d / rp.TRESOR).exists())
+
+    def test_ohne_freigabe_bleibt_er_zu_und_es_wird_nichts_geladen(self):
+        self.freigabe(sharpe_test=0.6, frei=False)
+        self.assertIsNone(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN"))
+        self.assertIsNone(rp.holdout_oeffnen("Gibt es nicht", eingabe=lambda frage: "OEFFNEN"))
+        self.assertEqual(self.geladen, [])
+        self.assertFalse((self.d / rp.TRESOR).exists())
+        (self.d / "f.json").unlink()                             # ganz ohne Freigabe-Liste
+        self.assertIsNone(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN"))
+
+    def test_ohne_bestaetigung_bleibt_er_zu(self):
+        self.freigabe(sharpe_test=0.6)
+        vorher = (self.d / "f.json").read_text(encoding="utf-8")
+
+        def keine_tastatur(frage):
+            raise EOFError
+        for eingabe in (lambda frage: "ja", lambda frage: "", keine_tastatur):
+            self.assertIsNone(rp.holdout_oeffnen(self.NAME, eingabe=eingabe))
+        self.assertFalse((self.d / rp.TRESOR).exists())
+        self.assertEqual((self.d / "f.json").read_text(encoding="utf-8"), vorher)
+
+    def test_zu_kurzer_holdout_bleibt_zu(self):
+        self.regeln_setzen(seed=4, tage=1000)                    # 20 % davon sind nur 200 Handelstage
+        self.freigabe(sharpe_test=0.6)
+        self.assertIsNone(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN"))
+        self.assertFalse((self.d / rp.TRESOR).exists())
+
+    def test_beginnt_nie_vor_der_grenze_aus_der_pruefung(self):
+        start, r = self.erwartet()
+        spaeter = r.index[100]                                   # die Pruefung hat (angeblich) bis hierhin gesehen
+        self.freigabe(sharpe_test=0.02, holdout_start=str(spaeter.date()))
+        h = rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")
+        self.assertEqual((h["start"], h["tage"]), (str(spaeter.date()), len(r) - 100))
+
+    def test_kuenstliche_freigabe_oeffnet_keinen_echten_holdout(self):
+        self.freigabe(sharpe_test=0.6)
+        inhalt = json.loads((self.d / "f.json").read_text(encoding="utf-8"))
+        (self.d / "f.json").write_text(json.dumps({**inhalt, "kuenstlich": True}), encoding="utf-8")
+        self.assertIsNone(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN"))
+
+    def test_gesamt_lauf_laesst_durchgefallene_gesperrt(self):
+        self.freigabe(sharpe_test=1.4)
+        rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")       # faellt durch
+        alt_min = rp.MIN_PUNKTE
+        rp.MIN_PUNKTE = 0                            # so wuerden die fuenf Pruefungen JEDE Regel freigeben
+        try:
+            inhalt = rp.main(["--zufall", "10"])
+        finally:
+            rp.MIN_PUNKTE = alt_min
+        e = inhalt["regeln"][self.NAME]
+        self.assertFalse(e["freigegeben"])
+        self.assertIn("Holdout NICHT bestanden", e["urteil"])
+        self.assertFalse(e["holdout"]["bestanden"])
+        self.assertIn("holdout_start", e)
+        # Dasselbe, wenn der Tresor fehlt: Dann traegt die alte Freigabe-Liste die Sperre weiter
+        (self.d / rp.TRESOR).unlink()
+        rp.MIN_PUNKTE = 0
+        try:
+            inhalt = rp.main(["--zufall", "10"])
+        finally:
+            rp.MIN_PUNKTE = alt_min
+        self.assertFalse(inhalt["regeln"][self.NAME]["freigegeben"])
+
+    def test_schalter_in_main(self):
+        from unittest import mock
+        self.freigabe(sharpe_test=0.6)
+        with mock.patch("builtins.input", return_value="OEFFNEN"):
+            h = rp.main(["--holdout", self.NAME])
+        self.assertTrue(h["bestanden"])
+        self.assertFalse((self.d / rp.VERSUCHSBUCH).exists())    # die fuenf Pruefungen liefen dabei nicht
+
+
+class TestAlteHoldoutTueren(unittest.TestCase):
+    """Die aelteren Pruefprogramme oeffnen den Holdout mit echten Daten nicht mehr."""
+
+    def test_funktion(self):
+        self.assertIsNone(v.holdout_tuer_pruefen(demo=True))     # kuenstliche Daten: Funktionstest erlaubt
+        with self.assertRaises(SystemExit) as ex:
+            v.holdout_tuer_pruefen(demo=False)
+        self.assertIn("regeln_pruefen.py --holdout", str(ex.exception))
+
+    def test_alle_fuenf_programme_brechen_sofort_ab(self):
+        import sys
+        from unittest import mock
+
+        import makro_starten
+        import signale_validieren
+        import validierung_starten
+        from alternativ import starten as alt_starten
+        from geopolitik import geopolitik_starten
+
+        def darf_nicht_laden(*a, **k):
+            raise AssertionError("es wurden Daten geladen, obwohl der Holdout zu bleiben muss")
+        faelle = [
+            (signale_validieren.main, [], mock.patch.object(signale_validieren.s, "lade_daten", darf_nicht_laden)),
+            (validierung_starten.main, [], mock.patch.object(validierung_starten, "lade", darf_nicht_laden)),
+            (makro_starten.main, [], mock.patch.object(makro_starten, "lade", darf_nicht_laden)),
+            (alt_starten.main, [["--holdout", "76b Oel-Knappheit (USO)"]],
+             mock.patch.object(alt_starten, "lade", darf_nicht_laden)),
+            (geopolitik_starten.main, [["--validieren", "--holdout"]],
+             mock.patch.object(geopolitik_starten, "abschnitt_handel", darf_nicht_laden)),
+        ]
+        for haupt, argumente, sperre in faelle:
+            with self.subTest(programm=haupt.__module__), sperre, \
+                    mock.patch.object(sys, "argv", ["programm.py", "--holdout", "X"]):
+                with self.assertRaises(SystemExit) as ex:
+                    haupt(*argumente)
+                self.assertIn("nur noch ueber EINE Tuer", str(ex.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

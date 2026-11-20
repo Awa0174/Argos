@@ -41,13 +41,11 @@ python validierung_starten.py --demo         # künstliche Kurse, dauert ca. 10 
 python validierung_starten.py                # echte Kurse von Yahoo
 ```
 
-Den **Holdout** prüfst du erst, wenn du mit der Strategie fertig bist, und dann nur **einmal**:
+Den **Holdout** prüfst du erst, wenn du mit der Strategie fertig bist, und dann nur **einmal**. Seit dem 20.11.2026 gibt es dafür nur noch **eine Tür**, und zwar für alle Regeln dieselbe: `python regeln_pruefen.py --holdout "Regelname"`. Sie geht nur für Regeln auf, die alle fünf Prüfungen bestanden haben, und für jede Regel nur einmal (siehe `ANLEITUNG_REGELN.md`, Abschnitt „Die Schlussprüfung“).
 
-```powershell
-python validierung_starten.py --holdout
-```
+`python validierung_starten.py --holdout` bricht deshalb mit echten Kursen sofort ab. Zusammen mit `--demo` läuft der Schalter weiter, aber nur als Funktionstest mit künstlichen Kursen.
 
-Jeder Blick wird in `holdout_tresor.json` festgehalten. Beim zweiten Blick kommt eine Warnung. Wer nach dem Holdout die Strategie ändert und noch einmal schaut, hat keinen ehrlichen Test mehr. Neue ehrliche Daten liefert dann nur noch Paper Trading.
+Jeder echte Blick wird in `holdout_tresor.json` festgehalten. Wer nach dem Holdout die Strategie ändert und noch einmal schaut, hat keinen ehrlichen Test mehr. Neue ehrliche Daten liefert dann nur noch die Zeit (Schattenbetrieb und Paper Trading).
 
 ## Vorhersagen speichern (18)
 

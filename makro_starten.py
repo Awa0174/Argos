@@ -7,7 +7,8 @@ Start (PowerShell, im Ordner trading_ki, .venv aktiv):
   python makro_starten.py --neu-laden     FRED-Daten neu holen statt aus makro_cache/
   python makro_starten.py --texte-laden   vorher Fed-Statements von federalreserve.gov holen
   python makro_starten.py --termine       termine_makro.csv (CPI- und Arbeitsmarkt-Termine) schreiben
-  python makro_starten.py --holdout       zusaetzlich EINMALIG den weggeschlossenen Holdout pruefen
+  python makro_starten.py --demo --holdout   Holdout-Schalter, nur noch mit --demo als Funktionstest.
+                                          Mit echten Daten: python regeln_pruefen.py --holdout "Regelname"
 
 Ergebnis steht auch in makro_bericht.txt.
 """
@@ -65,6 +66,8 @@ def lade(demo: bool, neu_laden: bool) -> tuple[dict, dict]:
 
 def main():
     demo = "--demo" in sys.argv
+    if "--holdout" in sys.argv:
+        v.holdout_tuer_pruefen(demo)                 # mit echten Daten: nur noch ueber regeln_pruefen.py
     if "--texte-laden" in sys.argv and not demo:
         print("Lade Fed-Statements ...")
         print(f"  {zs.fed_statements_herunterladen()} neue Texte gespeichert")
@@ -239,7 +242,7 @@ def main():
         hh = v.simuliere(kurse, v.halten_strategie(kurse), KOSTEN).renditen.loc[holdout_start:]
         sag(v.zeige(v.benchmark_tabelle({"Makro-Score (Holdout)": ho, "Halten (Holdout)": hh})
                     [["CAGR", "Sharpe", "MaxDD"]]))
-        tresor = v.HoldoutTresor(ORDNER / "holdout_tresor.json")
+        tresor = v.HoldoutTresor(ORDNER / "holdout_tresor_demo.json")
         for w in tresor.oeffnen("Makro-Gold", params, holdout_start, v.kennzahlen(ho)):
             sag(f"  WARNUNG: {w}")
 

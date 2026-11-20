@@ -20,7 +20,6 @@ Dieses Programm entscheidet nichts und aendert keine Freigabe. Es zeigt nur.
 from __future__ import annotations
 
 import argparse
-import math
 from pathlib import Path
 
 import pandas as pd
@@ -53,8 +52,7 @@ def gewichte_je_regel(stimmen: pd.DataFrame) -> dict[str, pd.DataFrame]:
 
 def unsicherheit(sharpe_jahr: float, tage: int) -> float:
     """Halbe Breite des 95-%-Bereichs um den gemessenen Jahres-Sharpe (Faustformel nach Lo, 2002)."""
-    jahre = tage / v.TAGE_PRO_JAHR
-    return 1.96 * math.sqrt((1 + sharpe_jahr ** 2 / 2) / jahre) if jahre > 0 else float("nan")
+    return v.sharpe_unsicherheit(sharpe_jahr, tage)
 
 
 def werte_regel(gewichte: pd.DataFrame, kurse: dict[str, pd.DataFrame]) -> dict | None:

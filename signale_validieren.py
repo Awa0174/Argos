@@ -5,8 +5,9 @@ Start:
   python signale_validieren.py --demo        ohne Internet, kuenstliche Kurse (nur Funktionstest)
   python signale_validieren.py               echte Yahoo-Tagesdaten ab 2005
   python signale_validieren.py --lage        nur das heutige Lagebild (schnell)
-  python signale_validieren.py --holdout "25 Mean Reversion"
-                                             EINMALIG den weggeschlossenen Holdout fuer EIN Signal pruefen
+  python signale_validieren.py --demo --holdout "25 Mean Reversion"
+                                             Holdout-Schalter, nur noch mit --demo als Funktionstest.
+                                             Mit echten Daten: python regeln_pruefen.py --holdout "Regelname"
 
 Fuer jedes Signal:
   11 Blick-in-die-Zukunft-Check   12 Walk-Forward (4 Jahre lernen, 1 Jahr testen)
@@ -124,6 +125,8 @@ def pruefe_signal(name, strategie, gitter, standard, ohne_filter, entw, halten, 
 
 def main():
     demo = "--demo" in sys.argv
+    if "--holdout" in sys.argv:
+        v.holdout_tuer_pruefen(demo)                 # mit echten Daten: nur noch ueber regeln_pruefen.py
     daten = s.demo_daten() if demo else s.lade_daten()
     index = daten[s.GOLD].index
     sag(f"Daten: {', '.join(daten)} von {index[0].date()} bis {index[-1].date()} "
@@ -201,7 +204,7 @@ def holdout_pruefen(daten, holdout_start, zeilen):
     gold = {s.GOLD: daten[s.GOLD]}
     hh = v.simuliere(gold, v.halten_strategie(gold), KOSTEN).renditen.loc[holdout_start:]
     sag(v.zeige(v.benchmark_tabelle({f"{name} {params}": voll, "Gold halten": hh})[["CAGR", "Sharpe", "MaxDD"]]))
-    tresor = v.HoldoutTresor(ORDNER / "holdout_tresor.json")
+    tresor = v.HoldoutTresor(ORDNER / "holdout_tresor_demo.json")
     for w in tresor.oeffnen(name, params, holdout_start, v.kennzahlen(voll)):
         sag(f"  WARNUNG: {w}")
 

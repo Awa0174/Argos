@@ -82,7 +82,7 @@ python -m geopolitik.geopolitik_starten --gdelt "C:\Users\HP\Downloads\gdelt\*.e
 
 Das liest die Dateien, zählt je Tag und hängt das Ergebnis an `geopolitik_daten\gdelt_tage.csv` an. Für einen sinnvollen Index braucht es **mindestens ein Jahr** an Tagen (der Index vergleicht jeden Tag mit dem Jahr davor). Das sind sehr viele Dateien. Wer mehr Jahre will, fragt besser die GDELT-Tabellen in Google BigQuery ab (kostenloses Kontingent) und speichert eine CSV mit den Spalten `meldungen, material, verbal, gewalt` je Tag.
 
-Danach: `python -m geopolitik.geopolitik_starten --validieren` lädt Goldkurse (GLD, Yahoo) und prüft die Beispiel-Strategie „Gold halten, wenn der Konflikt-Index über der Schwelle liegt“ mit Walk-Forward, Benchmarks und Zufallstest. `--holdout` öffnet den Holdout **einmalig** (wie bei den anderen Bausteinen).
+Danach: `python -m geopolitik.geopolitik_starten --validieren` lädt Goldkurse (GLD, Yahoo) und prüft die Beispiel-Strategie „Gold halten, wenn der Konflikt-Index über der Schwelle liegt“ mit Walk-Forward, Benchmarks und Zufallstest. `--holdout` läuft nur noch zusammen mit `--demo` (Funktionstest). Mit echten Daten wird der Holdout allein über `python regeln_pruefen.py --holdout "Regelname"` geöffnet, einmal je freigegebener Regel.
 
 ## Was die einzelnen Punkte tun
 

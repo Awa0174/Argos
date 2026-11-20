@@ -5,7 +5,9 @@ Beispiel-Strategie: SMA-Regel fuer SPY, QQQ, GLD, TLT. Optimiert wird die SMA-La
 Start:
   python validierung_starten.py --demo       ohne Internet, kuenstliche Kurse (nur zum Ausprobieren)
   python validierung_starten.py              echte Kurse von Yahoo
-  python validierung_starten.py --holdout    zusaetzlich EINMALIG den weggeschlossenen Holdout pruefen
+  python validierung_starten.py --demo --holdout
+                                             Holdout-Schalter, nur noch mit --demo als Funktionstest.
+                                             Mit echten Daten: python regeln_pruefen.py --holdout "Regelname"
 
 Am Ende steht alles auch in validierung_bericht.txt.
 """
@@ -49,6 +51,8 @@ def lade(demo: bool) -> dict[str, pd.DataFrame]:
 
 def main():
     demo = "--demo" in sys.argv
+    if "--holdout" in sys.argv:
+        v.holdout_tuer_pruefen(demo)                 # mit echten Daten: nur noch ueber regeln_pruefen.py
     daten = lade(demo)
     index = next(iter(daten.values())).index
     sag(f"Daten: {', '.join(daten)} von {index[0].date()} bis {index[-1].date()} "
@@ -67,7 +71,7 @@ def main():
     entw, holdout_start = v.teile_holdout(daten, HOLDOUT_ANTEIL)
     entw_index = next(iter(entw.values())).index
     sag(f"Entwicklung: {entw_index[0].date()} bis {entw_index[-1].date()}  (hier wird geforscht)")
-    sag(f"Holdout:     ab {holdout_start.date()}  (bleibt zu, bis du --holdout startest)")
+    sag(f"Holdout:     ab {holdout_start.date()}  (bleibt zu; geoeffnet wird nur ueber regeln_pruefen.py --holdout)")
 
     def bewerte(params):
         return v.simuliere(entw, v.sma_strategie(entw, params), KOSTEN).renditen
@@ -165,7 +169,7 @@ def main():
         hh = v.simuliere(daten, v.halten_strategie(daten), KOSTEN).renditen.loc[holdout_start:]
         sag(v.zeige(v.benchmark_tabelle({f"SMA {params['sma']} (Holdout)": ho,
                                           "Halten (Holdout)": hh})[["CAGR", "Sharpe", "MaxDD"]]))
-        tresor = v.HoldoutTresor(ORDNER / "holdout_tresor.json")
+        tresor = v.HoldoutTresor(ORDNER / "holdout_tresor_demo.json")
         for w in tresor.oeffnen("SMA", params, holdout_start, v.kennzahlen(ho)):
             sag(f"  WARNUNG: {w}")
 
