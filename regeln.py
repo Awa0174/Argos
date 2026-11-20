@@ -79,6 +79,11 @@ class Regel:
     vergleich: Callable | None = None   # Vergleich fuer Pruefung 3; None = 'ziel' einfach halten
     vergleich_name: str = ""     # z. B. "Korb halten" (fuer den Bericht)
     lookahead_stichproben: int = 15     # teure Regeln (Modelle) duerfen weniger Stichproben nehmen
+    # Nur fuer Regeln, deren Merkmal VOR der Pruefung aus Rohdaten gebaut wird (Makro-Score, Konflikt-
+    # Index) und fertig in der Strategie-Funktion steckt. Der normale Blick-in-die-Zukunft-Check kuerzt
+    # nur die Kurse und saehe einen Fehler beim Bauen nicht. bau_check() baut das Merkmal aus den
+    # Rohdaten von damals nach und gibt die Abweichungen zurueck (leere Liste = in Ordnung).
+    bau_check: Callable[[], list[str]] | None = field(default=None, repr=False)
 
     @property
     def mt5_symbol(self) -> str | None:
@@ -166,8 +171,21 @@ def _makro(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
     konsens = ms.lade_konsens(ORDNER / "konsens.csv")
     merkmale = mst.baue_merkmale(quellen, tage, konsens)
     strategie = mst.baue_gold_strategie(merkmale, mst_start.TICKER)
+    scores = mst.gold_scores(merkmale)               # genau damit rechnet die Strategie
+
+    def bau_check() -> list[str]:
+        """Die Scores noch einmal bauen, aber nur aus dem Archiv, wie es an dem Tag aussah."""
+        import makro_daten as md
+
+        def bauen(t):
+            if t is None:
+                return scores
+            damals = {n: md.archiv_bis(q, t) for n, q in quellen.items()}
+            return mst.gold_scores(mst.baue_merkmale(damals, tage, md.archiv_bis(konsens, t)))
+        return v.pruefe_bau(bauen, stichproben=4)    # jede Stichprobe baut alle Merkmale neu
+
     return [Regel("31-35 Makro-Score", "Makro", mst_start.TICKER, strategie, mst_start.GITTER,
-                  {"signal": "alle", "schwelle": 0.0}, kurse, vorlauf=252)], []
+                  {"signal": "alle", "schwelle": 0.0}, kurse, vorlauf=252, bau_check=bau_check)], []
 
 
 def _konflikt(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
@@ -192,10 +210,24 @@ def _konflikt(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
     else:
         from alternativ.basis import lade_kurse
         kurse = lade_kurse(["GLD"], start=str(index.dropna().index[0].date()))
-    reihe = konflikt.index_auf_handelstage(index, kurse["GLD"].index)
+    handelstage = kurse["GLD"].index
+    reihe = konflikt.index_auf_handelstage(index, handelstage)
     strategie = konflikt.baue_gold_strategie(reihe, "GLD")
+
+    def bau_check() -> list[str]:
+        """Den Index noch einmal bauen, aber nur aus den Tageswerten, die es an dem Abend schon gab.
+        Ein UTC-Tag ist bei GDELT erst nach New Yorker Boersenschluss komplett: Am Abend von
+        Handelstag t kennt man also die Tageswerte bis zum Vortag."""
+        def bauen(t):
+            if t is None:
+                return reihe                         # genau die Reihe, mit der die Strategie rechnet
+            bekannt = tage.loc[:t - pd.Timedelta(days=1)]
+            return konflikt.index_auf_handelstage(konflikt.konflikt_index(bekannt)["index"], handelstage)
+        return v.pruefe_bau(bauen)
+
     return [Regel("56 Konflikt-Index", "Geopolitik", "GLD", strategie,
-                  v.parameter_gitter(schwelle=[0.5, 1.0, 2.0]), {"schwelle": 1.0}, kurse, vorlauf=120)], []
+                  v.parameter_gitter(schwelle=[0.5, 1.0, 2.0]), {"schwelle": 1.0}, kurse, vorlauf=120,
+                  bau_check=bau_check)], []
 
 
 def _alternativ(demo: bool) -> tuple[list[Regel], list[Hinweis]]:

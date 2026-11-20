@@ -95,6 +95,16 @@ Alle Prüfungen laufen nur auf den Entwicklungsdaten. Die letzten 20 % der Zeit 
 
 Sharpe ist die Rendite geteilt durch die Schwankung, auf ein Jahr gerechnet. Walk-Forward heißt: auf einigen Jahren den besten Parameter suchen (Training), im Jahr danach unverändert testen, dann ein Jahr weiterrücken.
 
+### Davor: kein Blick in die Zukunft, auch nicht beim Bauen der Merkmale
+
+Vor den fünf Prüfungen kommt der Blick-in-die-Zukunft-Check. Er schneidet die Kurse an zufälligen Tagen ab und schaut, ob die Regel für diesen Tag dasselbe sagt wie mit allen Kursen. Sagt sie etwas anderes, hat sie Daten von später benutzt und ist sofort raus.
+
+Eine unabhängige Gegenprüfung hat am 20.11.2026 eine Lücke gefunden: Zwei Regeln rechnen ihr Merkmal nicht aus den Kursen, sondern bauen es **vorher** aus anderen Rohdaten. Das sind der Makro-Score (aus Wirtschaftszahlen) und der Konflikt-Index (aus Nachrichten). Das fertige Merkmal steckt dann schon in der Regel. Kurse abschneiden ändert daran nichts, der Check hätte also immer „OK“ gesagt, auch bei einem Fehler im Bau. Bei den heutigen Merkmalen wurde kein solcher Fehler gefunden. Es fehlte die Absicherung.
+
+Jetzt gibt es dafür den **Bau-Check**: Das Merkmal wird für einige Tage noch einmal gebaut, aber nur aus den Rohdaten, die es an dem Abend schon gab. Kommt etwas anderes heraus als im fertigen Merkmal, fällt die Regel durch. Bringt eine Regel fertig gerechnete Daten mit und hat keinen Bau-Check, wird sie gar nicht erst geprüft. Im Bericht steht dann „nicht geprueft: Bau-Check fehlt“.
+
+Ehrlich dazu: Der Bau-Check findet Rechenfehler mit Tagen. Er findet nicht, wenn eine Zahl am selben Tag erst nach Börsenschluss veröffentlicht wurde und trotzdem für diesen Tag zählt. Dafür gibt es bei den Makrodaten die Uhrzeiten der Veröffentlichung (siehe `ANLEITUNG_MAKRO.md`).
+
 ### Prüfung 1 wurde am 20.11.2026 repariert
 
 Vorher wurde gerechnet: Mittel der Sharpes der einzelnen Testjahre geteilt durch das Mittel der Trainings-Sharpes, bestanden ab 0,5. Das hatte zwei Fehler:

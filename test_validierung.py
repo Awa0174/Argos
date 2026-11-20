@@ -42,6 +42,52 @@ class TestReplay(unittest.TestCase):          # 11
     def test_schummel_strategie_wird_erwischt(self):
         self.assertTrue(v.pruefe_lookahead(schummel_strategie, kurse(), {}))
 
+    def test_pruefe_bau_findet_ein_merkmal_das_die_zukunft_kennt(self):
+        roh = kurse(ticker=("A",))["A"]["Close"]
+
+        def ehrlich(t):                              # Mittel der letzten 20 Tage: nur Vergangenheit
+            return (roh if t is None else roh.loc[:t]).rolling(20).mean()
+
+        def schummel(t):                             # zentriertes Mittel: braucht die naechsten 10 Tage
+            return (roh if t is None else roh.loc[:t]).rolling(21, center=True).mean().reindex(roh.index)
+        self.assertEqual(v.pruefe_bau(ehrlich), [])
+        fehler = v.pruefe_bau(schummel)
+        self.assertEqual(len(fehler), 8)             # jede der acht Stichproben weicht ab
+        self.assertIn("Rohdaten von damals", fehler[0])
+        # Ein Merkmal fast ohne Werte ist kein "OK": Dann gibt es nichts, was man pruefen koennte
+        self.assertTrue(v.pruefe_bau(lambda t: pd.Series(np.nan, index=roh.index)))
+
+    def test_traegt_fertige_daten_erkennt_mitgebrachte_zeitreihen(self):
+        import functools
+        reihe = kurse(ticker=("A",))["A"]["Close"]
+
+        def bauer(mitgebracht):
+            def strategie(daten, params):
+                return mitgebracht
+            return strategie
+
+        def mit_vorgabe(daten, params, fertig=reihe):
+            return fertig
+
+        class Modell:                                # z. B. ein fertig trainiertes Modell
+            def __init__(self):
+                self.gewichte = np.zeros(200)
+
+            def __call__(self, daten, params):
+                return self.gewichte
+
+        for name, f in {"Reihe in der Funktion": bauer(reihe), "dict mit Reihen": bauer({"alle": reihe}),
+                        "Funktion in der Funktion": bauer(bauer([reihe])), "Vorgabewert": mit_vorgabe,
+                        "partial": functools.partial(v.sma_strategie, fertig=reihe.to_frame()),
+                        "Objekt mit Zahlenreihe": Modell(), "Methode eines Objekts": Modell().__call__,
+                        "Objekt in der Funktion": bauer(Modell())}.items():
+            self.assertTrue(v.traegt_fertige_daten(f), name)
+        for name, f in {"rechnet nur aus daten": v.sma_strategie, "Einstellungen": bauer({"ticker": "GLD", "n": 3}),
+                        "kurze Liste von Gewichten": bauer(np.array([0.5, 0.3, 0.2])),
+                        "leere Tabelle": bauer(reihe.iloc[:0]),
+                        "Funktion ohne Daten": bauer(v.sma_strategie)}.items():
+            self.assertFalse(v.traegt_fertige_daten(f), name)
+
     def test_handel_erst_am_naechsten_tag(self):
         d = kurse(ticker=("A",))
         g = pd.DataFrame({"A": 1.0}, index=d["A"].index)

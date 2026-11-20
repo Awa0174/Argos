@@ -6,7 +6,8 @@ Frage, die diese Datei beantwortet: Hat eine Strategie einen ECHTEN Vorteil,
 oder sieht sie nur zufaellig gut aus?
 
 Die Bausteine (Nummern wie in deiner Liste, Kategorie B):
-  11 Historical Replay Engine        -> simuliere(), daten_bis(), pruefe_lookahead()
+  11 Historical Replay Engine        -> simuliere(), daten_bis(), pruefe_lookahead(), pruefe_bau(),
+                                        traegt_fertige_daten()
   12 Walk-Forward Optimization       -> walk_forward()
   13 Monte-Carlo Trade Simulator     -> monte_carlo()
   14 Transaction Cost Simulator      -> KostenModell, kosten_stresstest()
@@ -29,7 +30,9 @@ Gehandelt wird erst am naechsten Morgen zur Eroeffnung. Das erledigt simuliere()
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -208,6 +211,86 @@ def pruefe_lookahead(strategie: Callable, daten: dict[str, pd.DataFrame], params
             fehler.append(f"{datum.date()}: mit allen Daten {a.round(4).to_dict()}, "
                           f"nur bis zu diesem Tag {b.round(4).to_dict()}")
     return fehler
+
+
+def pruefe_bau(bauen: Callable, stichproben: int = 8, seed: int = 0, toleranz: float = 1e-9) -> list[str]:
+    """Wie pruefe_lookahead(), aber fuer Merkmale, die VOR der Pruefung aus Rohdaten gebaut werden
+    (z. B. ein Index aus Nachrichten oder Wirtschaftszahlen). So ein Merkmal steckt fertig in der
+    Strategie-Funktion. pruefe_lookahead() kuerzt nur die Kurse und saehe einen Fehler beim Bauen nicht.
+
+      bauen(None) -> das Merkmal je Handelstag, so wie die Strategie es benutzt (Series oder DataFrame)
+      bauen(t)    -> dasselbe, neu gebaut NUR aus den Rohdaten, die am Abend von Handelstag t bekannt waren
+    Am Tag t muessen beide gleich sein. Rueckgabe: Liste der Abweichungen (leer = alles in Ordnung)."""
+    voll = bauen(None)
+    gueltig = voll.dropna(how="all").index if isinstance(voll, pd.DataFrame) else voll.dropna().index
+    if len(gueltig) < 4:
+        return ["Merkmal hat fast keine Werte - nichts zu pruefen"]
+    rng = np.random.default_rng(seed)
+    kandidaten = sorted(rng.choice(np.arange(len(gueltig) // 4, len(gueltig)),
+                                   size=min(stichproben, len(gueltig) // 2), replace=False))
+    fehler = []
+    for i in kandidaten:
+        t = gueltig[i]
+        teil = bauen(t)
+        a = np.atleast_1d(np.asarray(voll.loc[t], dtype=float))
+        b = np.atleast_1d(np.asarray(teil.loc[t], dtype=float)) if t in teil.index else np.full_like(a, np.nan)
+        gleich = np.array_equal(np.isnan(a), np.isnan(b)) and np.allclose(
+            np.nan_to_num(a), np.nan_to_num(b), atol=toleranz)
+        if not gleich:
+            fehler.append(f"{t.date()}: Merkmal aus allen Rohdaten {np.round(a, 4)}, "
+                          f"aus den Rohdaten von damals {np.round(b, 4)}")
+    return fehler
+
+
+def _mitgebracht(funktion) -> list:
+    """Alles, was eine Funktion (oder ein Objekt) bei sich traegt: Variablen aus der Funktion, die sie
+    gebaut hat (closure), Vorgabewerte, angehaengte Eigenschaften, bei partial die festen Werte."""
+    if isinstance(funktion, functools.partial):
+        return [funktion.func, *funktion.args, *funktion.keywords.values()]
+    kern = getattr(funktion, "__func__", funktion)           # gebundene Methode -> die Funktion darin
+    teile = []
+    eigner = getattr(funktion, "__self__", None)             # ... und das Objekt, an dem sie haengt
+    if eigner is not None and not inspect.ismodule(eigner):
+        teile.append(eigner)
+    for zelle in getattr(kern, "__closure__", None) or ():
+        try:
+            teile.append(zelle.cell_contents)
+        except ValueError:                                   # leere Zelle
+            pass
+    teile += list(getattr(kern, "__defaults__", None) or ())
+    teile += list((getattr(kern, "__kwdefaults__", None) or {}).values())
+    for objekt in {id(funktion): funktion, id(kern): kern}.values():
+        if not isinstance(objekt, type) and not inspect.ismodule(objekt):
+            teile += list(getattr(objekt, "__dict__", {}).values())
+    return teile
+
+
+def traegt_fertige_daten(funktion, tiefe: int = 4) -> bool:
+    """Bringt eine Strategie-Funktion fertig gerechnete Zeitreihen mit, statt alles aus 'daten' zu rechnen?
+
+    Dann kann pruefe_lookahead() sie nicht vollstaendig pruefen (siehe pruefe_bau). Gesucht wird in dem,
+    was die Funktion bei sich traegt, auch in dicts, Listen, Objekten und Funktionen darin: Tabellen
+    von pandas und laengere Zahlenreihen von numpy (auch ein fertig trainiertes Modell faellt darunter).
+    NICHT gefunden wird, was eine Funktion aus einer Variablen ihres Moduls liest: Das Netz faengt das
+    uebliche Muster 'eine Funktion baut die Strategie', nicht jeden denkbaren Umweg."""
+    gesehen = set()
+
+    def sind_daten(x, rest: int) -> bool:
+        if isinstance(x, (pd.Series, pd.DataFrame, pd.Index)):
+            return len(x) > 0
+        if isinstance(x, np.ndarray):
+            return x.size >= 50                              # kurze Reihen sind Einstellungen, keine Kurse
+        if (rest <= 0 or id(x) in gesehen or isinstance(x, (str, bytes, int, float, bool, type, type(None)))
+                or inspect.ismodule(x)):
+            return False
+        gesehen.add(id(x))
+        if isinstance(x, dict):
+            return any(sind_daten(w, rest - 1) for w in x.values())
+        if isinstance(x, (list, tuple, set, frozenset)):
+            return any(sind_daten(w, rest - 1) for w in x)
+        return any(sind_daten(w, rest - 1) for w in _mitgebracht(x))
+
+    return sind_daten(funktion, tiefe)
 
 
 # ===========================================================================

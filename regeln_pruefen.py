@@ -19,7 +19,9 @@ Fuer JEDE Regel dieselben fuenf Pruefungen (nur auf den Entwicklungsdaten, der H
   5  Deflated Sharpe signifikant             (19: Huerde steigt mit der Zahl ALLER getesteten Varianten)
 Alle fuenf messen dieselbe Spur: die Testjahre des Walk-Forward, in jedem Jahr mit dem Parameter, der
 im Training davor am besten war. Genau so wird eine freigegebene Regel auch gehandelt.
-Vorher: Blick-in-die-Zukunft-Check (11). Wer da durchfaellt, ist sofort raus.
+Vorher: Blick-in-die-Zukunft-Check (11). Wer da durchfaellt, ist sofort raus. Regeln, die ein vorab
+gebautes Merkmal mitbringen (Makro-Score, Konflikt-Index), muessen zusaetzlich zeigen, dass es sich
+aus den Rohdaten von damals genauso ergibt (Bau-Check). Ohne Bau-Check werden sie nicht geprueft.
 Noch davor: Die Regel braucht einen Eintrag in HYPOTHESEN.md (erst die Idee, dann der Test).
 
 Freigegeben wird eine Regel nur, wenn sie ALLE fuenf besteht (MIN_PUNKTE).
@@ -111,7 +113,23 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int) -> dict:
     if fehler:
         sag("  11 FEHLER Blick in die Zukunft:\n    " + "\n    ".join(fehler[:3]))
         return {**ergebnis, "urteil": "durchgefallen: Blick in die Zukunft"}
-    sag("  11 Kein Blick in die Zukunft: OK")
+    if regel.bau_check is not None:
+        # Das Merkmal dieser Regel wurde VOR der Pruefung aus Rohdaten gebaut und steckt fertig in der
+        # Strategie. Kurse kuerzen reicht da nicht: Es wird aus den Rohdaten von damals nachgebaut.
+        fehler = regel.bau_check()
+        if fehler:
+            sag("  11 FEHLER Blick in die Zukunft beim Bauen des Merkmals:\n    " + "\n    ".join(fehler[:3]))
+            return {**ergebnis, "urteil": "durchgefallen: Blick in die Zukunft"}
+        sag("  11 Kein Blick in die Zukunft: OK (auch das vorab gebaute Merkmal: aus den Rohdaten von damals "
+            "nachgebaut)")
+    elif v.traegt_fertige_daten(regel.strategie):
+        sag("  11 NICHT PRUEFBAR: Die Regel bringt fertig gerechnete Daten mit. Ob darin ein Blick in die "
+            "Zukunft steckt,")
+        sag("     sieht der Check so nicht. Sie braucht einen Bau-Check (bau_check in regeln.py) und wird "
+            "bis dahin nicht geprueft.")
+        return {**ergebnis, "urteil": "nicht geprueft: Bau-Check fehlt"}
+    else:
+        sag("  11 Kein Blick in die Zukunft: OK")
 
     gemerkt = {}
 

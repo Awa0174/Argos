@@ -138,6 +138,10 @@ class TestHypothesen(unittest.TestCase):
             eintrag = rg.hypothese_fuer(r.name, hyp)
             self.assertIsNotNone(eintrag, f"{r.name} fehlt in HYPOTHESEN.md")
             self.assertTrue(hyp[eintrag]["vollstaendig"], f"Eintrag {eintrag} ist unvollstaendig")
+            # Wer ein fertig gebautes Merkmal mitbringt, braucht einen Bau-Check (sonst wird er nicht geprueft)
+            if v.traegt_fertige_daten(r.strategie):
+                self.assertIsNotNone(r.bau_check, f"{r.name} bringt fertige Daten mit, aber keinen Bau-Check")
+        self.assertEqual({r.name for r in regeln if r.bau_check}, {"31-35 Makro-Score", "56 Konflikt-Index"})
 
     def test_lesen_und_zuordnen(self):
         with tempfile.TemporaryDirectory() as d:
@@ -395,6 +399,74 @@ class TestPruefen(unittest.TestCase):
         e = rp.pruefe(r, v.Versuchsbuch(), 10)
         self.assertFalse(e["freigegeben"])
         self.assertIn("Zukunft", e["urteil"])
+
+    def _regel_mit_fertigem_merkmal(self, kennt_zukunft: bool, mit_bau_check: bool) -> rg.Regel:
+        """Gebaut wie der Konflikt-Index: Das Merkmal wird VOR der Pruefung aus 'Rohdaten' gerechnet und
+        steckt fertig in der Strategie. Die Rohdaten sind hier die Kurse selbst."""
+        kurse = demo_daten(["GLD"], "2005-01-03", tage=3000, seed=4)
+        close = kurse["GLD"]["Close"]
+
+        def merkmal(roh: pd.Series) -> pd.Series:
+            if kennt_zukunft:
+                return (roh.shift(-3) / roh - 1).reindex(close.index)   # die Rendite der NAECHSTEN drei Tage
+            return (roh / roh.shift(3) - 1).reindex(close.index)        # ehrlich: die der letzten drei Tage
+        fertig = merkmal(close)
+
+        def strategie(daten, params):                # kuerzt jemand 'daten', aendert das am Merkmal nichts
+            index = daten["GLD"].index
+            return pd.DataFrame({"GLD": (fertig.reindex(index) > 0).astype(float)}, index=index)
+
+        def bau_check():
+            return v.pruefe_bau(lambda t: fertig if t is None else merkmal(close.loc[:t]))
+        return rg.Regel("Fertiges Merkmal", "Test", "GLD", strategie, [{}], {}, kurse,
+                        bau_check=bau_check if mit_bau_check else None)
+
+    def test_vorab_gebautes_merkmal_braucht_einen_bau_check(self):
+        # Der alte Check allein sieht den Betrug nicht: Er kuerzt nur die Kurse
+        r = self._regel_mit_fertigem_merkmal(kennt_zukunft=True, mit_bau_check=False)
+        self.assertEqual(v.pruefe_lookahead(r.strategie, r.daten, {}), [])
+        buch = v.Versuchsbuch()
+        e = rp.pruefe(r, buch, 10)
+        self.assertEqual(e["urteil"], "nicht geprueft: Bau-Check fehlt")
+        self.assertFalse(e["freigegeben"])
+        self.assertNotIn("werte", e)                 # nichts gerechnet ...
+        self.assertEqual(len(buch), 0)               # ... und nichts ins Versuchsbuch geschrieben
+
+    def test_bau_check_findet_merkmal_das_die_zukunft_kennt(self):
+        e = rp.pruefe(self._regel_mit_fertigem_merkmal(kennt_zukunft=True, mit_bau_check=True), v.Versuchsbuch(), 10)
+        self.assertEqual(e["urteil"], "durchgefallen: Blick in die Zukunft")
+        self.assertNotIn("werte", e)
+        # Dasselbe Merkmal ehrlich gebaut kommt durch den Check und wird ganz normal geprueft
+        e = rp.pruefe(self._regel_mit_fertigem_merkmal(kennt_zukunft=False, mit_bau_check=True), v.Versuchsbuch(), 10)
+        self.assertIn("werte", e)
+
+    def test_konflikt_index_laesst_sich_aus_den_rohdaten_von_damals_nachbauen(self):
+        regeln, _ = rg._konflikt(True)
+        self.assertTrue(v.traegt_fertige_daten(regeln[0].strategie))
+        self.assertEqual(regeln[0].bau_check(), [])
+
+    def test_makro_score_laesst_sich_aus_dem_archiv_von_damals_nachbauen(self):
+        import makro_demo
+        import makro_signale as ms
+        import makro_starten as mst_start
+
+        def kleines_archiv(demo, neu_laden):         # sechs Jahre reichen und rechnen schnell
+            return (makro_demo.demo_makro(start="2015-01-01", ende="2020-12-01"),
+                    demo_daten([mst_start.TICKER], "2015-06-01", tage=1400, seed=11))
+        alt, echt = mst_start.lade, ms.revisions_signal
+        mst_start.lade = kleines_archiv
+        try:
+            regel = rg._makro(True)[0][0]
+            self.assertTrue(v.traegt_fertige_daten(regel.strategie))
+            self.assertEqual(regel.bau_check(), [])
+            # Jetzt mit Absicht einen Fehler in ein Merkmal bauen: Es kennt die Revisionen der naechsten 10 Tage
+            ms.revisions_signal = lambda reihe, tage, uhr=None, **k: echt(reihe, tage, uhr, **k).shift(-10)
+            regel = rg._makro(True)[0][0]
+            alter_check = v.pruefe_lookahead(regel.strategie, regel.daten, regel.standard)
+            self.assertEqual(alter_check, [])                    # der alte Check allein ist dafuer blind
+            self.assertGreater(len(regel.bau_check()), 0)        # der Bau-Check findet es
+        finally:
+            mst_start.lade, ms.revisions_signal = alt, echt
 
 
 class TestHoldoutTuer(unittest.TestCase):
