@@ -661,7 +661,18 @@ def wette_vergleichen(spuren, params, eintrag: dict, schwelle: float) -> tuple[s
       "anders"  Vergleichbar, aber eine andere Wette. Dazu zaehlt auch eine Regel, in deren Gitter nur
                 EINZELNE Varianten einer schon geprueften Regel aehneln (zum Beispiel eine Einstellung, bei
                 der ein Filter nie greift), solange sie selbst eine andere Variante gewaehlt hat.
-      "unklar"  Nicht vergleichbar: Kein Paar von Spuren hat genug gemeinsame Wochen.
+      "unklar"  Es laesst sich nicht entscheiden, weil Paare von Spuren zu wenig gemeinsame Wochen haben
+                (validierung.gleichlauf gibt None). Drei Faelle:
+                a) Gar kein Paar ist vergleichbar.
+                b) Die gewaehlte Variante laesst sich nicht mit der damals geprueften vergleichen. Das ist
+                   der Vergleich, auf den es am meisten ankommt.
+                c) Es waere dieselbe Familie (Fall 2), sobald die nicht vergleichbaren Paare gleich liefen,
+                   UND mindestens ein vergleichbares Paar laeuft schon fast gleich. Ohne diesen Anhaltspunkt
+                   zaehlt c) nicht: Sonst machte eine einzige Variante mit kurzer Spur in einem alten Blick
+                   jede andere Regel "unklar".
+                Wozu b) und c): Fangen die Kurse einer Regel spaeter an, haben nur ihre schnellen Varianten
+                schon genug Wochen. Die langsamen zaehlten frueher als "haben keinen Partner", und aus
+                derselben Regel unter neuem Namen wurde "anders" (Fund der kleinen Gegenpruefung, 20.11.2026).
     Ist die gewaehlte oder die gepruefte Variante nicht bekannt (alter Eintrag), zaehlt jede Variante dieser
     Seite, als waere sie es: lieber einmal zu oft 'gleich'. Varianten, die nie etwas tun, zaehlen nicht mit."""
     eigene = [s for s in _spuren_liste(spuren) if _bewegt_sich(s)]
@@ -674,20 +685,42 @@ def wette_vergleichen(spuren, params, eintrag: dict, schwelle: float) -> tuple[s
         eintrag.get("spuren") or eintrag.get("spur"), eintrag.get("params"))
     meine = [gewaehlt] if gewaehlt is not None else eigene
     damals = [geprueft] if geprueft is not None else andere
-    g = _hoechster(meine, damals)
-    if g is not None and g >= schwelle:              # Fall 1: wie die damals gepruefte Variante
-        return "gleich", g
+    paare: dict[tuple[int, int], float | None] = {}  # jedes Paar nur einmal rechnen
 
-    def alle_haben_partner(von: list[dict], in_: list[dict]) -> bool:
-        return bool(von) and all((_hoechster([x], in_) or 0.0) >= schwelle for x in von)
+    def gleichlauf(a: dict, b: dict) -> float | None:
+        if (id(a), id(b)) not in paare:
+            paare[(id(a), id(b))] = v.gleichlauf(a, b)
+        return paare[(id(a), id(b))]
+
+    def dieselbe_wette(offen: float, fall_2: bool = True) -> float | None:
+        """Der Gleichlauf, mit dem es dieselbe Wette ist, sonst None. 'offen': wie ein Paar zaehlt, das sich
+        nicht vergleichen laesst (0.0 = als liefe es anders, 1.0 = als liefe es gleich)."""
+        def hoechster(a: list[dict], b: list[dict]) -> float:
+            return max([offen if (g := gleichlauf(x, y)) is None else g for x in a for y in b], default=0.0)
+
+        def alle_haben_partner(von: list[dict], in_: list[dict]) -> bool:
+            return bool(von) and all(hoechster([x], in_) >= schwelle for x in von)
+        g = hoechster(meine, damals)
+        if g >= schwelle:                            # Fall 1: wie die damals gepruefte Variante
+            return g
+        g = hoechster(meine, andere)
+        if fall_2 and g >= schwelle and (alle_haben_partner(eigene, andere) or alle_haben_partner(andere, eigene)):
+            return g                                 # Fall 2: dieselbe Familie, und eine ihrer Varianten gewaehlt
+        return None
+
+    g = dieselbe_wette(0.0)
+    if g is not None:
+        return "gleich", g
+    if dieselbe_wette(1.0, fall_2=False) is not None:    # b) gewaehlt gegen geprueft: nicht vergleichbar
+        return "unklar", None
+    if bester >= schwelle and dieselbe_wette(1.0) is not None:   # c) dieselbe Familie waere moeglich
+        return "unklar", None
     g = _hoechster(meine, andere)
-    if g is not None and g >= schwelle and (alle_haben_partner(eigene, andere) or alle_haben_partner(andere, eigene)):
-        return "gleich", g                           # Fall 2: dieselbe Familie, und eine ihrer Varianten gewaehlt
     return "anders", g if g is not None else bester
 
 
-def aehnlicher_blick(tresor: Path, name: str, spuren, schwelle: float,
-                     params: dict | None = None) -> tuple[dict, float] | None:
+def aehnlicher_blick(tresor: Path, name: str, spuren, schwelle: float, params: dict | None = None,
+                     durchgefallen: bool = False) -> tuple[dict, float] | None:
     """Wurde der Holdout schon fuer eine ANDERE Regel geoeffnet, die dieselbe Wette ist?
 
     Die Sperre "nur einmal" hing frueher nur am Namen: Dieselbe Regel mit leicht anderem Namen bekam einen
@@ -696,10 +729,14 @@ def aehnlicher_blick(tresor: Path, name: str, spuren, schwelle: float,
     Was als dieselbe Wette gilt, steht in wette_vergleichen(). 'spuren': alle Varianten der Regel von heute
     (eine Spur, ein Verzeichnis oder eine Liste), 'params': die gewaehlte Variante.
     Rueckgabe: (Tresor-Eintrag, Gleichlauf) des aehnlichsten Blicks oder None.
+    durchgefallen=True: nur Blicke, die im Holdout DURCHGEFALLEN sind. So fragt der Gesamt-Lauf, ob eine Regel
+    eine Sperre erbt. Ist eine Regel dieselbe Wette wie zwei fruehere Blicke, von denen einer bestanden hat
+    und einer durchgefallen ist, darf der bestandene den durchgefallenen nicht verdecken, nur weil er um
+    ein Haar aehnlicher laeuft (Fund der kleinen Gegenpruefung am 20.11.2026).
     Blicke, die sich nicht vergleichen lassen, zaehlen hier nicht: siehe nicht_vergleichbarer_blick()."""
     bester = None
     for anderer, eintrag in _erste_blicke(tresor).items():
-        if anderer == name:
+        if anderer == name or (durchgefallen and eintrag.get("ergebnis", {}).get("bestanden") is not False):
             continue
         urteil, g = wette_vergleichen(spuren, params, eintrag, schwelle)
         if urteil == "gleich" and (bester is None or g > bester[1]):
@@ -707,19 +744,23 @@ def aehnlicher_blick(tresor: Path, name: str, spuren, schwelle: float,
     return bester
 
 
-def nicht_vergleichbarer_blick(tresor: Path, name: str, spuren, maerkte: list[str], holdout_start) -> dict | None:
+def nicht_vergleichbarer_blick(tresor: Path, name: str, spuren, maerkte: list[str], holdout_start,
+                               params: dict | None, schwelle: float) -> dict | None:
     """Gibt es einen frueheren Blick einer ANDEREN Regel, von dem sich NICHT sagen laesst, ob er dieselbe
     Wette war - und der denselben Markt und einen ueberlappenden Holdout betrifft? Dann bleibt die Tuer zu.
 
-    Nicht vergleichbar heisst: Kein Paar von Spuren hat genug gemeinsame Wochen (validierung.gleichlauf gibt
-    None). Das passiert, wenn die Kurse der neuen Regel erst kurz vor dem damaligen Holdout anfangen, oder
+    Nicht vergleichbar heisst: wette_vergleichen() sagt "unklar". Paare von Spuren, auf die es ankommt, haben
+    nicht genug gemeinsame Wochen (validierung.gleichlauf gibt None). Das passiert, wenn die Kurse der neuen
+    Regel erst kurz vor dem damaligen Holdout anfangen - dann oft nur fuer ihre langsamen Varianten - oder
     wenn der alte Eintrag keine Spur hat. Vorher ging die Tuer in diesem Fall auf: Dieselbe Regel bekam einen
     zweiten Blick, wenn man ihr nur die fruehen Kurse wegnahm.
+    params, schwelle: die gewaehlte Variante und die Grenze fuer "dieselbe Wette", wie bei aehnlicher_blick().
+    Beide muessen angegeben werden: Ohne sie fiele die Frage nach der Familie (Fall 2) anders aus als an der Tuer.
     Es zaehlen nur Blicke, deren Holdout sich mit dem der neuen Regel ueberschneidet (beginnt ihr Holdout erst
     nach dem Ende des damaligen, sind es neue Tage) und die einen Markt mit ihr teilen. Kennt der alte Eintrag
     seine Maerkte oder sein Ende nicht, gilt er als ueberschneidend."""
     for anderer, eintrag in _erste_blicke(tresor).items():
-        if anderer == name or wette_vergleichen(spuren, None, eintrag, 1.0)[0] != "unklar":
+        if anderer == name or wette_vergleichen(spuren, params, eintrag, schwelle)[0] != "unklar":
             continue
         damals, bis = eintrag.get("maerkte"), eintrag.get("ergebnis", {}).get("bis")
         gleicher_markt = damals is None or bool(set(damals) & set(maerkte))

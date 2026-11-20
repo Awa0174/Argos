@@ -534,6 +534,9 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
         freigabe = rg.freigabe_laden(datei)
     except ValueError as ex:
         return _bleibt_zu(str(ex))
+    kaputt = tresor_unlesbar(tresor)
+    if kaputt:
+        return _bleibt_zu(tresor_unlesbar_text(tresor, kaputt, demo))
     eintraege = freigabe.get("regeln", {})
 
     # ---- 1. Alles, was den Holdout zu haelt. Bis zur Bestaetigung wird im Holdout nichts gerechnet
@@ -627,14 +630,15 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
             f"Entwicklungsdaten fast genauso wie eine Variante von damals (Gleichlauf der Wochenrenditen {g:.2f}, "
             f"ab {HOLDOUT_GLEICHLAUF:.2f} gilt es als dieselbe Wette). Ein zweiter Blick unter anderem Namen "
             f"waere kein ehrlicher Test mehr.")
-    unklar = rg.nicht_vergleichbarer_blick(tresor, name, spuren, regel.maerkte, start)
+    unklar = rg.nicht_vergleichbarer_blick(tresor, name, spuren, regel.maerkte, start, params, HOLDOUT_GLEICHLAUF)
     if unklar:
         return _bleibt_zu(
             f'Er wurde schon am {unklar["zeit"]} fuer die Regel "{unklar["strategie"]}" geoeffnet '
             f"({ausgang(unklar)}). Ob {name} dieselbe Wette ist, laesst sich nicht pruefen: Vor dem damaligen "
-            f"Holdout gibt es weniger als {v.GLEICHLAUF_MIN_WOCHEN} gemeinsame Wochen, in denen beide Regeln "
-            f"schon handeln (oder der alte Eintrag hat keine Spur). Beide handeln denselben Markt, und der "
-            f"Holdout von damals ueberschneidet sich mit dem von heute. Im Zweifel bleibt er zu.")
+            f"Holdout gibt es fuer Varianten, auf die es ankommt, weniger als {v.GLEICHLAUF_MIN_WOCHEN} gemeinsame "
+            f"Wochen, in denen beide Regeln schon handeln (oder der alte Eintrag hat keine Spur). Beide handeln "
+            f"denselben Markt, und der Holdout von damals ueberschneidet sich mit dem von heute. Im Zweifel "
+            f"bleibt er zu.")
 
     # ---- 2. Zeigen, was passiert, und bestaetigen lassen ----
     sag(f"  Regel:        {name}   [{regel.bereich}, handelt {', '.join(regel.maerkte)}], Parameter {params}")
@@ -706,6 +710,29 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
                        f"{kh['CAGR']:+.1%}.", warnungen, demo, f"{tresor.name}, {datei.name}",
                     uebung=uebungsregel(name, demo))
     return h
+
+
+def tresor_unlesbar(tresor: Path) -> str:
+    """'' = der Tresor laesst sich lesen (oder es gibt ihn noch nicht). Sonst der Grund in einem Wort.
+    Gefragt wird VOR dem Rechnen: Vorher fiel eine leere oder halbe Datei erst ganz am Ende des Gesamt-Laufs
+    auf, mit einer Python-Fehlermeldung und ohne dass Liste oder Bericht geschrieben wurden."""
+    try:
+        blicke = v.HoldoutTresor(tresor).bisherige_blicke()
+        if not isinstance(blicke, list) or not all(isinstance(b, dict) for b in blicke):
+            return "falscher Aufbau"                 # z. B. "{}" oder "null": gueltiges JSON, aber keine Blicke
+        holdout_blicke(tresor)
+        return ""
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as ex:
+        return type(ex).__name__
+
+
+def tresor_unlesbar_text(tresor: Path, grund: str, demo: bool) -> str:
+    return (f"{tresor.name} laesst sich nicht lesen ({grund}). In der Datei steht jeder Blick in den Holdout.\n"
+            f"Ausweg 1: eine Kopie der Datei zurueckspielen.\n"
+            f"Ausweg 2: die Datei umbenennen (nicht loeschen) und den Gesamt-Lauf starten "
+            f"(python regeln_pruefen.py{' --demo' if demo else ''}).\n"
+            f"Die Sperren, die in der Freigabe-Liste stehen, gelten dabei weiter, und der Lauf baut ihre "
+            f"Eintraege im Tresor nach.")
 
 
 def gedaechtnis_fehlt() -> bool:
@@ -785,6 +812,10 @@ def main(argv=None):
     warnung = [] if args.demo or not gedaechtnis_fehlt() else gedaechtnis_warnung()
     for zeile in warnung:
         sag(zeile)
+    kaputt = tresor_unlesbar(rg.ORDNER / (TRESOR_DEMO if args.demo else TRESOR))
+    if kaputt:                                       # vor dem Rechnen, nicht erst nach vielen Minuten
+        raise SystemExit("Abbruch, es wurde nichts geprueft und nichts gespeichert: " + tresor_unlesbar_text(
+            rg.ORDNER / (TRESOR_DEMO if args.demo else TRESOR), kaputt, args.demo))
     try:
         regeln, hinweise = rg.sammeln(demo=args.demo, nur=args.nur)
     except ValueError as ex:                         # z. B. zwei Regeln mit demselben Namen
@@ -902,8 +933,10 @@ def main(argv=None):
             # Diese GEERBTE Sperre wird in jedem Gesamt-Lauf neu abgeleitet. Waehlt die Regel inzwischen eine
             # Variante, die etwas anderes tut, faellt sie weg: Einen eigenen Blick hatte die Regel ja nie.
             spuren, gewaehlt = zwischen.get(n, {}).get("_spuren"), zwischen.get(n, {}).get("params")
-            doppelt = rg.aehnlicher_blick(tresor, n, spuren, HOLDOUT_GLEICHLAUF, gewaehlt)
-            if doppelt and doppelt[0]["ergebnis"].get("bestanden") is False:
+            # Gefragt wird nur nach DURCHGEFALLENEN Blicken: Ein bestandener, der noch etwas aehnlicher laeuft,
+            # darf die Sperre nicht verdecken.
+            doppelt = rg.aehnlicher_blick(tresor, n, spuren, HOLDOUT_GLEICHLAUF, gewaehlt, durchgefallen=True)
+            if doppelt:
                 h = {**{k: w for k, w in doppelt[0]["ergebnis"].items() if k not in ("tuer", "params")},
                      "wie": doppelt[0]["strategie"], "gleichlauf": round(doppelt[1], 3)}
             elif alt_h and rg.geerbte_sperre_haelt(tresor, alt_h["wie"], spuren, gewaehlt, HOLDOUT_GLEICHLAUF):
