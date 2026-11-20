@@ -39,6 +39,7 @@ MT5-Symbol (z. B. Erdgas UNG) werden geprueft, koennen aber noch nicht gehandelt
 """
 from __future__ import annotations
 
+import datetime as dt
 import os
 import re
 from dataclasses import dataclass, field
@@ -129,9 +130,15 @@ def _grundregel(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
         from alternativ.basis import lade_kurse
         kurse = lade_kurse(["SPY", "GLD"])
     gitter = v.parameter_gitter(sma=[150, 200, 250])
-    regeln = [Regel(f"SMA 200 ({t})", "Grundregel", t, v.sma_strategie, gitter, {"sma": 200},
-                    {t: kurse[t]}) for t in ("GLD", "SPY") if t in kurse]
-    return regeln, []
+    regeln, hinweise = [], []
+    for t in ("GLD", "SPY"):
+        name = f"SMA 200 ({t})"
+        if t in kurse:
+            regeln.append(Regel(name, "Grundregel", t, v.sma_strategie, gitter, {"sma": 200}, {t: kurse[t]}))
+        else:                                        # Yahoo hat nur fuer DIESEN Wert nichts geliefert
+            hinweise.append(Hinweis("Grundregel", name, f"keine Kurse fuer {t} erhalten",
+                                    "Internet pruefen und den Lauf wiederholen", ausfall="regel"))
+    return regeln, hinweise
 
 
 _GOLD_DATEN: dict = {}           # einmal laden, dann teilen sich Gold-Signale, Paket und Modell die Kurse
@@ -426,6 +433,42 @@ class Entscheidung:
 UEBUNGSREGELN = {"SMA 200 (SPY)"}
 
 MAX_DATEN_ALTER_TAGE = 5         # sind die Yahoo-Daten aelter, wird heute nicht neu entschieden
+MAX_TAGE_OHNE_PRUEFUNG = 45      # so lange bleibt eine Freigabe stehen, wenn die Regel nicht neu pruefbar war
+WARN_ALTER_FREIGABE_TAGE = 35    # ist die Freigabe-Liste aelter, erinnert der Abendlauf an eine neue Pruefung
+
+
+def tage_seit(datum, heute: dt.date | None = None) -> int | None:
+    """Tage von einem Datum aus der Freigabe-Liste (Text wie '2026-11-20' oder '2026-11-20T10:00') bis
+    heute. None, wenn das Datum fehlt oder nicht lesbar ist."""
+    try:
+        return ((heute or dt.date.today()) - dt.date.fromisoformat(str(datum)[:10])).days
+    except ValueError:
+        return None
+
+
+def verfallene_freigaben(freigabe: dict, heute: dt.date | None = None) -> list[str]:
+    """Namen der Regeln, deren Freigabe nur stehen blieb, weil sie nicht neu geprueft werden konnten
+    (Vermerk 'nicht_neu_geprueft_seit'), und bei denen das laenger als MAX_TAGE_OHNE_PRUEFUNG Tage her
+    ist. Ein Vermerk mit unlesbarem Datum zaehlt als verfallen (seine Gueltigkeit laesst sich nicht zeigen)."""
+    namen = []
+    for name, e in freigabe.get("regeln", {}).items():
+        if e.get("freigegeben") and e.get("nicht_neu_geprueft_seit"):
+            tage = tage_seit(e["nicht_neu_geprueft_seit"], heute)
+            if tage is None or tage > MAX_TAGE_OHNE_PRUEFUNG:
+                namen.append(name)
+    return namen
+
+
+def freigabe_heute(freigabe: dict, heute: dt.date | None = None) -> tuple[dict, list[str]]:
+    """Die Freigabe-Liste so, wie sie HEUTE gilt: Verfallene Freigaben (siehe verfallene_freigaben) zaehlen
+    nicht mehr. Der Abendlauf braucht das, weil sonst nur ein Gesamt-Lauf eine Freigabe verfallen lassen
+    koennte: Laeuft der nie wieder, wuerde die Regel ewig handeln. Die Datei selbst bleibt unveraendert.
+    Rueckgabe: (Liste, Namen der verfallenen Regeln)."""
+    verfallen = verfallene_freigaben(freigabe, heute)
+    if not verfallen:
+        return freigabe, []
+    regeln = {n: ({**e, "freigegeben": False} if n in verfallen else e) for n, e in freigabe["regeln"].items()}
+    return {**freigabe, "regeln": regeln}, verfallen
 
 
 def stimmen_heute(regeln: list[Regel], freigabe: dict, heute: pd.Timestamp | None = None) -> list[dict]:
@@ -524,8 +567,9 @@ def entscheiden(stimmen: list[dict], symbole: list[str],
             frei, fehlt = bestanden, fehlt_bestanden
         if fehlt:
             ergebnis[sym] = Entscheidung(sym, None, "Regel konnte nicht geladen werden: " + ", ".join(fehlt)
-                                         + " (Internet oder Schluessel pruefen; gibt es die Regel nicht mehr: "
-                                         "python regeln_pruefen.py)", [z["regel"] for z in frei])
+                                         + " (Internet oder Schluessel pruefen; gibt es die Regel mit Absicht "
+                                         'nicht mehr: python regeln_pruefen.py --vergessen "Regelname")',
+                                         [z["regel"] for z in frei])
             continue
         if not frei:
             ergebnis[sym] = Entscheidung(sym, False, "keine freigegebene Regel")

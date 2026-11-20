@@ -201,6 +201,41 @@ class TestPaperTrading(unittest.TestCase):
             rg.QUELLEN.clear()
             rg.QUELLEN.update(alt[1])
 
+    def test_verfallene_freigabe_stimmt_abends_nicht_mehr_mit(self):
+        """Der Abendlauf laesst eine Freigabe selbst verfallen, auch wenn kein Gesamt-Lauf mehr laeuft."""
+        import contextlib, io
+
+        def frage(tage_her):
+            tag = (dt.date.today() - dt.timedelta(days=tage_her)).isoformat()
+            eintrag = {"freigegeben": True, "ziel": "GLD", "mt5": "XAUUSD", "handelbar": True,
+                       "params": {"sma": 200}, "nicht_neu_geprueft_seit": tag}
+            rg.freigabe_laden = lambda *a, **k: {"geprueft_am": tag + "T10:00", "regeln": {"SMA 200 (GLD)": eintrag}}
+            puffer = io.StringIO()
+            with contextlib.redirect_stdout(puffer):
+                entscheidungen, stimmen = pt.regel_entscheidungen(["XAUUSD"])
+            return entscheidungen["XAUUSD"], stimmen, puffer.getvalue()
+
+        alt = rg.freigabe_laden, dict(rg.QUELLEN)
+        rg.QUELLEN.clear()
+        rg.QUELLEN["Grundregel"] = lambda demo: rg._grundregel(True)
+        try:
+            e, stimmen, text = frage(60)
+            self.assertIs(e.investiert, False)
+            self.assertEqual(e.text, "keine freigegebene Regel")
+            self.assertFalse(any(z["freigegeben"] for z in stimmen if z["regel"] == "SMA 200 (GLD)"))
+            self.assertIn("Freigabe verfallen", text)
+            self.assertIn("60 Tage alt", text)
+            # Innerhalb der Frist zaehlt die Freigabe noch (die Demo-Kurse sind alt, also 'unklar' statt 'raus')
+            e, stimmen, text = frage(10)
+            self.assertNotEqual(e.text, "keine freigegebene Regel")
+            self.assertTrue(any(z["freigegeben"] for z in stimmen if z["regel"] == "SMA 200 (GLD)"))
+            self.assertNotIn("verfallen", text)
+            self.assertNotIn("Tage alt", text)
+        finally:
+            rg.freigabe_laden = alt[0]
+            rg.QUELLEN.clear()
+            rg.QUELLEN.update(alt[1])
+
     def _position(self, **k):
         return NS(**{**dict(symbol="US500", magic=pt.MAGIC, volume=0.5, price_open=4000, sl=3800, tp=0,
                             price_current=4100, ticket=7), **k})

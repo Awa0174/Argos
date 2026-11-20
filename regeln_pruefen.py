@@ -9,6 +9,8 @@ Start (aus trading_ki, mit aktivierter .venv):
                                                              (Namen siehe regeln.QUELLEN)
   python regeln_pruefen.py --holdout "Regelname"             Schlusspruefung: den Holdout fuer EINE freigegebene
                                                              Regel EINMAL oeffnen (siehe unten)
+  python regeln_pruefen.py --vergessen "Regelname"           eine Regel, die es mit Absicht nicht mehr gibt, aus
+                                                             der Freigabe-Liste nehmen
 
 Fuer JEDE Regel dieselben fuenf Pruefungen (nur auf den Entwicklungsdaten, der Holdout bleibt zu):
   1  Walk-Forward haelt                       (12: Vorteil im Training UND in den Testjahren bleibt
@@ -28,8 +30,12 @@ Freigegeben wird eine Regel nur, wenn sie ALLE fuenf besteht (MIN_PUNKTE).
 "Freigegeben" heisst NICHT "macht Gewinn", sondern: darf im Paper Trading mit Spielgeld handeln.
 Ergebnis auch in regeln_bericht.txt.
 
-Faellt eine Datenquelle aus (kein Internet, Schluessel fehlt), bleibt eine bestehende Freigabe vorerst
-stehen und wird als "nicht neu geprueft" markiert. Nach 45 Tagen ohne neue Pruefung verfaellt sie.
+Konnte eine bisher freigegebene Regel diesmal nicht geprueft werden (kein Internet, Schluessel fehlt, ein
+Kurs fehlt, Fehler beim Rechnen, oder sie wurde einfach nicht gefunden), bleibt ihre Freigabe vorerst stehen
+und wird als "nicht neu geprueft" markiert. Das gilt hoechstens 45 Tage ab dem ersten Lauf, der sie nicht
+pruefen konnte. Danach verfaellt die Freigabe, auch wenn kein Gesamt-Lauf mehr laeuft (der Abendlauf achtet
+selbst darauf). Eine Freigabe wird also nie still entzogen: entweder durch eine echte Pruefung, durch den
+Verfall oder bewusst mit --vergessen.
 
 Das Versuchsbuch (versuchsbuch.json): Jede Variante, die je mit echten Daten gerechnet wurde, wird
 dort eingetragen und zaehlt fuer immer bei Pruefung 5 mit. Deshalb vergibt und entzieht nur der
@@ -59,7 +65,9 @@ HOLDOUT_ANTEIL = 0.2          # dieselbe Grenze wie in den anderen Pruefprogramm
 MIN_PUNKTE = 5                # so viele der 5 Pruefungen muessen bestanden sein
 ZUFALL_DURCHLAEUFE = 300
 VERSUCHSBUCH = "versuchsbuch.json"   # liegt neben regeln_freigabe.json, entsteht lokal
-MAX_TAGE_OHNE_PRUEFUNG = 45          # so lange bleibt eine Freigabe stehen, wenn ihre Daten nicht zu laden sind
+MAX_TAGE_OHNE_PRUEFUNG = rg.MAX_TAGE_OHNE_PRUEFUNG   # so lange bleibt eine Freigabe ohne neue Pruefung stehen
+# Grund im Vermerk, wenn eine bisher freigegebene Regel fehlt und KEINE Quelle einen Ausfall gemeldet hat
+OHNE_MELDUNG = "Regel wurde nicht gefunden, keine Quelle hat einen Ausfall gemeldet"
 
 # --- Schlusspruefung auf dem Holdout (alles hier ist VOR dem ersten Blick festgelegt) ---
 TRESOR = "holdout_tresor.json"       # merkt sich jeden Blick in den Holdout (liegt lokal)
@@ -247,33 +255,90 @@ def gesamt_tabelle(ergebnisse: dict) -> pd.DataFrame:
     return pd.DataFrame(zeilen).reindex(columns=spalten).fillna("")
 
 
-def ausgefallene_uebernehmen(ergebnisse: dict, alt: dict, hinweise: list, heute: dt.date) -> tuple[list, list]:
-    """Ein Ausfall (kein Internet, Schluessel oder Datei fehlt) darf keine Freigabe still entziehen.
+def ausgefallene_uebernehmen(ergebnisse: dict, alt: dict, hinweise: list, heute: dt.date,
+                             nicht_pruefbar: dict[str, str] | None = None) -> tuple[list, list]:
+    """Eine Freigabe darf nie still verschwinden, nur weil die Regel diesmal nicht geprueft werden konnte.
 
-    Stand eine Regel bisher als freigegeben in der Liste und konnte in diesem Lauf nicht geladen werden,
-    bleibt ihr alter Eintrag stehen, mit dem Vermerk 'nicht neu geprueft seit ...'. Das gilt hoechstens
-    MAX_TAGE_OHNE_PRUEFUNG Tage. Danach verfaellt die Freigabe: Eine Regel, die sich nicht mehr pruefen
-    laesst, soll nicht ewig handeln duerfen. Regeln, die es im Code nicht mehr gibt, fallen weg wie bisher.
-    Auch das Ergebnis einer Schlusspruefung (Holdout) bleibt so ueber einen Ausfall hinweg erhalten.
+    Stand eine Regel bisher als freigegeben in der Liste und wurde in diesem Lauf NICHT wirklich geprueft,
+    bleibt ihr alter Eintrag stehen, mit dem Vermerk 'nicht neu geprueft seit ...'. Das gilt in drei Faellen:
+      1. Eine Quelle hat einen Ausfall gemeldet (kein Internet, Schluessel, Datei oder ein Kurs fehlt).
+      2. Die Regel fehlt, OHNE dass jemand einen Ausfall gemeldet hat (Sicherheitsnetz: z. B. ein Kurs,
+         den Yahoo nur heute nicht liefert). Gibt es die Regel mit Absicht nicht mehr, nimmt
+         --vergessen sie aus der Liste (siehe vergessen()).
+      3. Die Regel wurde geladen, aber die Pruefung kam nicht zu Ende (nicht_pruefbar: Regelname -> Grund,
+         z. B. Fehler beim Rechnen oder diesmal zu wenig Daten erhalten).
+    Der Vermerk gilt hoechstens MAX_TAGE_OHNE_PRUEFUNG Tage ab dem ERSTEN Lauf, der die Regel nicht pruefen
+    konnte. Danach verfaellt die Freigabe: Eine Regel, die sich nicht mehr pruefen laesst, soll nicht ewig
+    handeln duerfen. Auch das Ergebnis einer Schlusspruefung (Holdout) bleibt so erhalten.
     Traegt die Eintraege in 'ergebnisse' ein. Rueckgabe: (behalten, verfallen), die Namen fuer den Bericht."""
+    nicht_pruefbar = nicht_pruefbar or {}
     behalten, verfallen = [], []
     for name, e in alt.get("regeln", {}).items():
-        if name in ergebnisse or not (e.get("freigegeben") or e.get("holdout")):
+        if not (e.get("freigegeben") or e.get("holdout")):
             continue
-        grund = next((h.grund for h in hinweise if h.bereich == e.get("bereich") and (
-            h.ausfall == "bereich" or (h.ausfall == "regel" and h.regeln == name))), None)
-        if grund is None:                            # kein Ausfall: Die Regel gibt es einfach nicht mehr
+        if name in ergebnisse:
+            if not (e.get("freigegeben") and name in nicht_pruefbar):
+                continue                             # wurde in diesem Lauf wirklich neu geprueft
+            grund = nicht_pruefbar[name]
+        elif e.get("entfernt_am"):                   # mit --vergessen bewusst aus der Liste genommen
+            if e.get("holdout"):                     # nur die Schlusspruefung bleibt als Sperre stehen
+                ergebnisse[name] = e
             continue
+        else:
+            grund = next((h.grund for h in hinweise if h.bereich == e.get("bereich") and (
+                h.ausfall == "bereich" or (h.ausfall == "regel" and h.regeln == name))), OHNE_MELDUNG)
         seit = e.get("nicht_neu_geprueft_seit") or str(heute)
         basis = str(e.get("urteil", "")).split(" | nicht neu geprueft")[0]
         neu = {**e, "nicht_neu_geprueft_seit": seit, "urteil": f"{basis} | nicht neu geprueft seit {seit} ({grund})"}
-        if e.get("freigegeben") and (heute - dt.date.fromisoformat(seit)).days > MAX_TAGE_OHNE_PRUEFUNG:
+        tage = rg.tage_seit(seit, heute)
+        if e.get("freigegeben") and (tage is None or tage > MAX_TAGE_OHNE_PRUEFUNG):
             neu.update(freigegeben=False, urteil=f"{basis} | nicht neu geprueft seit {seit}: Freigabe verfallen")
             verfallen.append(name)
         elif e.get("freigegeben"):
             behalten.append(name)
         ergebnisse[name] = neu
     return behalten, verfallen
+
+
+def vergessen(name: str, demo: bool = False) -> dict | None:
+    """Eine Regel, die es mit Absicht nicht mehr gibt, aus der Freigabe-Liste nehmen (--vergessen).
+
+    Wozu: Fehlt eine bisher freigegebene Regel, haelt der Gesamt-Lauf ihre Freigabe bis zu 45 Tage fest
+    (es koennte ja nur ein Ausfall sein), und abends ist ihr Markt so lange 'unklar'. Hast du die Regel
+    selbst entfernt oder umbenannt, beendest du das hiermit sofort. Die Freigabe ist dann weg: Abends
+    gilt fuer ihren Markt 'keine freigegebene Regel', eine offene Position wird verkauft.
+    Das Ergebnis einer Schlusspruefung (Holdout) bleibt stehen, eine Sperre laesst sich so nicht loeschen.
+    Rueckgabe: der geaenderte Eintrag, oder None, wenn nichts geaendert wurde."""
+    datei = rg.FREIGABE_DEMO if demo else rg.FREIGABE_DATEI
+    try:
+        liste = rg.freigabe_laden(datei)
+    except ValueError as ex:
+        print(ex)
+        return None
+    e = liste.get("regeln", {}).get(name)
+    if e is None:
+        frei = [n for n, x in liste.get("regeln", {}).items() if x.get("freigegeben")]
+        print(f'"{name}" steht nicht in {datei.name}. Bitte den Namen genau so schreiben wie im Bericht.')
+        print("Freigegeben sind dort: " + (", ".join(frei) if frei else "keine Regel"))
+        return None
+    if e.get("entfernt_am"):
+        print(f'"{name}" wurde schon am {e["entfernt_am"]} entfernt.')
+        return None
+    war_frei = bool(e.get("freigegeben"))
+    heute = str(dt.date.today())
+    basis = str(e.get("urteil", "")).split(" | nicht neu geprueft")[0]
+    e = {**e, "freigegeben": False, "entfernt_am": heute, "urteil": f"{basis} | auf Wunsch entfernt am {heute}"}
+    e.pop("nicht_neu_geprueft_seit", None)
+    liste["regeln"][name] = e
+    v.schreibe_sicher(datei, json.dumps(liste, indent=2, ensure_ascii=False))
+    print(f'"{name}" ist aus der Freigabe-Liste genommen ({datei.name}).')
+    if war_frei:
+        print("Ihre Freigabe ist damit weg. Der naechste Abendlauf verkauft eine offene Position dieser Regel,")
+        print("wenn keine andere freigegebene Regel fuer denselben Markt 'investiert' sagt.")
+    if e.get("holdout"):
+        print("Das Ergebnis ihrer Schlusspruefung (Holdout) bleibt gespeichert.")
+    print("Gibt es die Regel doch noch im Code, prueft der naechste Gesamt-Lauf sie wieder ganz normal.")
+    return e
 
 
 def holdout_blicke(tresor: Path) -> dict[str, dict]:
@@ -440,10 +505,14 @@ def main(argv=None):
     a.add_argument("--zufall", type=int, default=ZUFALL_DURCHLAEUFE, help="Durchlaeufe Zufallstest")
     a.add_argument("--holdout", metavar="REGELNAME",
                    help="Schlusspruefung: den Holdout fuer EINE freigegebene Regel EINMAL oeffnen")
+    a.add_argument("--vergessen", metavar="REGELNAME",
+                   help="eine Regel, die es mit Absicht nicht mehr gibt, aus der Freigabe-Liste nehmen")
     args = a.parse_args(argv)
-    if args.holdout is not None:
-        if args.nur:
-            a.error("--holdout und --nur passen nicht zusammen")
+    if args.holdout is not None or args.vergessen is not None:
+        if args.nur or (args.holdout is not None and args.vergessen is not None):
+            a.error("--holdout, --vergessen und --nur passen nicht zusammen")
+        if args.vergessen is not None:
+            return vergessen(args.vergessen, args.demo)
         return holdout_oeffnen(args.holdout, args.demo)
     bericht.clear()
 
@@ -472,6 +541,7 @@ def main(argv=None):
 
     hypothesen = rg.hypothesen_laden()
     zwischen = {}
+    nicht_pruefbar = {}              # Regelname -> Grund: Die Pruefung kam diesmal nicht zu Ende
     for r in regeln:
         leer = leeres_ergebnis(r)
         eintrag = rg.hypothese_fuer(r.name, hypothesen)
@@ -484,9 +554,12 @@ def main(argv=None):
         try:
             zwischen[r.name] = pruefe(r, buch, args.zufall)
             zwischen[r.name]["hypothese_vorab"] = hypothesen[eintrag]["vorab"]
+            if zwischen[r.name].get("urteil") == "zu wenig Daten":
+                nicht_pruefbar[r.name] = "diesmal zu wenig Daten erhalten"
         except Exception as ex:                      # noqa: BLE001 - eine kaputte Regel stoppt nicht alle
             sag(f"  Fehler: {type(ex).__name__}: {ex}")
             zwischen[r.name] = {**leer, "urteil": f"Fehler: {ex}"}
+            nicht_pruefbar[r.name] = f"Fehler bei der Pruefung: {type(ex).__name__}"
 
     buch.speichern()
     alle_sharpes, gruppen = buch.sharpes(), buch.regeln()
@@ -498,7 +571,7 @@ def main(argv=None):
                   for n, e in zwischen.items()}
     # Bisher freigegeben, diesmal aber nicht ladbar (Ausfall): Der alte Eintrag bleibt vorerst stehen
     behalten, verfallen = ([], []) if teil_lauf else ausgefallene_uebernehmen(
-        ergebnisse, alt, hinweise, dt.date.today())
+        ergebnisse, alt, hinweise, dt.date.today(), nicht_pruefbar)
     # Fruehere Schlusspruefungen gelten weiter: Wer im Holdout durchgefallen ist, bleibt gesperrt.
     # Zwei Quellen (Tresor und alte Freigabe-Liste), damit eine geloeschte Datei die Sperre nicht aufhebt.
     blicke = holdout_blicke(rg.ORDNER / (TRESOR_DEMO if args.demo else TRESOR))
@@ -539,14 +612,25 @@ def main(argv=None):
         if ohne_mt5:
             sag(f"  Freigegeben, aber bei MT5 noch nicht handelbar (Symbole fehlen): {', '.join(ohne_mt5)}")
         if behalten:
-            sag(f"\n  ACHTUNG: Diesmal NICHT neu geprueft, weil die Daten nicht geladen werden konnten: "
-                f"{', '.join(behalten)}")
-            sag(f"  Die Freigabe bleibt vorerst stehen (hoechstens {MAX_TAGE_OHNE_PRUEFUNG} Tage). Bitte Internet, "
-                "Schluessel und Dateien pruefen")
-            sag("  und den Lauf wiederholen. Der Grund steht unten bei 'Was (noch) nicht mitmacht'.")
+            sag(f"\n  ACHTUNG: Diesmal NICHT neu geprueft: {', '.join(behalten)}")
+            for n in behalten:
+                sag(f"    {n}: {ergebnisse[n]['urteil'].split(' | nicht neu geprueft ')[-1]}")
+            sag(f"  Die Freigabe bleibt vorerst stehen (hoechstens {MAX_TAGE_OHNE_PRUEFUNG} Tage ab dem genannten "
+                "Datum). Bitte Internet,")
+            sag("  Schluessel und Dateien pruefen und den Lauf wiederholen.")
+            sag("  Gibt es eine dieser Regeln mit Absicht nicht mehr:  python regeln_pruefen.py --vergessen "
+                '"Regelname"')
         if verfallen:
             sag(f"\n  ACHTUNG: Freigabe verfallen, weil die Regel seit ueber {MAX_TAGE_OHNE_PRUEFUNG} Tagen nicht "
                 f"mehr geprueft werden konnte: {', '.join(verfallen)}")
+        verloren = [n for n, e in alt.get("regeln", {}).items() if e.get("freigegeben") and n not in verfallen
+                    and not ergebnisse.get(n, {}).get("freigegeben")]
+        if verloren and not args.demo:
+            sag("\n  ACHTUNG: Freigabe verloren seit dem letzten Gesamt-Lauf:")
+            for n in verloren:
+                sag(f"    {n}: {ergebnisse.get(n, {}).get('urteil', 'steht nicht mehr in der Liste')}")
+            sag("  Der naechste Abendlauf verkauft eine offene Position, wenn fuer ihren Markt keine andere "
+                "freigegebene Regel 'investiert' sagt.")
 
     ueberschrift("Was (noch) nicht mitmacht")
     for h in hinweise:

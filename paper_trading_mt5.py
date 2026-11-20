@@ -208,6 +208,16 @@ def regel_entscheidungen(symbole: list[str]) -> tuple[dict, list[dict]]:
         freigabe = {}
     else:
         print(f"  Freigabe-Liste vom {freigabe.get('geprueft_am', '?')}")
+        alter = rg.tage_seit(freigabe.get("geprueft_am"))
+        if alter is not None and alter > rg.WARN_ALTER_FREIGABE_TAGE:
+            print(f"  HINWEIS: Die Freigabe-Liste ist {alter} Tage alt. Bitte neu pruefen:  python regeln_pruefen.py")
+        # Eine Freigabe, die nur stehen blieb, weil die Regel nicht pruefbar war, verfaellt nach 45 Tagen -
+        # auch wenn seither kein Gesamt-Lauf mehr lief
+        freigabe, verfallen = rg.freigabe_heute(freigabe)
+        if verfallen:
+            print(f"  ACHTUNG: Freigabe verfallen (seit ueber {rg.MAX_TAGE_OHNE_PRUEFUNG} Tagen nicht neu geprueft): "
+                  f"{', '.join(verfallen)}")
+            print("           Diese Regeln stimmen nicht mehr mit. Neu pruefen:  python regeln_pruefen.py")
     regeln, hinweise = rg.sammeln()
     for h in hinweise:
         if h.regeln == "alle":                       # ein ganzer Bereich konnte nicht geladen werden
@@ -334,7 +344,8 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
             status[s] = f"{lage} -> kein Einstieg"
             continue
         if s in ausgestoppt:
-            status[s] = f"{lage} -> kein Einstieg, wurde ausgestoppt (erst wieder, nachdem die Regeln einmal 'raus' sagten)"
+            status[s] = (f"{lage} -> kein Einstieg, wurde ausgestoppt (erst wieder, nachdem die Regeln einmal "
+                         "'raus' sagten)")
             continue
 
         # Einstieg: Vorschlag an die Risiko-Schicht
