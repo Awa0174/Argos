@@ -460,9 +460,21 @@ def _bleibt_zu(grund: str) -> None:
     sag("  Es wurde nichts gerechnet und nichts gespeichert.")
 
 
-def _holdout_zeigen(h: dict, vergleich: str, warnungen: list[str], demo: bool, gespeichert: str) -> None:
+def uebungsregel(name: str, demo: bool) -> bool:
+    """Handelt 'name' auch OHNE Freigabe weiter mit Spielgeld (siehe regeln.UEBUNGSREGELN)? Die kuenstliche
+    Liste eines Demo-Laufs handelt nie, dort gibt es also keine Uebungsregel."""
+    return name in rg.UEBUNGSREGELN and not demo
+
+
+UEBUNG_TROTZDEM = ["Sie ist aber als Uebungsregel eingetragen (regeln.UEBUNGSREGELN) und handelt deshalb weiter",
+                   "mit Spielgeld auf dem Demokonto: als Uebung, nicht als gepruefte Regel."]
+
+
+def _holdout_zeigen(h: dict, vergleich: str, warnungen: list[str], demo: bool, gespeichert: str,
+                    uebung: bool = False) -> None:
     """Ergebnis einer Schlusspruefung anzeigen und an holdout_bericht.txt anhaengen. Das passiert immer
-    ZULETZT: Erst wenn Tresor und Freigabe-Liste stimmen, bekommt jemand das Ergebnis zu sehen."""
+    ZULETZT: Erst wenn Tresor und Freigabe-Liste stimmen, bekommt jemand das Ergebnis zu sehen.
+    uebung: Die Regel ist eine Uebungsregel. Dann stimmt "bleibt gesperrt" nicht ganz, und das wird gesagt."""
     sag(f"\n  ERGEBNIS: Sharpe im Holdout {h['sharpe']:.2f} (noetig waren mehr als 0 und mindestens "
         f"{h['noetig']:.2f})  ->  {'BESTANDEN' if h['bestanden'] else 'NICHT BESTANDEN'}")
     sag(f"            Rendite pro Jahr {h['cagr']:+.1%}, groesster Rueckgang {h['maxdd']:.1%}.   {vergleich}")
@@ -470,7 +482,13 @@ def _holdout_zeigen(h: dict, vergleich: str, warnungen: list[str], demo: bool, g
         sag("  Die Regel bleibt freigegeben. Das ist KEIN Gewinnversprechen: Es heisst nur, dass sie auch auf")
         sag("  Daten, die beim Bauen und Pruefen niemand gesehen hat, nicht zusammengebrochen ist.")
     else:
-        sag("  Die Regel verliert ihre Freigabe und bleibt gesperrt. Im Schattenbetrieb schreibt sie weiter mit.")
+        if uebung:
+            sag("  Die Regel verliert ihre Freigabe: Als gepruefte Regel zaehlt sie nicht mehr.")
+            for zeile in UEBUNG_TROTZDEM:
+                sag(f"  {zeile}")
+            sag("  Soll sie auch das nicht mehr, nimm ihren Namen in regeln.py aus UEBUNGSREGELN.")
+        else:
+            sag("  Die Regel verliert ihre Freigabe und bleibt gesperrt. Im Schattenbetrieb schreibt sie weiter mit.")
         sag("  Bitte jetzt NICHT an der Regel drehen und noch einmal schauen: Dann waere der Holdout nur noch")
         sag("  eine weitere Stellschraube. Ehrlich ist ab hier nur noch neue Zeit (python schatten_auswerten.py).")
     for w in warnungen:
@@ -539,7 +557,8 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
         sag(f"  Der Holdout wurde fuer diese Regel schon am {blick['am']} geoeffnet. Das Ergebnis stand im Tresor,")
         sag(f"  fehlte aber in {datei.name}: Der Lauf damals ist vor dem zweiten Speichern abgebrochen.")
         sag("  Es ist jetzt nachgetragen. Gerechnet wurde nichts neu.")
-        _holdout_zeigen(blick, f"Sharpe des Vergleichs: {blick['sharpe_vergleich']:.2f}.", [], demo, datei.name)
+        _holdout_zeigen(blick, f"Sharpe des Vergleichs: {blick['sharpe_vergleich']:.2f}.", [], demo, datei.name,
+                        uebung=uebungsregel(name, demo))
         return blick
     frueher = blick or e.get("holdout")
     if frueher:
@@ -630,6 +649,10 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
     sag("                Auch diese Pruefung kann also eine gute Regel ablehnen oder eine schlechte durchlassen.")
     sag("  Folgen:       Faellt die Regel durch, verliert sie die Freigabe und bleibt gesperrt.")
     sag("                Das geht nur EINMAL. Danach ist der Holdout fuer diese Regel verbraucht.")
+    if uebungsregel(name, demo):
+        sag("  Uebungsregel: Faellt sie durch, zaehlt sie nicht mehr als gepruefte Regel.")
+        for zeile in UEBUNG_TROTZDEM:
+            sag(f"                {zeile}")
     if name in HOLDOUT_SCHON_GESEHEN and not demo:
         sag(f"  Nicht blind:  Vor dem 20.11.2026 war dieser Holdout schon zu sehen: {HOLDOUT_SCHON_GESEHEN[name]}.")
         sag("                Das Ergebnis zaehlt deshalb weniger als bei einer Regel, deren Holdout niemand kannte.")
@@ -680,7 +703,8 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
     holdout_eintragen(freigabe["regeln"][name], h)
     v.schreibe_sicher(datei, json.dumps(freigabe, indent=2, ensure_ascii=False))     # ... dann die Liste
     _holdout_zeigen(h, f"Zum Vergleich {vergleich_name}: Sharpe {kh['Sharpe']:.2f}, Rendite pro Jahr "
-                       f"{kh['CAGR']:+.1%}.", warnungen, demo, f"{tresor.name}, {datei.name}")
+                       f"{kh['CAGR']:+.1%}.", warnungen, demo, f"{tresor.name}, {datei.name}",
+                    uebung=uebungsregel(name, demo))
     return h
 
 

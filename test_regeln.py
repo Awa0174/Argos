@@ -1667,6 +1667,37 @@ class TestHoldoutTuer(unittest.TestCase):
         self.assertIn("Holdout NICHT bestanden", e["urteil"])
         self.assertNotIn("FREIGEGEBEN", e["urteil"])
 
+    def test_uebungsregel_erfaehrt_dass_sie_nach_dem_durchfallen_weiter_uebt(self):
+        """Fund der dritten Gegenpruefung: Fuer die Uebungsregel stand an der Tuer "bleibt gesperrt", obwohl
+        sie nach einem Durchfallen weiter mit Spielgeld handelt (regeln.UEBUNGSREGELN)."""
+        self.freigabe(sharpe_test=1.4)                           # noetig 0,70: Die Regel faellt durch
+        vorher = []                                              # was VOR der Bestaetigung an der Tuer steht
+
+        def tippen(frage):
+            vorher.extend(rp.bericht)
+            return "OEFFNEN"
+        with mock.patch.object(rg, "UEBUNGSREGELN", {self.NAME}):
+            h = rp.holdout_oeffnen(self.NAME, eingabe=tippen)
+            danach = "\n".join(rp.bericht[len(vorher):])
+            self.assertFalse(h["bestanden"])
+            self.assertIn("Uebungsregel: Faellt sie durch", "\n".join(vorher))
+            self.assertIn("handelt deshalb weiter", "\n".join(vorher))
+            self.assertIn("als Uebung, nicht als gepruefte Regel", danach)
+            self.assertNotIn("bleibt gesperrt. Im Schattenbetrieb", danach)
+            self.assertFalse(self.gespeichert()["freigegeben"])              # die Freigabe ist trotzdem weg
+            # und die Regel-Zentrale sieht es genauso: keine gepruefte Regel mehr, nur noch Uebung
+            stimme = rg.stimmen_heute(rg.sammeln()[0], rg.freigabe_laden(self.d / "f.json"),
+                                      heute=self.kurse["GLD"].index[-1])[0]
+            self.assertEqual((stimme["geprueft"], stimme["uebung"], stimme["freigegeben"]), (False, True, True))
+
+    def test_gewoehnliche_regel_bekommt_keinen_uebungs_hinweis(self):
+        self.freigabe(sharpe_test=1.4)
+        self.assertNotIn(self.NAME, rg.UEBUNGSREGELN)
+        self.assertFalse(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")["bestanden"])
+        text = "\n".join(rp.bericht)
+        self.assertNotIn("Uebungsregel", text)
+        self.assertIn("verliert ihre Freigabe und bleibt gesperrt", text)
+
     def test_negativer_sharpe_faellt_immer_durch(self):
         self.regeln_setzen(seed=7)                               # hier ist der Sharpe im Holdout leicht negativ
         self.assertLess(v.sharpe(self.erwartet()[1]), 0)
