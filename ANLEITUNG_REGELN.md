@@ -161,6 +161,11 @@ Alle Rückrechnungen haben eine Schwäche: Die Vergangenheit war beim Bauen der 
 - Ein paar Wochen sagen nichts. Nach einem Vierteljahr liegt die Unsicherheit des Sharpe bei etwa plus/minus 4. Die Tabelle zeigt die Unsicherheit immer mit an.
 - Brauchbar wird die Auswertung frühestens nach einem Jahr. Bis dahin bitte keine Regel wegen dieser Tabelle ändern.
 - Voraussetzung: Der tägliche Lauf muss wirklich jeden Handelstag laufen. Ohne ihn entsteht `regeln_stimmen.csv` nicht.
+- Gezählt werden nur Tage, die durch Einträge gedeckt sind. Schreibt eine Regel nicht mehr mit (umbenannt, entfernt, Datenquelle dauerhaft weg), endet ihre Auswertung am letzten Eintrag, und in der Spalte „Hinweis“ steht „seit TT.MM.JJJJ kein Eintrag mehr“. Bei einer Korb-Regel gilt das schon, wenn nur einer ihrer Märkte verstummt. Bis zum 20.11.2026 lief die letzte Stimme endlos weiter und sah aus wie ein Ergebnis der Regel.
+- Die Warnung „zu kurz“ am Ende richtet sich nach den Regeln, die noch mitschreiben. Schreibt gar keine Regel mehr mit, steht dort die Frage, ob der tägliche Lauf noch läuft.
+- Die Unsicherheit war bis zum 20.11.2026 falsch gerechnet: Bei einem großen gemessenen Sharpe war der Bereich bis zu dreimal zu breit. Jetzt stimmt die Formel mit einer Simulation überein. Sie nimmt an, dass die Tage voneinander unabhängig sind. Bei echten Kursen ist der Bereich eher noch etwas breiter.
+- `regeln_stimmen.csv` bitte in Excel nur ansehen, nie speichern (siehe `ANLEITUNG_PAPER_TRADING.md`). Zeilen, die das Programm nicht sicher lesen kann, lässt es weg und nennt ihre Zahl oben im Bericht. Es rät nie.
+- Gab es an einem Tag mehrere Läufe, zählt der letzte. Der Bericht vergleicht mit ETF-Kursen zur nächsten Eröffnung und mit Modell-Kosten. Der Handel mit Spielgeld läuft dagegen abends über MT5 mit Risiko-Schicht und Stops. Die beiden Ergebnisse sind deshalb nicht gleich.
 
 ## Die Schlussprüfung: der Holdout, einmal und nur über eine Tür
 
