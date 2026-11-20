@@ -269,6 +269,15 @@ def parameter_gitter(**werte) -> list[dict]:
 
 
 @dataclass
+class Uebertragung:
+    """Antwort auf: Haelt eine Regel AUSSERHALB der Jahre, in denen ihr Parameter gewaehlt wurde?"""
+    training: float              # Mittel der Trainings-Sharpes des jeweils gewaehlten Parameters
+    test: float                  # Jahres-Sharpe ALLER Testjahre am Stueck
+    bestanden: bool
+    text: str                    # kurze Begruendung fuer den Bericht
+
+
+@dataclass
 class WalkForwardErgebnis:
     tabelle: pd.DataFrame                  # eine Zeile pro Fenster
     oos_renditen: pd.Series                # alle Testfenster aneinandergehaengt
@@ -277,9 +286,37 @@ class WalkForwardErgebnis:
 
     @property
     def effizienz(self) -> float:
-        """OOS-Sharpe / In-Sample-Sharpe. Unter ca. 0,5: starke Ueberanpassung."""
+        """OOS-Sharpe / In-Sample-Sharpe. Unter ca. 0,5: starke Ueberanpassung.
+
+        ACHTUNG, bekannte Schwaechen (deshalb gibt es uebertragung()):
+          - Ist der Trainings-Sharpe fast null, wird durch fast null geteilt: Es kommen riesige
+            Werte heraus (z. B. 5,16), obwohl die Regel im Training gar nichts konnte.
+          - Gemittelt werden die Sharpes EINZELNER Testjahre. Bei Regeln, die selten investiert
+            sind, ist so ein Jahreswert 0 oder zufaellig riesig - das Mittel sagt dann wenig."""
         is_s = self.tabelle["Sharpe_Training"].mean()
         return float(self.tabelle["Sharpe_Test"].mean() / is_s) if is_s > 0 else float("nan")
+
+    def uebertragung(self, mindest_training: float = 0.25, anteil: float = 0.5) -> Uebertragung:
+        """Die robuste Fassung der Walk-Forward-Pruefung (ersetzt 'effizienz >= 0,5').
+
+        training = Mittel der Trainings-Sharpes des jeweils gewaehlten Parameters (wie bisher)
+        test     = Jahres-Sharpe der ANEINANDERGEHAENGTEN Testjahre (eine Zahl ueber alles)
+        Bestanden nur, wenn BEIDES stimmt:
+          1. training >= mindest_training: Im Training gab es ueberhaupt einen Vorteil.
+             (Ohne Vorteil im Training gibt es nichts, das sich uebertragen koennte.)
+          2. test >= anteil * training: Davon bleibt in den Testjahren mindestens die Haelfte.
+        Nur sinnvoll mit dem Standard-Ziel von walk_forward (ziel=sharpe)."""
+        training = float(self.tabelle["Sharpe_Training"].mean())
+        test = sharpe(self.oos_renditen)
+        if not training >= mindest_training:             # faengt auch nan ab
+            return Uebertragung(training, test, False,
+                                f"im Training kein nennenswerter Vorteil (unter {mindest_training:.2f})")
+        if test >= anteil * training:
+            return Uebertragung(training, test, True,
+                                f"haelt: {test / training:.0%} des Trainings-Sharpe bleiben uebrig")
+        return Uebertragung(training, test, False,
+                            f"haelt nicht: nur {test / training:.0%} des Trainings-Sharpe bleiben uebrig"
+                            if test > 0 else "haelt nicht: in den Testjahren kein Gewinn")
 
     @property
     def parameter_stabil(self) -> bool:

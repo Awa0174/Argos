@@ -167,6 +167,10 @@ class TestPruefen(unittest.TestCase):
             self.assertEqual(set(e["pruefungen"]), {"walk_forward", "doppelte_kosten", "besser_als_halten",
                                                    "timing_kein_zufall", "deflated_sharpe"})
             self.assertEqual(e["freigegeben"], e["punkte"] >= rp.MIN_PUNKTE)
+            # Pruefung 1 richtet sich nach der robusten Walk-Forward-Kennzahl (uebertragung)
+            self.assertEqual(e["pruefungen"]["walk_forward"], e["werte"]["wf_bestanden"])
+            self.assertIn("wf_training", e["werte"])
+            self.assertIn("wf_test", e["werte"])
 
     def test_blick_in_die_zukunft_faellt_durch(self):
         kurse = demo_daten(["GLD"], "2005-01-03", tage=3000, seed=4)

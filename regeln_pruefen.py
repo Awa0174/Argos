@@ -8,7 +8,8 @@ Start (aus trading_ki, mit aktivierter .venv):
   python regeln_pruefen.py --nur Gold-Signale Grundregel     nur diese Bereiche (Namen siehe regeln.QUELLEN)
 
 Fuer JEDE Regel dieselben fuenf Pruefungen (nur auf den Entwicklungsdaten, der Holdout bleibt zu):
-  1  Walk-Forward-Effizienz >= 0,5           (12: haelt die Regel ausserhalb der Lernjahre?)
+  1  Walk-Forward haelt                       (12: Vorteil im Training UND in den Testjahren bleibt
+                                                  mindestens die Haelfte davon uebrig)
   2  Sharpe > 0 bei doppelten Kosten         (14: ueberlebt sie teurere Ausfuehrung?)
   3  besser als den Wert einfach zu halten   (15: lohnt sich der Aufwand?)
   4  Timing besser als Zufall, p < 0,05      (19: steckt der Gewinn im Timing oder nur im Markt?)
@@ -79,8 +80,10 @@ def pruefe(regel: rg.Regel, alle_sharpes: list[float], zufall_laeufe: int) -> di
     alle_sharpes.extend(v.sharpe(r.loc[index[regel.vorlauf]:]) for r in wf.renditen_je_param.values())
     von, bis = oos.index[0], oos.index[-1]
     params = json.loads(wf.tabelle["bester_Param"].iloc[-1])
+    ueb = wf.uebertragung()
     sag(f"  12 Walk-Forward {von.date()} bis {bis.date()} ({training} Jahre lernen, 1 testen): "
-        f"Effizienz {wf.effizienz:.2f}, zuletzt gewaehlt {params}")
+        f"Sharpe im Training {ueb.training:.2f}, in den Testjahren {ueb.test:.2f} -> {ueb.text}")
+    sag(f"     zuletzt gewaehlt {params}")
 
     stress = v.kosten_stresstest(regel.strategie, entw, regel.standard, KOSTEN, faktoren=(1, 2))
     kosten2 = float(stress.loc["Kosten x2", "Sharpe"])
@@ -98,7 +101,8 @@ def pruefe(regel: rg.Regel, alle_sharpes: list[float], zufall_laeufe: int) -> di
     sag(f"     Investiert an {(g_std[regel.ziel] > 0).mean():.0%} der Tage")
 
     return {**ergebnis, "params": params, "_oos": oos,
-            "werte": {"wf_effizienz": round(float(wf.effizienz), 3), "sharpe_kosten_x2": round(kosten2, 3),
+            "werte": {"wf_training": round(ueb.training, 3), "wf_test": round(ueb.test, 3),
+                      "wf_bestanden": ueb.bestanden, "sharpe_kosten_x2": round(kosten2, 3),
                       "sharpe_oos": round(float(k_oos["Sharpe"]), 3),
                       "sharpe_halten": round(float(k_halten["Sharpe"]), 3),
                       "cagr_oos": round(float(k_oos["CAGR"]), 4), "maxdd_oos": round(float(k_oos["MaxDD"]), 4),
@@ -111,7 +115,7 @@ def urteil(e: dict, alle_sharpes: list[float]) -> dict:
     dsr = v.deflated_sharpe(e["_oos"], alle_sharpes)
     w["deflated_p"] = round(float(dsr.p_wert), 4)
     pruefungen = {
-        "walk_forward": bool(w["wf_effizienz"] >= 0.5),
+        "walk_forward": bool(w["wf_bestanden"]),
         "doppelte_kosten": bool(w["sharpe_kosten_x2"] > 0),
         "besser_als_halten": bool(w["sharpe_oos"] > w["sharpe_halten"]),
         "timing_kein_zufall": bool(w["zufall_p"] < 0.05),

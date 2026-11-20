@@ -20,7 +20,7 @@ Jetzt gibt es eine **Regel-Zentrale** (`regeln.py`). Sie sammelt alle Regeln, di
 
 1. **Prüfen** (etwa einmal im Monat):
    `python regeln_pruefen.py`
-   Jede Regel muss fünf Prüfungen bestehen: Walk-Forward, doppelte Kosten, besser als Halten, Timing besser als Zufall, Deflated Sharpe. Das Ergebnis steht in `regeln_freigabe.json` und `regeln_bericht.txt`.
+   Jede Regel muss fünf Prüfungen bestehen: Walk-Forward, doppelte Kosten, besser als Halten, Timing besser als Zufall, Deflated Sharpe (genau erklärt weiter unten). Das Ergebnis steht in `regeln_freigabe.json` und `regeln_bericht.txt`.
 2. **Handeln** (jeden Abend):
    `python paper_trading_mt5.py` (Trockenlauf) oder `python paper_trading_mt5.py --handeln`.
    - Nur **freigegebene** Regeln stimmen ab. Sagt die Mehrheit „investiert“, wird gekauft oder gehalten.
@@ -29,6 +29,31 @@ Jetzt gibt es eine **Regel-Zentrale** (`regeln.py`). Sie sammelt alle Regeln, di
    - Alle anderen Regeln rechnen trotzdem mit und landen in `regeln_stimmen.csv` (Schattenbetrieb). So siehst du später, ob eine Regel gut gelegen hätte.
 
 Gehandelt werden kann nur, was ein MT5-Symbol hat: Gold-Regeln (GLD) als `XAUUSD`, US-Aktien-Regeln (SPY) als `US500`. Regeln für Öl, Erdgas, Mais oder Fracht werden geprüft, aber noch nicht gehandelt. Neue Zuordnungen kommen in `MT5_SYMBOL` in `regeln.py`.
+
+## Die fünf Prüfungen
+
+Alle Prüfungen laufen nur auf den Entwicklungsdaten. Die letzten 20 % der Zeit (der Holdout, also der weggeschlossene Rest) bleiben zu.
+
+| Nr. | Prüfung | Bestanden, wenn |
+|---|---|---|
+| 1 | Walk-Forward hält | Sharpe im Training mindestens 0,25 **und** in den Testjahren bleibt mindestens die Hälfte davon übrig |
+| 2 | Doppelte Kosten | Sharpe bleibt über 0, wenn alle Kosten doppelt so hoch sind |
+| 3 | Besser als Halten | Sharpe der Regel in den Testjahren höher als „einfach kaufen und liegen lassen“ |
+| 4 | Timing besser als Zufall | weniger als 5 % der zufällig verschobenen Versionen sind gleich gut oder besser |
+| 5 | Deflated Sharpe | Ergebnis ist auch dann noch auffällig, wenn man alle getesteten Varianten mitzählt |
+
+Sharpe ist die Rendite geteilt durch die Schwankung, auf ein Jahr gerechnet. Walk-Forward heißt: auf einigen Jahren den besten Parameter suchen (Training), im Jahr danach unverändert testen, dann ein Jahr weiterrücken.
+
+### Prüfung 1 wurde am 20.11.2026 repariert
+
+Vorher wurde gerechnet: Mittel der Sharpes der einzelnen Testjahre geteilt durch das Mittel der Trainings-Sharpes, bestanden ab 0,5. Das hatte zwei Fehler:
+
+- War der Trainings-Sharpe fast null, wurde durch fast null geteilt. Dann kamen Werte wie 5,16 heraus, obwohl die Regel schon im Training nichts konnte.
+- Regeln, die selten investiert sind, haben in vielen Testjahren den Sharpe 0 und in einzelnen Jahren riesige Werte. Das Mittel solcher Jahreswerte sagt wenig.
+
+Jetzt zählt: Der Trainings-Sharpe muss mindestens 0,25 sein. Und der Sharpe über **alle Testjahre am Stück** muss mindestens halb so hoch sein wie der Trainings-Sharpe. Im Bericht steht dazu ein Satz, zum Beispiel „hält: 70 % des Trainings-Sharpe bleiben übrig“ oder „im Training kein nennenswerter Vorteil“.
+
+Ehrlich dazu: Die neue Rechnung wurde festgelegt, bevor die neuen Werte der 15 Regeln bekannt waren. Sie kann einzelne Punkte in beide Richtungen verschieben. In einer Simulation mit 2000 künstlichen Regeln je Fall lässt sie weniger Zufallsregeln durch (5,5 % statt 15,4 % bei einer Regel ohne Parameter-Auswahl) und erkennt echte Vorteile öfter (66,6 % statt 57,3 % bei wahrem Sharpe 0,5 und sechs Varianten). Sie ist nicht in jedem Fall strenger: Bei neun Varianten kommen etwas mehr Zufallsregeln durch (7,0 % statt 5,2 %), bei Regeln, die nur an 1 % der Tage investiert sind, ebenfalls (6,2 % statt 1,6 %). Gegen solche Zufallstreffer gibt es die Prüfungen 4 und 5.
 
 ## Wichtig
 

@@ -105,6 +105,65 @@ class TestWalkForward(unittest.TestCase):     # 12
             v.walk_forward(lambda p: pd.Series(0.0, index=index), [{}], index)
 
 
+def _wf_ergebnis(training, test_renditen):
+    """Kleines Walk-Forward-Ergebnis von Hand: Trainings-Sharpes je Fenster + alle Test-Renditen."""
+    index = pd.bdate_range("2012-01-02", periods=len(test_renditen))
+    oos = pd.Series(test_renditen, index=index)
+    je_fenster = [v.sharpe(oos.iloc[i:i + 252]) for i in range(0, len(oos), 252)][:len(training)]
+    tabelle = pd.DataFrame({"bester_Param": "{}", "Sharpe_Training": training, "Sharpe_Test": je_fenster})
+    return v.WalkForwardErgebnis(tabelle, oos, {}, 1)
+
+
+class TestUebertragung(unittest.TestCase):    # 12, robuste Fassung der Walk-Forward-Pruefung
+    def setUp(self):
+        rng = np.random.default_rng(5)
+        self.gut = rng.normal(0.0008, 0.01, 252 * 4)          # Test-Sharpe deutlich ueber 0
+        self.null = rng.normal(0.0, 0.01, 252 * 4) - 0.0002   # in den Testjahren kein Gewinn
+
+    def test_vorteil_bleibt_erhalten(self):
+        wf = _wf_ergebnis([1.0, 1.2, 0.9, 1.1], self.gut)
+        u = wf.uebertragung()
+        self.assertAlmostEqual(u.training, 1.05)
+        self.assertAlmostEqual(u.test, v.sharpe(wf.oos_renditen))
+        self.assertGreater(u.test, 0.5 * u.training)
+        self.assertTrue(u.bestanden)
+        self.assertIn("haelt:", u.text)
+
+    def test_vorteil_verschwindet_im_test(self):
+        u = _wf_ergebnis([1.0, 1.2, 0.9, 1.1], self.null).uebertragung()
+        self.assertFalse(u.bestanden)
+        self.assertIn("haelt nicht", u.text)
+
+    def test_fast_null_im_training_besteht_nicht_mehr(self):
+        # Der alte Fehler: Training fast null -> Quotient riesig -> "bestanden", obwohl die Regel
+        # im Training gar nichts konnte.
+        wf = _wf_ergebnis([0.05, -0.02, 0.03, 0.02], self.gut)
+        self.assertGreater(wf.effizienz, 0.5)                 # alte Kennzahl: sieht glaenzend aus
+        u = wf.uebertragung()
+        self.assertFalse(u.bestanden)
+        self.assertIn("kein nennenswerter Vorteil", u.text)
+
+    def test_negatives_training_besteht_nicht(self):
+        wf = _wf_ergebnis([-0.5, -0.2, 0.1, -0.3], self.gut)
+        self.assertTrue(np.isnan(wf.effizienz))               # alte Kennzahl: gar keine Zahl
+        self.assertFalse(wf.uebertragung().bestanden)
+
+    def test_selten_investiert_zaehlt_als_ganzes(self):
+        # Regel, die nur im dritten Testjahr investiert war: Die Jahres-Sharpes sind 0, 0, hoch, 0.
+        # Gemessen wird der Sharpe ueber ALLE Testjahre am Stueck, nicht das Mittel der Jahreswerte.
+        r = np.zeros(252 * 4)
+        r[600:640] = np.random.default_rng(1).normal(0.004, 0.01, 40)
+        wf = _wf_ergebnis([0.6, 0.6, 0.6, 0.6], r)
+        u = wf.uebertragung()
+        self.assertAlmostEqual(u.test, v.sharpe(pd.Series(r)))
+        self.assertNotAlmostEqual(u.test, wf.tabelle["Sharpe_Test"].mean(), places=2)
+
+    def test_grenzen_sind_einstellbar(self):
+        wf = _wf_ergebnis([0.2, 0.2, 0.2, 0.2], self.gut)
+        self.assertFalse(wf.uebertragung().bestanden)                       # unter 0,25
+        self.assertTrue(wf.uebertragung(mindest_training=0.1).bestanden)
+
+
 class TestMonteCarlo(unittest.TestCase):      # 13
     def test_nur_gewinntage_keine_verluste(self):
         r = pd.Series(0.001, index=pd.bdate_range("2010-01-01", periods=500))
