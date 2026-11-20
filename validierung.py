@@ -620,23 +620,25 @@ def erwartetes_maximum(sharpes_aller_versuche: list[float], gruppen: list | None
     im Schnitt, wenn KEINER einen echten Vorteil hat. Haengt ab von der Zahl der Versuche und
     davon, wie weit ihre Sharpes auseinanderliegen. Bei 0 oder 1 Versuch: 0.
 
-    Zwei Schutzregeln, damit ZUSAETZLICHE Versuche die Huerde nicht druecken koennen:
-      1. Varianten, die nie investiert waren (Sharpe genau 0), zaehlen als Versuch mit, gehen aber
-         nicht in die Streuung ein. Sonst rechnen viele Nullen die Streuung klein.
-      2. gruppen (je Variante der Name ihrer Regel): Die Streuung wird zusaetzlich ZWISCHEN den
-         Regeln gemessen (Mittelwert je Regel), und es zaehlt die groessere der beiden. Sonst kann
-         ein grosses Gitter fast gleicher Varianten einer einzigen Regel die Streuung verwaessern.
-    Ohne Nullen und ohne gruppen ist das genau die Formel von Bailey & Lopez de Prado."""
+    Die Streuung wird auf drei Arten gemessen, und es zaehlt die GROESSTE. So koennen zusaetzliche
+    Versuche die Huerde nicht druecken, und sie ist nie niedriger als nach der einfachen Formel:
+      1. ueber alle Varianten (die Formel von Bailey & Lopez de Prado),
+      2. nur ueber Varianten, die je investiert waren. Wer nie investiert war, hat Sharpe genau 0.
+         Viele solche Nullen wuerden die Streuung sonst kleinrechnen. Als Versuch zaehlen sie mit.
+      3. mit gruppen (je Variante der Name ihrer Regel): ZWISCHEN den Regeln (Mittelwert je Regel).
+         Sonst kann ein grosses Gitter fast gleicher Varianten EINER Regel die Streuung verwaessern."""
     x = np.asarray(sharpes_aller_versuche, dtype=float)
     n = len(x)
-    gehandelt = x != 0.0
-    if n <= 1 or gehandelt.sum() <= 1:
+    if n <= 1:
         return 0.0
-    streuung = float(np.std(x[gehandelt], ddof=1))
-    if gruppen is not None:
-        je_regel = pd.Series(x[gehandelt]).groupby(np.asarray(gruppen, dtype=object)[gehandelt]).mean()
-        if len(je_regel) > 1:
-            streuung = max(streuung, float(je_regel.std(ddof=1)))
+    gehandelt = x != 0.0
+    streuung = float(np.std(x, ddof=1))
+    if gehandelt.sum() > 1:
+        streuung = max(streuung, float(np.std(x[gehandelt], ddof=1)))
+        if gruppen is not None:
+            je_regel = pd.Series(x[gehandelt]).groupby(np.asarray(gruppen, dtype=object)[gehandelt]).mean()
+            if len(je_regel) > 1:
+                streuung = max(streuung, float(je_regel.std(ddof=1)))
     gamma = 0.5772156649                                      # Euler-Mascheroni-Konstante
     return streuung * ((1 - gamma) * _N.inv_cdf(1 - 1 / n) + gamma * _N.inv_cdf(1 - 1 / (n * math.e)))
 

@@ -112,7 +112,7 @@ Eine unabhängige Gegenprüfung hat einen Widerspruch gefunden: Prüfung 2 (dopp
 
 Jetzt messen alle fünf Prüfungen dieselbe Spur: die Testjahre des Walk-Forward, in jedem Jahr mit dem Parameter, der im Training davor am besten war. Genau so würde die Regel auch gehandelt. Wechselt der Parameter zwischen zwei Jahren, zählen die Kosten für diesen Wechsel mit.
 
-Ehrlich dazu: Auch diese Änderung kann Punkte einzelner Regeln in beide Richtungen verschieben. An den Freigaben vom 19.11.2026 ändert sie nichts, weil alle 15 Regeln an Prüfung 5 gescheitert sind und Prüfung 5 gleich geblieben oder strenger geworden ist. Bei Regeln ohne Stellschraube (Trend-Korb, Gold-Paket, Prognosemodell) ändert sich nur der Zeitraum: gemessen werden die Testjahre statt der ganzen Entwicklungszeit.
+Ehrlich dazu: Auch diese Änderung kann Punkte einzelner Regeln in beide Richtungen verschieben. An den Freigaben vom 19.11.2026 sollte sie nichts ändern, weil alle 15 Regeln deutlich an Prüfung 5 gescheitert sind und Prüfung 5 dadurch nicht leichter geworden ist. Sicher weiß man das erst nach dem nächsten Gesamt-Lauf. Bei Regeln ohne Stellschraube (Trend-Korb, Gold-Paket, Prognosemodell) ändert sich nur der Zeitraum: gemessen werden die Testjahre statt der ganzen Entwicklungszeit.
 
 ### Das Versuchsbuch (für Prüfung 5)
 
@@ -121,7 +121,7 @@ Wer viele Varianten ausprobiert, findet immer eine, die gut aussieht, auch bei r
 - Jede Variante, die je mit echten Kursen gerechnet wurde, wird eingetragen und zählt für immer mit. Das gilt auch für Regeln, die es später nicht mehr gibt.
 - Die Datei bitte nie löschen. Daneben liegt immer eine Sicherung (`versuchsbuch_sicherung.json`). Fehlt das Buch oder ist es beschädigt, nimmt das Programm die Sicherung und sagt das im Bericht.
 - Sind Buch und Sicherung weg, fehlen Versuche. Solange das Buch dann weniger Varianten enthält als früher, wird nichts freigegeben, und zwar in jedem Lauf, nicht nur im ersten. Im Bericht steht dazu eine Warnung mit den zwei Auswegen: eine Kopie des alten Buchs zurückspielen oder bewusst neu beginnen (`regeln_freigabe.json` löschen). Nach einem Neuanfang ist Prüfung 5 zu leicht, weil die alten Versuche vergessen sind. Das bitte aufschreiben.
-- Zusätzliche Versuche können die Hürde nicht mehr drücken (repariert am 20.11.2026): Varianten, die nie investiert waren, zählen als Versuch mit, gehen aber nicht in die Streuung ein. Und ein großes Gitter fast gleicher Varianten einer einzigen Regel kann die Streuung nicht mehr verwässern, weil sie zusätzlich zwischen den Regeln gemessen wird.
+- Zusätzliche Versuche können die Hürde nicht mehr drücken (repariert am 20.11.2026). Die Streuung der Sharpes wird jetzt auf drei Arten gemessen und die größte zählt: über alle Varianten (wie bisher), nur über Varianten, die je investiert waren, und zwischen den Regeln. So können weder viele nie investierte Varianten noch ein großes Gitter fast gleicher Varianten die Hürde senken. Die neue Hürde ist nie niedriger als die alte.
 - Ein **Teil-Lauf** (`--nur ...`) ist nur zum Anschauen. Er schreibt `regeln_bericht_teil.txt` und trägt seine Varianten ins Versuchsbuch ein, ändert aber die Freigabe-Liste nicht. Freigaben vergibt und entzieht nur der Gesamt-Lauf `python regeln_pruefen.py`.
 
 Im Gesamturteil steht je Regel, welche Prüfungen bestanden sind. Die Spalte „noetig fuer 5“ zeigt, wie hoch der Sharpe in den Testjahren für Prüfung 5 hätte sein müssen. So siehst du, wie weit eine Regel davon entfernt ist.

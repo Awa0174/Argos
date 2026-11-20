@@ -283,7 +283,14 @@ class TestSignifikanz(unittest.TestCase):     # 19
         self.assertGreater(mit_nullen, ohne)                         # mehr Versuche: Huerde steigt leicht
         self.assertLess(mit_nullen, ohne * 1.3)
         self.assertEqual(v.erwartetes_maximum([0.0] * 50), 0.0)      # nur Nullen: keine Streuung, keine Huerde
-        self.assertEqual(v.erwartetes_maximum([0.4] + [0.0] * 50), 0.0)
+        # Nie niedriger als die einfache Formel ueber alle Varianten - auch wenn die Nullen weit weg liegen
+        from statistics import NormalDist
+        for liste in (echte + [0.0] * 60, [0.5, 0.52, 0.48, 0.0, 0.0, 0.0], [0.4] + [0.0] * 50):
+            n, gamma, normal = len(liste), 0.5772156649, NormalDist()
+            einfach = float(np.std(liste, ddof=1)) * ((1 - gamma) * normal.inv_cdf(1 - 1 / n)
+                                                      + gamma * normal.inv_cdf(1 - 1 / (n * np.e)))
+            self.assertGreaterEqual(v.erwartetes_maximum(liste) + 1e-12, einfach)
+        self.assertGreater(v.erwartetes_maximum([0.4] + [0.0] * 50), 0.0)
 
     def test_huerde_sinkt_nicht_durch_ein_grosses_gitter_fast_gleicher_varianten(self):
         rng = np.random.default_rng(2)
