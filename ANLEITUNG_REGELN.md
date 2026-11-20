@@ -11,6 +11,7 @@ Jetzt gibt es eine **Regel-Zentrale** (`regeln.py`). Sie sammelt alle Regeln, di
 | Grundregel | SMA 200 für Gold und US-Aktien | nur Internet (Yahoo) |
 | Trend-Korb | eine Trendregel über zehn Märkte als ein Portfolio | nur Internet (Yahoo) |
 | Gold-Signale | 21, 22, 24, 25, 26, 27, 30 | nur Internet (Yahoo) |
+| Kombination | Gold-Paket: die sieben Gold-Signale als ein Paket | nur Internet (Yahoo) |
 | Makro | 31-35 als Makro-Score für Gold | `FRED_API_KEY` |
 | Geopolitik | 56 Konflikt-Index für Gold | `geopolitik_daten/gdelt_tage.csv` |
 | Alternative Daten | 75, 76, 78, 79 | `EIA_API_KEY`, `FRED_API_KEY`, eigene Trends-Dateien |
@@ -45,6 +46,18 @@ Prüfung 3 vergleicht den Korb mit „denselben Korb einfach halten“. So zeigt
 Ansehen, welche Plätze heute belegt wären: `python trendkorb.py`
 
 Ehrlich dazu: Der Korb besteht wahrscheinlich nicht alle fünf Prüfungen. Halten war in den Testjahren sehr stark, und Prüfung 5 verlangt bei rund elf Testjahren einen Sharpe von etwa 1. Gehandelt wird der Korb auch bei einer Freigabe noch nicht, weil bei MT5 für die meisten der zehn Märkte die Symbole fehlen. Eine Korb-Regel gilt erst als handelbar, wenn mindestens 80 % ihrer Märkte ein MT5-Symbol haben. Bis dahin läuft sie im Schattenbetrieb mit.
+
+## Gold-Paket: sieben schwache Signale zusammen
+
+Am 19.11.2026 ist jedes der sieben Gold-Signale einzeln durchgefallen. Das **Gold-Paket** (`kombination.py`) prüft, ob sie zusammen besser sind:
+
+- Alle sieben Signale, jedes mit seinen Standard-Einstellungen. Es wird nichts nach den bekannten Ergebnissen ausgesucht.
+- Jedes Signal bekommt ein Siebtel des Platzes. Sind drei von sieben Signalen „drin“, ist das Paket zu drei Siebteln in Gold.
+- Im Paper Trading würde das Paket ab einem Gewicht von 0,5 als „investiert“ zählen, also wenn mindestens vier von sieben Signalen drin sind.
+
+Ansehen, welche Signale heute drin wären: `python kombination.py`
+
+Ehrlich dazu: Ein Paket ist höchstens so gut wie seine Teile, plus etwas Ausgleich. Aus sieben Teilen fast ohne Vorteil wird kein starkes Ganzes. Dazu kommt, dass jedes Umschalten eines Signals eine eigene kleine Order mit eigener Gebühr ist.
 
 ## Erst die Idee, dann der Test (Hypothesen-Buch)
 
@@ -102,7 +115,7 @@ Die alte Version liegt als `paper_trading_mt5_vorher.py` im Ordner. Umbenennen g
 
 ## Tests
 
-`python -m unittest test_regeln.py test_trendkorb.py test_paper_trading.py -v`
+`python -m unittest test_regeln.py test_trendkorb.py test_kombination.py test_paper_trading.py -v`
 
 ## Schlüssel
 

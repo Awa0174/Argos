@@ -49,6 +49,17 @@ Die Einträge der ersten 15 Regeln sind nachträglich entstanden. Diese Regeln w
 - **Aufgeschrieben am:** 2026-11-20
 - **Vor dem ersten Test mit echten Kursen festgelegt:** ja
 
+## Gold-Paket
+- **Bereich:** Kombination (die sieben Gold-Signale als ein Paket, siehe `kombination.py`)
+- **Idee:** Jedes der sieben Gold-Signale ist einzeln zu schwach. Die Signale sind aber verschiedenartig (Trend, Gegenbewegung, Blick auf andere Märkte) und irren sich deshalb an verschiedenen Tagen. Im Paket bekommt jedes Signal ein Siebtel des Platzes. Fehler einzelner Signale sollen sich so teilweise ausgleichen, und das Paket soll ruhiger laufen als jedes einzelne Signal.
+- **Wer verliert das Geld, und warum hört er nicht auf:** Vermutung: dieselben Gegenspieler wie bei den einzelnen Signalen. Das Paket erfindet keinen neuen Vorteil. Es verteilt nur das Risiko.
+- **Was die Idee widerlegt:** Das Paket ist in den Testjahren nach Kosten nicht besser als Gold zu halten (Prüfung 3), oder sein Timing ist nicht besser als zufällig verschobenes Timing (Prüfung 4). Dann gleichen sich die Fehler nicht aus, oder es gibt nichts auszugleichen.
+- **Vorwissen:** Die Einzelergebnisse vom 19.11.2026 sind bekannt: Keines der sieben Signale hat bestanden (0 bis 2 von 5 Punkten), ihr Sharpe in den Testjahren lag zwischen −0,17 und 0,55. Deshalb werden alle sieben mit ihren Standard-Parametern genommen. Es wird nichts nach diesen Ergebnissen ausgewählt oder gewichtet.
+- **Erwartung vor dem Test:** Das Paket besteht wahrscheinlich nicht. Aus sieben Teilen fast ohne Vorteil wird kein starkes Ganzes. Dazu kommen viele kleine Orders mit eigener Gebühr.
+- **Varianten (fest):** genau eine: alle sieben Signale, jedes mit Standard-Parametern, gleiches Gewicht
+- **Aufgeschrieben am:** 2026-11-20
+- **Vor dem ersten Test mit echten Kursen festgelegt:** ja
+
 ## 21 Multi-Timeframe
 - **Bereich:** Gold-Signale
 - **Idee:** In Gold nur, wenn kurzer, mittlerer und langer Trend gleichzeitig aufwärts zeigen. Mehrere Zeitfenster sollen Fehlsignale eines einzelnen Fensters aussieben.

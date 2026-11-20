@@ -16,6 +16,8 @@ Woher die Regeln kommen (Nummern wie in deiner Liste):
   Trend-Korb     dieselbe Trend-Idee ueber zehn Maerkte als EIN     nur Yahoo
                  Portfolio (trendkorb.py)
   21-30          Gold-Signale aus signale.py                       nur Yahoo
+  Kombination    die sieben Gold-Signale als EIN Paket              nur Yahoo
+                 (kombination.py)
   31-35          Makro-Score fuer Gold aus makro_strategie.py      braucht FRED_API_KEY
   56             Konflikt-Index fuer Gold (geopolitik)             braucht geopolitik_daten/gdelt_tage.csv
   75-79          Alternative Daten (alternativ/)                   je nach Quelle EIA_API_KEY, FRED_API_KEY
@@ -24,6 +26,7 @@ sondern als "wartet" gemeldet - so siehst du immer, was noch fehlt.
 
 Jede Regel braucht einen Eintrag in HYPOTHESEN.md (Idee VOR dem Test aufschreiben), sonst
 prueft regeln_pruefen.py sie nicht: siehe hypothesen_laden() und hypothese_fuer().
+
 
 Noch NICHT angeschlossen (bewusst, siehe ANLEITUNG_REGELN.md):
   41-50 Nachrichten, 51-55/57-60 Geopolitik-Monitore, 61-68 Firmenanalyse: das sind Werkzeuge
@@ -119,15 +122,34 @@ def _grundregel(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
     return regeln, []
 
 
+_GOLD_DATEN: dict = {}           # einmal laden, dann teilen sich Gold-Signale, Paket und Modell die Kurse
+
+
+def _gold_daten(demo: bool) -> dict:
+    """Gold und seine Nachbarmaerkte (Dollar, Zinsen, Aktien, VIX). Ziel (GLD) zuerst:
+    teile_holdout() richtet sich nach der ersten Tabelle."""
+    if demo not in _GOLD_DATEN:
+        import signale as s
+        daten = s.demo_daten() if demo else s.lade_daten()
+        _GOLD_DATEN[demo] = {s.GOLD: daten[s.GOLD], **{k: d for k, d in daten.items() if k != s.GOLD}}
+    return _GOLD_DATEN[demo]
+
+
 def _gold_signale(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
     import signale as s
-    daten = s.demo_daten() if demo else s.lade_daten()
-    # Ziel (GLD) zuerst: teile_holdout() richtet sich nach der ersten Tabelle
-    daten = {s.GOLD: daten[s.GOLD], **{k: d for k, d in daten.items() if k != s.GOLD}}
+    daten = _gold_daten(demo)
     regeln = [Regel(name, "Gold-Signale", s.GOLD, strat, gitter, standard, daten)
               for name, (strat, gitter, standard, _ohne) in s.katalog().items()]
     return regeln, [Hinweis("Gold-Signale", "28, 29", "nicht gebaut",
                             "braucht kostenpflichtige Tickdaten bzw. Spot-Gold (siehe ANLEITUNG_SIGNALE.md)")]
+
+
+def _kombination(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
+    """Die sieben Gold-Signale als EIN Paket (siehe kombination.py)."""
+    import kombination as ko
+    import signale as s
+    return [Regel(ko.NAME, "Kombination", s.GOLD, ko.strategie, ko.GITTER, ko.STANDARD, _gold_daten(demo),
+                  vorlauf=ko.VORLAUF)], []
 
 
 def _makro(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
@@ -206,6 +228,7 @@ QUELLEN = {
     "Grundregel": _grundregel,
     "Trend-Korb": _trendkorb,
     "Gold-Signale": _gold_signale,
+    "Kombination": _kombination,
     "Makro": _makro,
     "Geopolitik": _konflikt,
     "Alternative Daten": _alternativ,
