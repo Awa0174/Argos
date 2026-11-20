@@ -116,6 +116,17 @@ Wer viele Varianten ausprobiert, findet immer eine, die gut aussieht, auch bei r
 
 Im Gesamturteil steht je Regel, welche Prüfungen bestanden sind. Die Spalte „noetig fuer 5“ zeigt, wie hoch der Sharpe in den Testjahren für Prüfung 5 hätte sein müssen. So siehst du, wie weit eine Regel davon entfernt ist.
 
+## Die Zeit arbeiten lassen: Schattenbetrieb auswerten
+
+Alle Rückrechnungen haben eine Schwäche: Die Vergangenheit war beim Bauen der Regeln schon bekannt. Wirklich neue Tage gibt es nur in der Zukunft. Deshalb schreibt der tägliche Lauf `python paper_trading_mt5.py --handeln` in `regeln_stimmen.csv` mit, was **jede** Regel an diesem Abend gesagt hat, auch die nicht freigegebenen.
+
+`python schatten_auswerten.py` rechnet daraus nach, wie jede Regel seit Beginn des Mitschreibens gelaufen wäre, neben „die Märkte der Regel einfach halten“. Das Ergebnis steht auch in `schatten_bericht.txt`.
+
+- Das Programm entscheidet nichts und ändert keine Freigabe.
+- Ein paar Wochen sagen nichts. Nach einem Vierteljahr liegt die Unsicherheit des Sharpe bei etwa plus/minus 4. Die Tabelle zeigt die Unsicherheit immer mit an.
+- Brauchbar wird die Auswertung frühestens nach einem Jahr. Bis dahin bitte keine Regel wegen dieser Tabelle ändern.
+- Voraussetzung: Der tägliche Lauf muss wirklich jeden Handelstag laufen. Ohne ihn entsteht `regeln_stimmen.csv` nicht.
+
 ## Wichtig
 
 - „Freigegeben“ heißt **nicht** „macht Gewinn“. Es heißt nur: Die Regel hat die Prüfung bestanden und darf mit Spielgeld zeigen, was sie kann.
@@ -129,7 +140,7 @@ Die alte Version liegt als `paper_trading_mt5_vorher.py` im Ordner. Umbenennen g
 
 ## Tests
 
-`python -m unittest test_regeln.py test_trendkorb.py test_kombination.py test_paper_trading.py -v`
+`python -m unittest test_regeln.py test_trendkorb.py test_kombination.py test_schatten.py test_paper_trading.py -v`
 
 Die Modell-Regel hat eigene Tests, sie dauern etwa eine Minute: `python -m unittest modelle.test_regel -v`
 
