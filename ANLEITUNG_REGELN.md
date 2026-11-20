@@ -15,8 +15,9 @@ Jetzt gibt es eine **Regel-Zentrale** (`regeln.py`). Sie sammelt alle Regeln, di
 | Makro | 31-35 als Makro-Score für Gold | `FRED_API_KEY` |
 | Geopolitik | 56 Konflikt-Index für Gold | `geopolitik_daten/gdelt_tage.csv` |
 | Alternative Daten | 75, 76, 78, 79 | `EIA_API_KEY`, `FRED_API_KEY`, eigene Trends-Dateien |
+| Prognosemodelle | 81-90 als eine Regel für Gold | nur Internet (Yahoo) |
 
-**Nicht angeschlossen:** Nachrichten (41-50), Geopolitik-Lageberichte (51-55, 57-60) und Firmenanalyse (61-68) geben keine Kauf- oder Verkaufssignale. Sie sind Werkzeuge und Berichte. Die Prognosemodelle (81-90) werden in einem eigenen nächsten Schritt angeschlossen.
+**Nicht angeschlossen:** Nachrichten (41-50), Geopolitik-Lageberichte (51-55, 57-60) und Firmenanalyse (61-68) geben keine Kauf- oder Verkaufssignale. Sie sind Werkzeuge und Berichte.
 
 ## Der Ablauf
 
@@ -58,6 +59,19 @@ Am 19.11.2026 ist jedes der sieben Gold-Signale einzeln durchgefallen. Das **Gol
 Ansehen, welche Signale heute drin wären: `python kombination.py`
 
 Ehrlich dazu: Ein Paket ist höchstens so gut wie seine Teile, plus etwas Ausgleich. Aus sieben Teilen fast ohne Vorteil wird kein starkes Ganzes. Dazu kommt, dass jedes Umschalten eines Signals eine eigene kleine Order mit eigener Gebühr ist.
+
+## Prognosemodell: die Modelle 81 bis 90 als eine Regel
+
+Die Modellkette lief bisher nur als Bericht (`python -m modelle.starten`). Jetzt ist sie eine Regel wie jede andere (`modelle/regel.py`) und muss durch dieselben fünf Prüfungen:
+
+1. Merkmale je Tag: Kurs von Gold, Nachbarmärkte, Marktphasen und die Stellung der sieben Gold-Signale.
+2. Zwei Modelle schätzen die Wahrscheinlichkeit, dass Gold in fünf Handelstagen höher steht. Gelernt wird nur aus der Vergangenheit, neu trainiert wird jedes Quartal.
+3. Die Wahrscheinlichkeiten werden an früheren Treffern geeicht (Kalibrierung) und zu einer Prognose verbunden (Ensemble).
+4. Gehandelt wird nur, wenn die Wahrscheinlichkeit deutlich über 50 % liegt, die Modelle sich einig sind und ähnlich sichere Prognosen früher nachweislich öfter richtig lagen als Raten. Sonst bleibt die Regel in Cash (Enthaltung).
+
+Es gibt genau eine Variante. Im Unterschied zum Bericht wird am Ende kein Modell nach dem Gesamtergebnis ausgesucht, denn das wäre ein Blick in die Zukunft.
+
+Ehrlich dazu: Auf künstlichen Zufallskursen enthält sich die Regel an allen Tagen. So soll es sein. Mit echten Kursen ist deshalb zu erwarten, dass sie selten oder nie handelt und nicht besteht. Die Regel braucht für einen Durchlauf etwa eine halbe Minute. Die Prüfung und der tägliche Lauf dauern dadurch ein paar Minuten länger.
 
 ## Erst die Idee, dann der Test (Hypothesen-Buch)
 
@@ -116,6 +130,8 @@ Die alte Version liegt als `paper_trading_mt5_vorher.py` im Ordner. Umbenennen g
 ## Tests
 
 `python -m unittest test_regeln.py test_trendkorb.py test_kombination.py test_paper_trading.py -v`
+
+Die Modell-Regel hat eigene Tests, sie dauern etwa eine Minute: `python -m unittest modelle.test_regel -v`
 
 ## Schlüssel
 

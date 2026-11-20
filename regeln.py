@@ -27,10 +27,12 @@ sondern als "wartet" gemeldet - so siehst du immer, was noch fehlt.
 Jede Regel braucht einen Eintrag in HYPOTHESEN.md (Idee VOR dem Test aufschreiben), sonst
 prueft regeln_pruefen.py sie nicht: siehe hypothesen_laden() und hypothese_fuer().
 
+  81-90          Prognosemodelle als EINE Regel fuer Gold           nur Yahoo
+                 (modelle/regel.py)
 
 Noch NICHT angeschlossen (bewusst, siehe ANLEITUNG_REGELN.md):
   41-50 Nachrichten, 51-55/57-60 Geopolitik-Monitore, 61-68 Firmenanalyse: das sind Werkzeuge
-  und Lageberichte, keine Kauf/Verkauf-Regeln. 81-90 Prognosemodelle: kommen als eigener Schritt.
+  und Lageberichte, keine Kauf/Verkauf-Regeln.
 
 Welches Yahoo-Symbol bei MT5 wie heisst, steht in MT5_SYMBOL. Regeln fuer Werte ohne
 MT5-Symbol (z. B. Erdgas UNG) werden geprueft, koennen aber noch nicht gehandelt werden.
@@ -224,6 +226,13 @@ def _trendkorb(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
     return [regel], []
 
 
+def _prognosemodell(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
+    """Die Modellkette 81-90 als EINE Regel fuer Gold (siehe modelle/regel.py)."""
+    from modelle import regel as mr
+    return [Regel(mr.NAME, "Prognosemodelle", mr.TICKER, mr.baue_strategie(), mr.GITTER, mr.STANDARD,
+                  _gold_daten(demo), vorlauf=mr.VORLAUF, lookahead_stichproben=mr.LOOKAHEAD_STICHPROBEN)], []
+
+
 QUELLEN = {
     "Grundregel": _grundregel,
     "Trend-Korb": _trendkorb,
@@ -232,6 +241,7 @@ QUELLEN = {
     "Makro": _makro,
     "Geopolitik": _konflikt,
     "Alternative Daten": _alternativ,
+    "Prognosemodelle": _prognosemodell,
 }
 
 NICHT_ANGESCHLOSSEN = [
@@ -241,8 +251,6 @@ NICHT_ANGESCHLOSSEN = [
             "braucht eigene CSV-Daten; Ausgabe ist ein Bericht, kein Signal"),
     Hinweis("Firmenanalyse", "61-68", "Einzelaktien, bei MT5-Demo nicht handelbar",
             "laeuft weiter als Bericht (python -m unternehmen.analyse TICKER)"),
-    Hinweis("Prognosemodelle", "81-90", "noch nicht angeschlossen",
-            "bringen eigene Walk-Forward-Pruefung mit; Anschluss ist der naechste Schritt"),
 ]
 
 

@@ -132,6 +132,17 @@ Die Einträge der ersten 15 Regeln sind nachträglich entstanden. Diese Regeln w
 - **Aufgeschrieben am:** 2026-11-20
 - **Vor dem ersten Test mit echten Kursen festgelegt:** nein (nachträglich, erster Test am 19.11.2026)
 
+## 81-90 Prognosemodell
+- **Bereich:** Prognosemodelle (die Modellkette als eine Regel für Gold, siehe `modelle/regel.py`)
+- **Idee:** Zwei Modelle lernen aus Kursmerkmalen, Nachbarmärkten, Marktphasen und der Stellung der sieben Gold-Signale, ob Gold in fünf Handelstagen höher steht. Gehandelt wird nur an Tagen, an denen drei Dinge zusammenkommen: Die Wahrscheinlichkeit liegt deutlich über 50 %, beide Modelle sind sich einig, und frühere, ähnlich sichere Prognosen lagen nachweislich öfter richtig als stumpfes Raten. An allen anderen Tagen bleibt die Regel in Cash.
+- **Wer verliert das Geld, und warum hört er nicht auf:** Vermutung: dieselben Gegenspieler wie bei den einzelnen Signalen. Das Modell erfindet keinen neuen Vorteil. Es gewichtet nur vorhandene Hinweise und schweigt, wenn sie nicht reichen.
+- **Was die Idee widerlegt:** Das Modell enthält sich fast immer (dann gibt es nichts zu handeln), oder die wenigen Signale sind in den Testjahren nicht besser als zufällig verschobenes Timing.
+- **Vorwissen:** Auf künstlichen Zufallskursen enthält sich die Kette an allen Tagen. So soll es sein. Bekannt sind die schwachen Einzelergebnisse der sieben Gold-Signale vom 19.11.2026. Die Kette selbst ist, soweit bekannt, noch nie mit echten Kursen gelaufen. Sie wurde festgelegt, ohne echte Ergebnisse zu sehen. Anders als im Bericht `modelle.starten` wird am Ende kein Modell nach dem Gesamtergebnis ausgesucht, es gilt immer das Ensemble.
+- **Erwartung vor dem Test:** Wahrscheinlich fast nur Enthaltung und deshalb kein Bestehen.
+- **Varianten (fest):** genau eine: Prognose über 5 Handelstage, logistische Regression und Gradient Boosting, Kalibrierung, Ensemble, Enthaltung mit den Standard-Regeln
+- **Aufgeschrieben am:** 2026-11-20
+- **Vor dem ersten Test mit echten Kursen festgelegt:** ja
+
 ## 56 Konflikt-Index
 - **Bereich:** Geopolitik
 - **Idee:** Gold gilt als sicherer Hafen. Gold halten, wenn die Zahl schwerer Konfliktmeldungen deutlich über dem Normalen liegt.
