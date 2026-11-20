@@ -6,9 +6,13 @@ Wichtig: Hier wird auch geprueft, dass die Pruefungen ECHTE Fehler finden
 """
 import datetime as dt
 import functools
+import importlib
 import importlib.metadata
 import json
+import math
+import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -323,6 +327,138 @@ class TestMelder(unittest.TestCase):
         # Ehrlich festgehalten: Fuenf gelernte Koeffizienten kann niemand von fuenf Gewichten unterscheiden.
         # So ein Modell muss in der Strategie aus 'daten' gelernt werden - dann sieht es pruefe_lookahead.
         self.assertFalse(v.traegt_fertige_daten(self.bauer(np.array([0.11, -0.42, 0.07, 0.31, -0.05]))))
+
+    def test_lange_reihen_von_ja_nein_werten_und_texten_werden_gemeldet(self):
+        # Fund der kleinen Gegenpruefung (20.11.2026): Texte und Ja/Nein-Werte zaehlten gar nicht. Ein Signal je
+        # Tag als Liste von True/False oder von Woertern ("kaufen", "raus") galt als Einstellung und kam durch.
+        tage = self.tage
+        kaufen = [bool(i % 3) for i in range(len(tage))]
+        woerter = ["kaufen" if k else "raus" for k in kaufen]
+        faelle = {
+            "Liste von Ja/Nein": (kaufen, "darin 300 Ja/Nein-Werte (mehr als 20"),
+            "Liste von Woertern": (woerter, "darin 300 Texte (mehr als 250"),
+            "dict Tag als Text -> Wort": ({str(t.date()): w for t, w in zip(tage, woerter)},
+                                          "darin 300 Zeitpunkte (mehr als 3"),
+            "numpy-Reihe von Ja/Nein": (np.array(kaufen), "numpy mit 300 Werten"),
+            "numpy-Reihe von vier Tagen": (np.array(tage[:4], dtype="datetime64[D]"),
+                                           "numpy mit 4 Zeitpunkten (mehr als 3"),
+            "numpy-Reihe von Tagen als Text": (np.array([str(t.date()) for t in tage[:4]]),
+                                               "darin 4 Zeitpunkte (mehr als 3"),
+            "langer Text in einem dict": ({"GLD": "2020-01-01;1.5\n" * 200}, "Text mit 3000 Zeichen"),
+            "langer Text in einer Liste": (["2020-01-01;1.5\n" * 200], "Text mit 3000 Zeichen"),
+        }
+        for name, (mitgebracht, grund) in faelle.items():
+            funde = v.fertige_daten(self.bauer(mitgebracht))
+            self.assertEqual(len(funde), 1, name)
+            self.assertIn(grund, funde[0], name)
+        # Die Grenzen genau: 20 Ja/Nein-Werte und 250 Texte sind noch Einstellungen
+        self.assertEqual(v.MAX_TEXTE, 250)
+        self.assertFalse(v.traegt_fertige_daten(self.bauer([True, False] * 10)))
+        self.assertTrue(v.traegt_fertige_daten(self.bauer([True, False] * 10 + [True])))
+        self.assertFalse(v.traegt_fertige_daten(self.bauer([f"T{i}" for i in range(250)])))
+        self.assertTrue(v.traegt_fertige_daten(self.bauer([f"T{i}" for i in range(251)])))
+        # Zahlen und Tage zaehlen getrennt: 20 Gewichte und 3 Tage zusammen sind noch Einstellungen
+        self.assertFalse(v.traegt_fertige_daten(self.bauer({"gewichte": [0.05] * 20, "tage": tage[:3]})))
+
+    def test_tage_als_text_in_vielen_schreibweisen(self):
+        # Fund der kleinen Gegenpruefung: Nur "2020-03-09" galt als Tag. Dieselbe Liste in deutscher Schreibweise
+        # zaehlte als Text und kam durch. Ab dem vierten Tag ist es keine Einstellung mehr.
+        schreibweisen = [
+            ["2020-03-09", "2020-03-10", "2020-03-11", "2020-03-12"],
+            ["2020/03/09", "2020/03/10", "2020/03/11", "2020/03/12"],
+            ["09.03.2020", "10.03.2020", "11.03.2020", "12.03.2020"],
+            ["9.3.20", "10.3.20", "11.3.20", "12.3.20"],
+            ["03/09/2020", "03/10/2020", "03/11/2020", "03/12/2020"],
+            ["9. M\u00e4rz 2020", "10. Mai 2020", "1. Dezember 2020", "3. Okt. 2021"],
+            ["09 Mar 2020", "10 May 2020", "01 Dec 2020", "03 Oct 2021"],
+            ["Mar 9, 2020", "May 10, 2020", "Dec 1, 2020", "Oct 3, 2021"],
+            ["Jan 2020", "Feb 2020", "Mrz 2020", "April 2020"],
+            ["2020Q1", "2020Q2", "2020Q3", "2020Q4"],
+            ["2020-W11", "2020-W12", "2020-W13", "2020-W14"],
+            ["2020-03-09T00:00:00", "2020-03-10 16:30", "2020-03-11T00:00:00+01:00", "2020-03-12 08:00"],
+        ]
+        for texte in schreibweisen:
+            self.assertTrue(v.traegt_fertige_daten(self.bauer(texte)), texte)
+            self.assertFalse(v.traegt_fertige_daten(self.bauer(texte[:3])), texte)
+        # Was nur so aehnlich aussieht, bleibt Text: Ticker, Versionsnummern, Adressen, ein Monat ohne Jahr
+        self.assertEqual(v.fertige_daten(self.bauer(
+            ["GLD", "BRK.B", "MAR", "DEC", "NOV", "T10", "1.2.3", "192.168.1.1", "Juni", "Q1", "W12", "Mai"])), [])
+
+    def test_vorab_geholte_methode_fuehrt_zum_objekt(self):
+        # Fund der kleinen Gegenpruefung: nachschlagen = merkmal.get ist fuer Python eine "eingebaute Funktion".
+        # Der Melder hielt sie fuer Code und sah das dict dahinter nicht.
+        merkmal = self.reihe.iloc[:300].to_dict()
+        gute_tage, liste = set(self.tage), self.reihe.tolist()[:40]
+        faelle = {"dict.get": self.bauer(merkmal.get), "set.__contains__": self.bauer(gute_tage.__contains__),
+                  "list.__getitem__": self.bauer(liste.__getitem__),
+                  "Methode einer Reihe von pandas": self.bauer(self.reihe.get),
+                  "als fester Wert in einem partial": functools.partial(v.sma_strategie, nachschlagen=merkmal.get)}
+        for name, f in faelle.items():
+            funde = v.fertige_daten(f)
+            self.assertEqual(len(funde), 1, name)
+            self.assertIn("> Objekt der Methode: ", funde[0], name)
+        # Funktionen, an denen nichts haengt, bleiben Code
+        harmlos = {"len": len, "math.sqrt": math.sqrt, "np.mean": np.mean, "Methode eines kurzen Textes": "gld".upper,
+                   "Methode eines kleinen dict": {"sma": 200}.get}
+        for name, mitgebracht in harmlos.items():
+            self.assertEqual(v.fertige_daten(self.bauer(mitgebracht)), [], name)
+
+    def test_merkmal_in_einem_unterordner_wird_gefunden(self):
+        # Fund der kleinen Gegenpruefung: Die Suche fand nur Module, die ohne Punkt im Namen geladen sind. Ein
+        # Merkmal in paket/merkmale.py blieb unsichtbar, ebenso ein Import, der erst in der Funktion steht.
+        ordner = tempfile.TemporaryDirectory()
+        self.addCleanup(ordner.cleanup)
+        paket = Path(ordner.name) / "argos_probe"
+        paket.mkdir()
+        (paket / "__init__.py").write_text("")
+        (paket / "merkmale.py").write_text("MERKMAL = None\nGRENZE = 0.5\n")
+        for name in ("spaet", "nah", "direkt"):
+            (paket / f"{name}.py").write_text("MERKMAL = None\n")
+        (paket / "regeln.py").write_text(textwrap.dedent("""
+            import argos_probe.merkmale
+
+
+            def ueber_untermodul(daten, params):
+                return argos_probe.merkmale.MERKMAL
+
+
+            def nur_eine_einstellung(daten, params):
+                return argos_probe.merkmale.GRENZE
+
+
+            def import_in_der_funktion(daten, params):
+                from argos_probe import spaet
+                return spaet.MERKMAL
+
+
+            def import_mit_punkt(daten, params):
+                from . import nah
+                return nah.MERKMAL
+
+
+            def import_des_namens(daten, params):
+                from .direkt import MERKMAL
+                return MERKMAL
+        """))
+        sys.path.insert(0, ordner.name)
+        self.addCleanup(sys.path.remove, ordner.name)
+        self.addCleanup(lambda: [sys.modules.pop(m) for m in list(sys.modules) if m.split(".")[0] == "argos_probe"])
+        importlib.invalidate_caches()
+        probe = importlib.import_module("argos_probe.regeln")
+        sys.modules["argos_probe.merkmale"].MERKMAL = self.reihe
+        funde = v.fertige_daten(probe.ueber_untermodul)
+        self.assertEqual(len(funde), 1)
+        self.assertIn("Modul-Variable 'MERKMAL' (argos_probe.merkmale): Series von pandas mit 1500 Zeilen", funde[0])
+        self.assertEqual(v.fertige_daten(probe.nur_eine_einstellung), [])
+        for f, modul in ((probe.import_in_der_funktion, "spaet"), (probe.import_mit_punkt, "nah"),
+                         (probe.import_des_namens, "direkt")):
+            self.assertNotIn(f"argos_probe.{modul}", sys.modules)
+            self.assertEqual(v.fertige_daten(f), [], modul)      # vor dem ersten Aufruf ist das Modul nicht geladen
+            f(None, {})
+            sys.modules[f"argos_probe.{modul}"].MERKMAL = self.reihe
+            funde = v.fertige_daten(f)                           # deshalb fragt die Pruefung NACH den Aufrufen
+            self.assertEqual(len(funde), 1, modul)
+            self.assertIn(f"Modul-Variable 'MERKMAL' (argos_probe.{modul}): Series von pandas", funde[0])
 
     def test_gedaechtnis_rechnet_fuer_gekuerzte_daten_neu(self):
         daten = kurse(tage=400)

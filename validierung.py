@@ -370,6 +370,7 @@ def pruefe_bau(bauen: Callable, stichproben: int = 8, seed: int = 0, toleranz: f
 # aus?", sondern umgekehrt: "Ist das sicher nur eine Einstellung?" Was das nicht ist, wird gemeldet.
 MAX_EINTRAEGE = 20           # mehr Zahlen in einer Liste, einem dict oder einer numpy-Reihe sind keine Einstellung
 MAX_ZEITPUNKTE = 3           # mehr Tage auch nicht: Anfang und Ende sind Einstellungen, eine Liste von Tagen nicht
+MAX_TEXTE = 250              # mehr Texte in einer Liste oder einem dict auch nicht (etwa ein Jahr Tageswerte)
 MAX_TEXT = 1000              # laengerer Text kann eine eingepackte Tabelle sein
 MAX_TEILE = 50_000           # mehr schaut sich die Suche nicht an: Dann gilt "nicht durchschaubar"
 
@@ -386,7 +387,13 @@ _HARMLOSE_MODULE = {"typing", "abc", "_abc", "logging", "threading", "_thread", 
 # Ueber diese Bibliotheken liest eigener Code Dateien (siehe dateien_beobachten)
 _LESER = {"pandas", "numpy", "json", "pickle", "csv", "pathlib", "io", "_io", "codecs", "gzip", "bz2", "lzma",
           "zipfile", "tomllib", "configparser"}
-_DATUM_TEXT = re.compile(r"\s*(\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4})")
+# Tage als Text, in den ueblichen Schreibweisen: 2020-03-09, 2020/03/09, 09.03.2020, 09.03.20, 03/09/2020,
+# 9. Maerz 2020, 09 Mar 2020, Mar 9, 2020, Mar 2020, 2020Q1, 2020-W12. Acht Ziffern am Stueck (20200309) zaehlen
+# schon als Zahl.
+_MONAT = r"(jan|feb|m[a\u00e4]r|mrz|apr|ma[iy]|jun|jul|aug|sep|o[ck]t|nov|de[cz])[a-z\u00e4]*\.?"
+_DATUM_TEXT = re.compile(r"\s*(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}"
+                         r"|\d{1,2}\.?[\s-]*" + _MONAT + r"[\s-]*\d{2,4}|" + _MONAT + r"\s*(\d{1,2},?\s*)?\d{4}"
+                         r"|\d{4}[-/ ]?(q[1-4]|w\d{1,2}|kw\s*\d{1,2}))", re.IGNORECASE)
 _ZAHL_TEXT = re.compile(r"\s*[+-]?(\d+([.,]\d*)?|[.,]\d+)([eE][+-]?\d+)?\s*%?\s*$")
 
 
@@ -508,11 +515,28 @@ def _mitgebracht(funktion: types.FunctionType) -> list[tuple[str, object]]:
     teile += [(f"Vorgabewert '{k}'", w) for k, w in (funktion.__kwdefaults__ or {}).items()]
     teile += [(f"Eigenschaft '{k}'", w) for k, w in vars(funktion).items()]
     welt, namen = funktion.__globals__, sorted(_gelesene_namen(code))
-    raeume = [welt]
-    for name in namen:
-        modul = welt.get(name, sys.modules.get(name))
-        if inspect.ismodule(modul) and not _aus_bibliothek(modul.__name__):
+    # Die eigenen Module, die der Code anspricht. Auch die in Unterordnern (paket.modul.MERKMAL) und die, die
+    # erst in der Funktion importiert werden: Vorher fand die Suche nur Module, deren Name ohne Punkt in
+    # sys.modules steht, und ein Merkmal in alternativ/irgendwas.py blieb unsichtbar (Fund vom 20.11.2026).
+    raeume, offen = [welt], [welt]
+
+    def merke(modul) -> None:
+        if inspect.ismodule(modul) and not _aus_bibliothek(modul.__name__) and not any(
+                vars(modul) is r for r in raeume):
             raeume.append(vars(modul))
+            offen.append(vars(modul))
+    for _, wert in teile:                                    # ein Modul als Vorgabewert oder in der closure
+        merke(wert)
+    for name in namen:
+        merke(sys.modules.get(name))                         # "import paket.modul": der Name mit Punkt
+    while offen:
+        raum = offen.pop()
+        # __package__ ist der Ordner eines Moduls: Dort sucht "from . import merkmale" (auch in der Funktion)
+        pakete = {p for p in (raum.get("__name__"), raum.get("__package__")) if isinstance(p, str) and p}
+        for name in namen:
+            merke(raum.get(name))                            # ein Modul als Variable oder als Teil eines Pakets
+            for paket in pakete:
+                merke(sys.modules.get(f"{paket}.{name}"))    # Untermodul, das (noch) nicht am Paket haengt
     for raum in raeume:
         teile += [(f"Modul-Variable '{name}' ({raum.get('__name__', '?')})", raum[name])
                   for name in namen if name in raum and not name.startswith("__")]
@@ -565,29 +589,38 @@ def _liefert_bibliothek_mit(x) -> bool:
     return False
 
 
-def _behaelter_blaetter(x, grenze: int) -> tuple[int, int, list, bool]:
+def _behaelter_blaetter(x, grenze: int) -> tuple[dict[str, int], list, bool]:
     """Ein dict, eine Liste, ein Tupel oder ein set auspacken, auch ineinander gesteckt.
-    Rueckgabe: (Anzahl Zahlen, Anzahl Zeitpunkte, was sonst darin steckt, vollstaendig?).
-    Reiner Text (Ticker, Namen) zaehlt nicht mit: Eine Liste von 30 Tickern ist eine Einstellung."""
-    zahlen = zeitpunkte = gezaehlt = 0
-    rest, stapel, gesehen = [], [x], {id(x)}
+    Rueckgabe: (Zaehler, was sonst darin steckt, vollstaendig?). Gezaehlt werden 'zahlen', 'zeitpunkte',
+    'ja_nein' (True/False) und 'texte' (Text, der weder Zahl noch Tag ist: Ticker, Namen). Ein Text ueber
+    MAX_TEXT Zeichen kommt zu dem, "was sonst darin steckt": Er kann eine eingepackte Tabelle sein.
+    Texte und Ja/Nein-Werte zaehlten bis zum 20.11.2026 gar nicht. Ein Signal je Tag als Liste von 3000
+    True/False oder von 3000 Woertern galt damit als Einstellung (Fund der kleinen Gegenpruefung)."""
+    n = {"zahlen": 0, "zeitpunkte": 0, "ja_nein": 0, "texte": 0}
+    gezaehlt, rest, stapel, gesehen = 0, [], [x], {id(x)}
     while stapel:
         b = stapel.pop()
         for w in ([*b.keys(), *b.values()] if isinstance(b, cabc.Mapping) else list(b)):
             gezaehlt += 1
             if gezaehlt > grenze:
-                return zahlen, zeitpunkte, rest, False
-            if _ist_zeitpunkt(w):
-                zeitpunkte += 1
+                return n, rest, False
+            if isinstance(w, (str, bytes)) and len(w) > MAX_TEXT:
+                rest.append(w)                               # ein langer Text wird einzeln angeschaut
+            elif _ist_zeitpunkt(w):
+                n["zeitpunkte"] += 1
+            elif isinstance(w, (bool, np.bool_)):
+                n["ja_nein"] += 1
             elif _ist_zahl(w):
-                zahlen += 1
+                n["zahlen"] += 1
+            elif isinstance(w, (str, bytes)):
+                n["texte"] += 1
             elif _ist_behaelter(w):
                 if id(w) not in gesehen:
                     gesehen.add(id(w))
                     stapel.append(w)
-            elif not isinstance(w, (str, bytes, bool, type(None))):
+            elif w is not None:
                 rest.append(w)
-    return zahlen, zeitpunkte, rest, True
+    return n, rest, True
 
 
 def fertige_daten(funktion, hoechstens: int = 5) -> list[str]:
@@ -595,16 +628,21 @@ def fertige_daten(funktion, hoechstens: int = 5) -> list[str]:
     (leer = nichts gefunden), hoechstens so viele wie verlangt.
 
     Dann kann pruefe_lookahead() sie nicht vollstaendig pruefen (siehe pruefe_bau). Durchgelassen werden:
-    einzelne Zahlen, Texte und Tage; kurze Listen und dicts davon (bis MAX_EINTRAEGE Zahlen und bis
-    MAX_ZEITPUNKTE Tage, Listen aus reinem Text beliebig lang); eigene Funktionen und eigene Objekte, wenn an
-    ihnen wieder nur so etwas haengt; ein Gedaechtnis (siehe dort). Gemeldet wird alles andere: Tabellen und
-    Reihen von pandas, laengere Zahlenreihen, Listen von Tagen, Objekte aus Bibliotheken (zum Beispiel ein
-    gelerntes Modell von sklearn), Erzeuger (Generatoren) und Zwischenspeicher (lru_cache).
+    einzelne Zahlen, Texte und Tage; kurze Listen und dicts davon (bis MAX_EINTRAEGE Zahlen, bis MAX_EINTRAEGE
+    Ja/Nein-Werte, bis MAX_ZEITPUNKTE Tage und bis MAX_TEXTE Texte wie Ticker oder Namen); eigene Funktionen
+    und eigene Objekte, wenn an ihnen wieder nur so etwas haengt; ein Gedaechtnis (siehe dort). Gemeldet wird
+    alles andere: Tabellen und Reihen von pandas, laengere Reihen von Zahlen, Ja/Nein-Werten oder Texten,
+    Listen von Tagen (auch als Text geschrieben), Objekte aus Bibliotheken (zum Beispiel ein gelerntes Modell
+    von sklearn), Erzeuger (Generatoren) und Zwischenspeicher (lru_cache).
 
     Gesucht wird in dem, was die Funktion bei sich traegt (closure, Vorgabewerte, Eigenschaften, bei Objekten
     auch __slots__ und die Klasse), und in den Variablen ihres Moduls, die ihr Code beim Namen nennt. Das
-    geht ueber eigene Hilfsfunktionen und eigene Module hinweg. Funktionen aus Bibliotheken gelten als Code.
+    geht ueber eigene Hilfsfunktionen und eigene Module hinweg, auch in Unterordnern. Funktionen aus
+    Bibliotheken gelten als Code. Haengt so eine Funktion an einem Objekt (merkmal.get, tage.__contains__),
+    wird an diesem Objekt weitergesucht.
     Am besten NACH einem Aufruf der Strategie fragen: Dann ist auch sichtbar, was sie sich beim Rechnen merkt.
+    Der Melder unterscheidet nicht zwischen der Eigenschaft x.index und einer Variablen index im selben
+    Modul: Traegt die Variable Daten, meldet er sie, auch wenn die Funktion nur x.index benutzt.
 
     Was der Melder NICHT sieht:
       - ein kleines gelerntes Modell aus wenigen Zahlen: 5 Koeffizienten sehen aus wie 5 Gewichte,
@@ -636,20 +674,29 @@ def fertige_daten(funktion, hoechstens: int = 5) -> list[str]:
         elif isinstance(x, np.ndarray):
             if x.size > MAX_EINTRAEGE:
                 funde.append(f"{pfad}: Zahlenreihe von numpy mit {x.size} Werten (mehr als {MAX_EINTRAEGE})")
-            elif x.dtype == object:
-                weiter(pfad, ((f"[{i}]", w) for i, w in enumerate(x.flat)))
+            elif x.dtype.kind == "M" and x.size > MAX_ZEITPUNKTE:
+                funde.append(f"{pfad}: Reihe von numpy mit {x.size} Zeitpunkten (mehr als {MAX_ZEITPUNKTE}: Eine "
+                             f"Liste von Tagen ist keine Einstellung)")
+            elif x.dtype == object or x.dtype.kind in "US":
+                weiter(pfad, [("Inhalt", x.tolist())])       # wie eine Liste zaehlen: Tage, Texte, Objekte
         elif _ist_behaelter(x):
-            zahlen, zeitpunkte, rest, ganz = _behaelter_blaetter(x, MAX_TEILE)
+            n, rest, ganz = _behaelter_blaetter(x, MAX_TEILE)
             objekte = sum(1 for w in rest if not _ist_code(w))
             art = f"{type(x).__name__} mit {len(x)} Eintraegen"
             if not ganz:
                 funde.append(f"{pfad}: {art}, zu gross zum Durchsuchen")
-            elif zeitpunkte > MAX_ZEITPUNKTE:
-                funde.append(f"{pfad}: {art}, darin {zeitpunkte} Zeitpunkte (mehr als {MAX_ZEITPUNKTE}: Eine Liste "
-                             f"von Tagen ist keine Einstellung)")
-            elif zahlen + zeitpunkte + objekte > MAX_EINTRAEGE:
-                funde.append(f"{pfad}: {art}, darin {zahlen + zeitpunkte + objekte} Zahlen oder Objekte "
+            elif n["zeitpunkte"] > MAX_ZEITPUNKTE:
+                funde.append(f"{pfad}: {art}, darin {n['zeitpunkte']} Zeitpunkte (mehr als {MAX_ZEITPUNKTE}: Eine "
+                             f"Liste von Tagen ist keine Einstellung)")
+            elif n["zahlen"] + objekte > MAX_EINTRAEGE:
+                funde.append(f"{pfad}: {art}, darin {n['zahlen'] + objekte} Zahlen oder Objekte "
                              f"(mehr als {MAX_EINTRAEGE})")
+            elif n["ja_nein"] > MAX_EINTRAEGE:
+                funde.append(f"{pfad}: {art}, darin {n['ja_nein']} Ja/Nein-Werte (mehr als {MAX_EINTRAEGE}: Das "
+                             f"kann ein Signal je Tag sein)")
+            elif n["texte"] > MAX_TEXTE:
+                funde.append(f"{pfad}: {art}, darin {n['texte']} Texte (mehr als {MAX_TEXTE}: Das kann ein "
+                             f"Merkmal je Tag sein)")
             else:
                 weiter(pfad, (("Inhalt", w) for w in rest))
         elif isinstance(x, cabc.Iterator) or inspect.isgenerator(x) or inspect.iscoroutine(x):
@@ -681,7 +728,11 @@ def fertige_daten(funktion, hoechstens: int = 5) -> list[str]:
                               if not _aus_bibliothek(klasse.__module__) for k, w in vars(klasse).items()
                               if _ist_code(w) or not (k.startswith("__") and k.endswith("__"))])
         elif inspect.isroutine(x) or isinstance(x, np.ufunc):
-            pass                                             # Funktion aus einer Bibliothek oder von Python: Code
+            # Funktion aus einer Bibliothek oder von Python: Code. Haengt sie an einem Objekt (vorab geholt wie
+            # nachschlagen = merkmal.get oder ist_guter_tag = tage.__contains__), dann zaehlt dieses Objekt
+            selbst = getattr(x, "__self__", None)
+            if selbst is not None:
+                weiter(pfad, [("Objekt der Methode", selbst)])
         elif isinstance(x, types.SimpleNamespace):
             weiter(pfad, [(f"Eigenschaft '{k}'", w) for k, w in vars(x).items()])
         elif not _aus_bibliothek(type(x).__module__):
