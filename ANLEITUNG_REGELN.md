@@ -131,6 +131,14 @@ Jetzt messen alle fünf Prüfungen dieselbe Spur: die Testjahre des Walk-Forward
 
 Ehrlich dazu: Auch diese Änderung kann Punkte einzelner Regeln in beide Richtungen verschieben. An den Freigaben vom 19.11.2026 sollte sie nichts ändern, weil alle 15 Regeln deutlich an Prüfung 5 gescheitert sind und Prüfung 5 dadurch nicht leichter geworden ist. Sicher weiß man das erst nach dem nächsten Gesamt-Lauf. Bei Regeln ohne Stellschraube (Trend-Korb, Gold-Paket, Prognosemodell) ändert sich nur der Zeitraum: gemessen werden die Testjahre statt der ganzen Entwicklungszeit.
 
+### Prüfung 4 zieht seit dem 20.11.2026 jede Verschiebung
+
+Prüfung 4 verschiebt die Kauf- und Verkaufstage der Regel zufällig und schaut, wie oft die verschobene Version gleich gut oder besser ist. Bisher wurde nur um 10 % bis 90 % der Länge verschoben. Die zweite Gegenprüfung hat gezeigt, dass das ein Fehler war: Versionen, die nur ein paar Tage früher oder später handeln, sind der echten Regel am ähnlichsten und oft gleich gut. Ohne sie sah die echte Regel zu oft wie ein Ausreißer aus.
+
+Gemessen mit Zufallskursen und Signalen, die mit den Kursen nichts zu tun haben (je 4000 Wiederholungen): Bei lange gehaltenen Signalen meldete die alte Prüfung in 8 bis 10 % der Fälle „besser als Zufall“, erlaubt sind 5 %. Mit allen Verschiebungen sind es 4,0 bis 4,8 %. Bei kurz gehaltenen Signalen war der Fehler klein (5,7 bis 5,9 %).
+
+Ehrlich dazu: Die Änderung macht Prüfung 4 strenger, nicht leichter. Betroffen sind vor allem träge Regeln mit wenigen Testjahren (Makro-Score, Fracht, Wetter, Konflikt-Index). Sehr lange Kursreihen (10 Testjahre) wurden dabei nicht gemessen.
+
 ### Das Versuchsbuch (für Prüfung 5)
 
 Wer viele Varianten ausprobiert, findet immer eine, die gut aussieht, auch bei reinem Zufall. Prüfung 5 verlangt deshalb umso mehr, je mehr Varianten getestet wurden. Damit dabei nichts vergessen wird, gibt es das **Versuchsbuch** (`versuchsbuch.json`, liegt nur auf deinem Rechner):

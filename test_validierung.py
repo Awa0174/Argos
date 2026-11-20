@@ -444,6 +444,26 @@ class TestSignifikanz(unittest.TestCase):     # 19
         immer = pd.DataFrame({"A": 1.0}, index=d["A"].index)
         self.assertFalse(v.zufallstest(d, immer, v.KEINE_KOSTEN, durchlaeufe=50).signifikant)
 
+    def test_zufallstest_zieht_auch_kleine_verschiebungen(self):
+        """Fund der zweiten Gegenpruefung: Verschoben wurde nur um 10 % bis 90 % der Laenge. Die fast
+        gleichen Spuren (ein paar Tage frueher oder spaeter) fehlten, die echte Spur sah zu gut aus."""
+        n = 300
+        index = pd.bdate_range("2020-01-01", periods=n)
+        halb = n // 2                                            # erst steigt der Kurs, dann faellt er
+        close = 100 * np.exp(np.cumsum(np.r_[np.full(halb, 0.004), np.full(n - halb, -0.004)]))
+        d = {"A": pd.DataFrame({"Open": close, "High": close, "Low": close, "Close": close}, index=index)}
+        g = pd.DataFrame({"A": 0.0}, index=index)
+        g.iloc[5:halb + 5] = 1.0                                 # gutes Timing, aber fuenf Tage zu spaet
+        # Wer um n-5 Tage verschiebt, liegt genau richtig und ist besser als die echte Spur. Diese
+        # Verschiebung (und ihre Nachbarn) gab es frueher nicht: p waere dann 1 / (durchlaeufe + 1) gewesen.
+        ergebnis = v.zufallstest(d, g, v.KEINE_KOSTEN, durchlaeufe=400, seed=0)
+        self.assertGreater(ergebnis.p_wert, 1 / 401)
+        # Besser sind nur die wenigen Nachbarn der richtigen Spur (rund 16 von 299 Verschiebungen)
+        self.assertLess(ergebnis.p_wert, 0.10)
+        # Eine Spur mit nur einer Zeile bricht nicht ab
+        kurz = v.zufallstest({"A": d["A"].iloc[:2]}, g.iloc[:1], v.KEINE_KOSTEN, durchlaeufe=3)
+        self.assertEqual(kurz.p_wert, 1.0)
+
 
 class TestVerfall(unittest.TestCase):         # 20
     def setUp(self):

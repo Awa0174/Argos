@@ -783,13 +783,18 @@ def zufallstest(daten: dict[str, pd.DataFrame], gewichte: pd.DataFrame,
 
     Investitionsquote, Anzahl Trades und Haltedauer bleiben gleich, nur das TIMING ist
     Zufall. Ist die echte Strategie nicht klar besser als die meisten Zufallsversionen,
-    steckt der Gewinn im Markt (z. B. 'Aktien steigen meistens'), nicht im Timing."""
+    steckt der Gewinn im Markt (z. B. 'Aktien steigen meistens'), nicht im Timing.
+
+    Verschoben wird um JEDE moegliche Zahl von Tagen (1 bis n-1), auch um wenige. Bis zum 20.11.2026
+    fehlten die kleinen und die ganz grossen Verschiebungen (nur 10 % bis 90 % der Laenge). Genau die
+    sind der echten Spur am aehnlichsten und oft gleich gut. Ohne sie sah die echte Spur zu oft wie
+    ein Ausreisser aus: Bei lange gehaltenen Signalen kam p < 0,05 fast doppelt so oft wie erlaubt."""
     rng = np.random.default_rng(seed)
     echt = sharpe(simuliere(daten, gewichte, kosten).renditen)
     n = len(gewichte)
     besser_oder_gleich = 0
     for _ in range(durchlaeufe):
-        verschiebung = int(rng.integers(n // 10, n - n // 10))
+        verschiebung = int(rng.integers(1, n)) if n > 1 else 0
         zufall = pd.DataFrame(np.roll(gewichte.fillna(0).values, verschiebung, axis=0),
                               index=gewichte.index, columns=gewichte.columns)
         if sharpe(simuliere(daten, zufall, kosten).renditen) >= echt:
