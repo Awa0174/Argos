@@ -104,7 +104,7 @@ Die Tabelle dazu steht in `ANLEITUNG_REGELN.md` im Abschnitt „Zusatzdaten müs
 ## Testen ohne MetaTrader
 
 ```powershell
-python -m unittest test_paper_trading.py -v   # 23 Tests mit einem nachgebauten MT5, am Ende "OK"
+python -m unittest test_paper_trading.py -v   # mit einem nachgebauten MT5, am Ende muss "OK" stehen
 ```
 
 Die Tests prüfen: Ein Echtgeldkonto wird abgelehnt, der Trockenlauf sendet nichts, der Stop liegt unter dem Kurs, das Risiko bleibt höchstens 1 %, die Datei `NOTAUS.txt` blockiert, und fremde Positionen bleiben unberührt.

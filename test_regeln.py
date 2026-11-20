@@ -718,6 +718,34 @@ class TestHypothesen(unittest.TestCase):
         self.assertEqual(inhalt["versuche_gezaehlt"], 0)    # also auch kein Versuch im Buch
 
 
+class TestStandardPfade(unittest.TestCase):
+    """Kleiner Fund der zweiten Gegenpruefung: Der Standard-Pfad stand als Vorgabewert in der Funktion und war
+    damit beim Import festgelegt. Wer den Ordner danach umstellte, las weiter die alte Datei."""
+
+    def test_freigabe_laden_sieht_erst_beim_aufruf_nach(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            datei = Path(d) / "regeln_freigabe.json"
+            datei.write_text(json.dumps({"regeln": {"Nur hier": {"freigegeben": True}}}), encoding="utf-8")
+            with mock.patch.object(rg, "FREIGABE_DATEI", datei):
+                self.assertEqual(list(rg.freigabe_laden()["regeln"]), ["Nur hier"])
+                self.assertEqual(rg.freigabe_laden(Path(d) / "gibt_es_nicht.json"), {})
+
+    def test_schluessel_und_suchdaten_sehen_erst_beim_aufruf_nach(self):
+        import os
+        from unittest import mock
+        import schluessel
+        from alternativ import suchinteresse
+        with tempfile.TemporaryDirectory() as d:
+            datei = Path(d) / "schluessel.env"
+            datei.write_text("ARGOS_TEST_NUR_HIER=1\n", encoding="utf-8")
+            with mock.patch.object(schluessel, "DATEI", datei), mock.patch.dict(os.environ):
+                self.assertEqual(schluessel.laden(), ["ARGOS_TEST_NUR_HIER"])
+            (Path(d) / "DEMO_test.csv").write_text("datum,wert\n2020-01-01,1\n", encoding="utf-8")
+            with mock.patch.object(suchinteresse, "TRENDS_ORDNER", Path(d)):
+                self.assertEqual([p.name for _, p in suchinteresse.dateien().values()], ["DEMO_test.csv"])
+
+
 class TestSchluessel(unittest.TestCase):
     def test_datei_setzt_nur_fehlende_variablen(self):
         import os

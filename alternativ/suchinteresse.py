@@ -136,8 +136,10 @@ def rausch_vergleich(a: pd.Series, b_: pd.Series) -> dict:
 # ===========================================================================
 # Katalog aus den Dateien im Ordner trends/
 # ===========================================================================
-def dateien(ordner: Path = TRENDS_ORDNER) -> dict[str, tuple[str, Path]]:
-    """{Quellenname: (Ticker, Pfad)} fuer alle TICKER_beschreibung.csv im Ordner."""
+def dateien(ordner: Path | None = None) -> dict[str, tuple[str, Path]]:
+    """{Quellenname: (Ticker, Pfad)} fuer alle TICKER_beschreibung.csv im Ordner.
+    Ohne Angabe gilt TRENDS_ORDNER, nachgesehen erst beim Aufruf (nicht beim Import)."""
+    ordner = Path(ordner) if ordner is not None else TRENDS_ORDNER
     if not ordner.exists():
         return {}
     out = {}

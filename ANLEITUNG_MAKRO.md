@@ -23,7 +23,7 @@ Beim Ausführen entstehen außerdem `makro_cache/` (heruntergeladene FRED-Daten)
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
-python -m unittest test_makro.py -v        # erwartet: 31 Tests, am Ende "OK"
+python -m unittest test_makro.py -v        # am Ende muss "OK" stehen
 python -m unittest test_validierung.py     # muss weiter "OK" zeigen
 python makro_starten.py --demo             # künstliche Daten, dauert ca. 30 Sekunden
 ```

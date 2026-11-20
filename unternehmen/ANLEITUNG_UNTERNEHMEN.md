@@ -49,7 +49,7 @@ Im Ordner `trading_ki`:
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
-python -m unittest discover -s unternehmen -t . -v    # erwartet: 50 Tests, am Ende "OK"
+python -m unittest discover -s unternehmen -t . -v    # am Ende muss "OK" stehen
 python -m unternehmen.analyse --demo                  # Bericht für die erfundene Demo Corp
 ```
 
@@ -129,7 +129,7 @@ Meldungstag neu, nur mit dem damaligen Wissen. `auf_handelstage()` legt es dann 
 
 ## Ehrlich: was geprüft ist und was nicht
 
-- **Alle 50 Tests laufen nur mit künstlichen Daten** (Demo Corp und kleine Handrechnungen). Aus der
+- **Alle Tests laufen nur mit künstlichen Daten** (Demo Corp und kleine Handrechnungen). Aus der
   Cloud-Umgebung, in der das gebaut wurde, war die SEC nicht erreichbar.
 - Das Datenformat der SEC (companyfacts, submissions, Form-4-XML) ist nach der Dokumentation der SEC
   nachgebaut. Ein Lauf mit echten Firmen steht noch aus. **Bitte beim ersten Mal 2 bis 3 Firmen

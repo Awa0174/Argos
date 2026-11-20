@@ -30,7 +30,7 @@ Wichtig: Immer aus dem **Hauptordner** starten (dort, wo `README.md` liegt), nic
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
-python -m unittest discover -s nachrichten -t . -v    # erwartet: 79 Tests, am Ende "OK"
+python -m unittest discover -s nachrichten -t . -v    # am Ende muss "OK" stehen
 python -m nachrichten.starten --demo                  # künstliche Daten, wenige Sekunden
 ```
 
@@ -73,7 +73,7 @@ Gezählt wird eine Meldung nur, wenn sie **keine Kopie**, **eine eigene Belegket
 
 ## Ehrlich: was getestet ist und was nicht
 
-- **Alle 79 Tests laufen mit künstlichen Daten** (selbst geschriebene Schlagzeilen, erfundene Kurse). Sie beweisen, dass der Code tut, was er soll. Sie beweisen **nicht**, dass Nachrichten Kurse vorhersagen.
+- **Alle Tests laufen mit künstlichen Daten** (selbst geschriebene Schlagzeilen, erfundene Kurse). Sie beweisen, dass der Code tut, was er soll. Sie beweisen **nicht**, dass Nachrichten Kurse vorhersagen.
 - **GDELT und die RSS-Feeds konnte ich nicht live testen**: Aus meiner Cloud-Umgebung sind diese Seiten gesperrt. Das Einlesen ist mit nachgebauten Antworten im echten Format getestet. Bitte Schritt 2 einmal auf deinem Laptop ausführen und mir sagen, ob Fehler kommen.
 - Die Regel-Klassifikation trifft 42 von 43 selbst geschriebenen Beispiel-Schlagzeilen. Wie gut sie bei echten GDELT-Titeln ist, weißt du erst, wenn du 100 bis 200 echte Titel von Hand einordnest und `klassifikation.bewerte()` laufen lässt.
 - Stimmung per Wörterbuch ist grob (keine Ironie, kein Zusammenhang). „Zinssenkung“ ist für Aktien eher gut, für den Dollar eher schlecht. Das Wörterbuch weiß das nicht.

@@ -18,8 +18,10 @@ from pathlib import Path
 DATEI = Path(__file__).parent / "schluessel.env"
 
 
-def laden(datei: Path = DATEI) -> list[str]:
-    """Liest die Datei und setzt fehlende Umgebungsvariablen. Rueckgabe: Namen (nie die Werte)."""
+def laden(datei: Path | None = None) -> list[str]:
+    """Liest die Datei und setzt fehlende Umgebungsvariablen. Rueckgabe: Namen (nie die Werte).
+    Ohne Angabe gilt DATEI, nachgesehen erst beim Aufruf (nicht beim Import)."""
+    datei = Path(datei) if datei is not None else DATEI
     if not datei.exists():
         return []
     gesetzt = []

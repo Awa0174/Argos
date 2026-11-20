@@ -26,7 +26,7 @@ Alles liegt im Ordner `geopolitik/`. Bestehende Dateien wurden **nicht** veränd
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
-python -m unittest discover -s geopolitik -t . -v     # erwartet: 81 Tests, am Ende "OK"
+python -m unittest discover -s geopolitik -t . -v     # am Ende muss "OK" stehen
 python -m geopolitik.geopolitik_starten --demo        # Lagebericht mit Beispieldaten, ca. 10 Sekunden
 python -m geopolitik.geopolitik_starten --demo --validieren   # plus Validierung, ca. 1 Minute
 ```

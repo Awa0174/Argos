@@ -45,7 +45,7 @@ Reihenfolge in `pruefe_order()`:
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
-python -m unittest test_risiko.py -v     # erwartet: 13 Tests, am Ende "OK"
+python -m unittest test_risiko.py -v     # am Ende muss "OK" stehen
 python backtest_mit_risiko.py --demo     # ohne Internet, mit künstlichen Kursen
 python backtest_mit_risiko.py            # mit echten Kursen von Yahoo, zeigt danach ein Diagramm
 ```
@@ -72,7 +72,7 @@ aber fast nichts. `risiko_diagnose.py` misst, woran das liegt. Es ändert nichts
 ```powershell
 python risiko_diagnose.py --demo             # ohne Internet, künstliche Kurse (nur zum Ausprobieren)
 python risiko_diagnose.py                    # echte Kurse von Yahoo, dauert etwa eine Minute
-python -m unittest test_risiko_diagnose -v   # erwartet: 18 Tests, am Ende "OK"
+python -m unittest test_risiko_diagnose -v   # am Ende muss "OK" stehen
 ```
 
 Das Ergebnis steht danach auch in `risiko_diagnose_bericht.txt`. Der Holdout (die letzten 20 % der Zeit) bleibt zu.

@@ -52,7 +52,7 @@ Neu ist, dass die Dateien in einem **Unterordner** liegen. Gestartet wird deshal
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
-python -m unittest alternativ.test_alternativ -v    # erwartet: 31 Tests, am Ende "OK"
+python -m unittest alternativ.test_alternativ -v    # am Ende muss "OK" stehen
 python -m alternativ.starten --demo                 # künstliche Daten, dauert ca. 30 Sekunden
 ```
 

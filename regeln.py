@@ -512,10 +512,13 @@ def hypothese_fuer(regelname: str, hypothesen: dict[str, dict]) -> str | None:
 # ---------------------------------------------------------------------------
 # Freigabe-Liste lesen und die heutige Entscheidung bilden
 # ---------------------------------------------------------------------------
-def freigabe_laden(datei: Path = FREIGABE_DATEI) -> dict:
+def freigabe_laden(datei: Path | None = None) -> dict:
     """Freigabe-Liste lesen. Fehlt die Datei: leeres dict. Ist sie beschaedigt (z. B. weil ein Lauf
-    beim Schreiben abgebrochen wurde): ValueError mit einer Meldung, die sagt, was zu tun ist."""
+    beim Schreiben abgebrochen wurde): ValueError mit einer Meldung, die sagt, was zu tun ist.
+    Ohne Angabe gilt FREIGABE_DATEI, nachgesehen erst beim Aufruf und nicht beim Import: Wer den Ordner
+    umstellt (zum Beispiel ein Test), laese sonst weiter die echte Liste."""
     import json
+    datei = Path(datei) if datei is not None else FREIGABE_DATEI
     if not datei.exists():
         return {}
     try:
