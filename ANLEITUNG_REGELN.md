@@ -193,3 +193,5 @@ Die Schlüssel stehen in `schluessel.env` im Ordner `trading_ki` (eine Zeile je 
 ## Übungsregel
 
 Weil am 19.11.2026 keine Regel bestanden hat, handelt **SMA 200 (SPY) auf US500 als Übung** mit Spielgeld. Das ist keine Gewinnerwartung, sondern dient dazu, Orders, Spreads, Stops und die Risiko-Schicht echt kennenzulernen. In der Statuszeile steht dann `[UEBUNG: ...]`. Abschalten: in `regeln.py` die Zeile `UEBUNGSREGELN = {"SMA 200 (SPY)"}` durch `UEBUNGSREGELN = set()` ersetzen.
+
+Im Protokoll `regeln_stimmen.csv` steht die Übungsregel mit `freigegeben = 0` und `uebung = 1`, im Schatten-Bericht mit „Uebung“. Bis zum 20.11.2026 stand sie dort als freigegeben und war von einer Regel, die die Prüfung bestanden hat, nicht zu unterscheiden.

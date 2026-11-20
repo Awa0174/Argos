@@ -436,8 +436,10 @@ def stimmen_heute(regeln: list[Regel], freigabe: dict, heute: pd.Timestamp | Non
         except Exception as ex:                      # noqa: BLE001
             gewichte, fehler = None, f"{type(ex).__name__}: {ex}"
         for markt in r.maerkte:                      # Korb-Regel: eine Zeile je Markt
+            # freigegeben = darf heute mitstimmen (geprueft ODER Uebung); geprueft = hat die Pruefung bestanden
             zeile = {"regel": r.name, "bereich": r.bereich, "ziel": markt, "mt5": MT5_SYMBOL.get(markt),
-                     "freigegeben": frei, "uebung": uebung, "handelbar": r.handelbar, "params": params,
+                     "freigegeben": frei, "geprueft": geprueft, "uebung": uebung, "handelbar": r.handelbar,
+                     "params": params,
                      "gewicht": None, "anteil": None, "datum": None, "fehler": fehler}
             if gewichte is not None:
                 try:
@@ -518,17 +520,34 @@ def entscheiden(stimmen: list[dict], symbole: list[str],
     return ergebnis
 
 
+STIMMEN_SPALTEN = ["lauf", "regel", "bereich", "ziel", "mt5", "freigegeben", "gewicht", "datum", "fehler", "uebung"]
+
+
 def stimmen_protokollieren(stimmen: list[dict], datei: Path) -> None:
     """Alle Stimmen (auch die nicht freigegebenen) mitschreiben: so siehst du spaeter, ob eine
-    Regel im Schatten gut gelegen haette."""
+    Regel im Schatten gut gelegen haette.
+
+    Spalte 'freigegeben': 1 nur, wenn die Regel die Pruefung BESTANDEN hat. Eine Uebungsregel handelt
+    zwar mit Spielgeld, hat aber nicht bestanden: Sie steht mit freigegeben = 0 und uebung = 1 da.
+    Eine aeltere Datei ohne die Spalte 'uebung' wird einmal ergaenzt (alte Zeilen: uebung leer)."""
     import csv
-    neu = not datei.exists()
+    if datei.exists():
+        with datei.open(newline="", encoding="utf-8") as f:
+            alt = list(csv.reader(f, delimiter=";"))
+        if alt and "uebung" not in alt[0]:
+            zwischen = datei.with_name(datei.name + ".neu")
+            with zwischen.open("w", newline="", encoding="utf-8") as f:
+                csv.writer(f, delimiter=";").writerows([alt[0] + ["uebung"]] + [z + [""] for z in alt[1:]])
+            os.replace(zwischen, datei)
+    neu = not datei.exists() or datei.stat().st_size == 0
     with datei.open("a", newline="", encoding="utf-8") as f:
         w = csv.writer(f, delimiter=";")
         if neu:
-            w.writerow(["lauf", "regel", "bereich", "ziel", "mt5", "freigegeben", "gewicht", "datum", "fehler"])
+            w.writerow(STIMMEN_SPALTEN)
         lauf = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M")
         for z in stimmen:
-            w.writerow([lauf, z["regel"], z["bereich"], z["ziel"], z["mt5"] or "", int(z["freigegeben"]),
+            uebung = bool(z.get("uebung"))
+            geprueft = bool(z.get("geprueft", z["freigegeben"] and not uebung))
+            w.writerow([lauf, z["regel"], z["bereich"], z["ziel"], z["mt5"] or "", int(geprueft),
                         "" if z["gewicht"] is None else z["gewicht"],
-                        "" if z["datum"] is None else z["datum"].date(), z["fehler"]])
+                        "" if z["datum"] is None else z["datum"].date(), z["fehler"], int(uebung)])

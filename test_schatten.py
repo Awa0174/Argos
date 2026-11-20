@@ -101,6 +101,25 @@ class TestSchatten(unittest.TestCase):
         self.assertEqual(gelesen.iloc[0]["regel"], "SMA 200 (GLD)")
         self.assertIn(gelesen.iloc[0]["gewicht"], (0.25, 1.0, 0.0))
 
+    def test_uebungsregel_ist_im_bericht_als_uebung_zu_erkennen(self):
+        zeilen = []
+        for t in self.tage[:-1]:
+            lauf = f"{t:%Y-%m-%d} 22:00"
+            zeilen += [(lauf, "Bestanden", "GLD", 1, 0, 1.0, t), (lauf, "Uebt nur", "SPY", 0, 1, 1.0, t),
+                       (lauf, "Schatten", "GLD", 0, 0, 0.0, t)]
+        st = pd.DataFrame(zeilen, columns=["lauf", "regel", "ziel", "freigegeben", "uebung", "gewicht", "datum"])
+        tab = sa.auswerten(st, self.kurse).set_index("Regel")
+        self.assertEqual(tab["freigegeben"].to_dict(), {"Bestanden": "ja", "Uebt nur": "Uebung", "Schatten": "-"})
+        self.assertIn("Uebung = handelt mit Spielgeld", sa.bericht(tab.reset_index()))
+
+    def test_aeltere_datei_ohne_spalte_uebung_bleibt_lesbar(self):
+        with tempfile.TemporaryDirectory() as d:
+            datei = Path(d) / "stimmen.csv"
+            datei.write_text("lauf;regel;bereich;ziel;mt5;freigegeben;gewicht;datum;fehler\n"
+                             "2026-01-05 22:00;Alt;Test;GLD;XAUUSD;1;1.0;2026-01-05;\n", encoding="utf-8")
+            gelesen = sa.stimmen_lesen(datei)
+        self.assertEqual((gelesen.iloc[0]["freigegeben"], gelesen.iloc[0]["uebung"]), (1, 0))
+
     def test_unsicherheit_schrumpft_mit_der_zeit(self):
         self.assertGreater(sa.unsicherheit(0.5, 63), 3.5)                    # ein Vierteljahr: etwa +/- 4
         self.assertLess(sa.unsicherheit(0.5, 252 * 4), 1.1)

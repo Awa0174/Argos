@@ -174,6 +174,36 @@ class TestUebung(unittest.TestCase):
             rg.UEBUNGSREGELN.clear()
             rg.UEBUNGSREGELN.update(alt)
 
+    def test_uebungsregel_steht_im_protokoll_nicht_als_freigegeben(self):
+        import csv
+        kurse = demo_daten(["SPY", "GLD"], "2015-01-01", tage=800, seed=2)
+        regeln = [rg.Regel(f"SMA 200 ({t})", "Grundregel", t, v.sma_strategie, [{"sma": 200}], {"sma": 200},
+                           {t: kurse[t]}) for t in ("SPY", "GLD")]
+        freigabe = {"regeln": {"SMA 200 (GLD)": {"freigegeben": True, "params": {"sma": 200}}}}
+        alt = set(rg.UEBUNGSREGELN)
+        rg.UEBUNGSREGELN.clear()
+        rg.UEBUNGSREGELN.add("SMA 200 (SPY)")
+        try:
+            st = rg.stimmen_heute(regeln, freigabe, heute=kurse["SPY"].index[-1])
+        finally:
+            rg.UEBUNGSREGELN.clear()
+            rg.UEBUNGSREGELN.update(alt)
+        self.assertEqual([(z["freigegeben"], z["geprueft"], z["uebung"]) for z in st],
+                         [(True, False, True), (True, True, False)])       # beide stimmen mit, nur eine ist geprueft
+        with tempfile.TemporaryDirectory() as d:
+            datei = Path(d) / "stimmen.csv"
+            # Eine aeltere Datei: noch ohne die Spalte 'uebung', mit einem Semikolon im Fehlertext
+            with datei.open("w", newline="", encoding="utf-8") as f:
+                csv.writer(f, delimiter=";").writerows([rg.STIMMEN_SPALTEN[:-1], [
+                    "2026-11-19 22:00", "SMA 200 (SPY)", "Grundregel", "SPY", "US500", 1, 1.0, "2026-11-19", "a; b"]])
+            rg.stimmen_protokollieren(st, datei)
+            with datei.open(newline="", encoding="utf-8") as f:
+                zeilen = list(csv.DictReader(f, delimiter=";"))
+        self.assertEqual(list(zeilen[0]), rg.STIMMEN_SPALTEN)
+        self.assertEqual((zeilen[0]["fehler"], zeilen[0]["uebung"]), ("a; b", ""))   # alte Zeile bleibt heil
+        je_regel = {z["regel"]: (z["freigegeben"], z["uebung"]) for z in zeilen[1:]}
+        self.assertEqual(je_regel, {"SMA 200 (SPY)": ("0", "1"), "SMA 200 (GLD)": ("1", "0")})
+
 
 class TestSammeln(unittest.TestCase):
     def test_fehlender_fred_schluessel_wird_gemeldet(self):

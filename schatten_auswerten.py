@@ -41,7 +41,10 @@ def stimmen_lesen(datei: Path = STIMMEN_DATEI) -> pd.DataFrame:
     roh = roh.dropna(subset=["gewicht", "datum"])
     roh["datum"] = pd.to_datetime(roh["datum"])
     roh = roh.sort_values("lauf").drop_duplicates(["regel", "ziel", "datum"], keep="last")
-    return roh[["lauf", "regel", "ziel", "freigegeben", "gewicht", "datum"]].reset_index(drop=True)
+    if "uebung" not in roh:                          # aeltere Datei: Die Spalte gab es noch nicht
+        roh["uebung"] = 0
+    roh["uebung"] = pd.to_numeric(roh["uebung"], errors="coerce").fillna(0).astype(int)
+    return roh[["lauf", "regel", "ziel", "freigegeben", "uebung", "gewicht", "datum"]].reset_index(drop=True)
 
 
 def gewichte_je_regel(stimmen: pd.DataFrame) -> dict[str, pd.DataFrame]:
@@ -86,7 +89,9 @@ def werte_regel(gewichte: pd.DataFrame, kurse: dict[str, pd.DataFrame]) -> dict 
 def auswerten(stimmen: pd.DataFrame, kurse: dict[str, pd.DataFrame]) -> pd.DataFrame:
     """Alle Regeln nachrechnen. Eine Zeile je Regel; Regeln ohne Kurse stehen mit Hinweis dabei."""
     zeilen = []
-    frei = stimmen.sort_values("lauf").groupby("regel")["freigegeben"].last()
+    zuletzt = stimmen.sort_values("lauf").groupby("regel").last()
+    frei = zuletzt["freigegeben"]
+    uebung = zuletzt["uebung"] if "uebung" in zuletzt else frei * 0
     for regel, g in gewichte_je_regel(stimmen).items():
         e = werte_regel(g, kurse)
         if e is None:
@@ -97,8 +102,8 @@ def auswerten(stimmen: pd.DataFrame, kurse: dict[str, pd.DataFrame]) -> pd.DataF
             hinweis.append("zu kurz fuer eine Aussage")
         if e["groesste Luecke"] > MAX_LUECKE_TAGE:
             hinweis.append(f"Luecke von {e['groesste Luecke']} Tagen ohne Eintrag")
-        zeilen.append({"Regel": regel, "freigegeben": "ja" if int(frei[regel]) else "-", **e,
-                       "Hinweis": "; ".join(hinweis)})
+        stand = "ja" if int(frei[regel]) else "Uebung" if int(uebung[regel]) else "-"
+        zeilen.append({"Regel": regel, "freigegeben": stand, **e, "Hinweis": "; ".join(hinweis)})
     return pd.DataFrame(zeilen)
 
 
@@ -120,6 +125,8 @@ def bericht(tabelle: pd.DataFrame) -> str:
     tage = int(t["Tage"].max())
     zeilen += ["",
                "Lesehilfe:",
+               "  frei              ja = Pruefung bestanden. Uebung = handelt mit Spielgeld, OHNE bestanden zu haben.",
+               "                    - = laeuft nur im Schatten mit.",
                "  Rendite / Halten  Ergebnis der Regel und ihrer Maerkte bei einfachem Halten, nach Kosten.",
                "  Sharpe            Rendite geteilt durch Schwankung, auf ein Jahr gerechnet.",
                "  Unsicherheit      Der wahre Sharpe liegt mit 95 % Sicherheit irgendwo in Sharpe +/- diesem Wert."]
@@ -141,9 +148,9 @@ def demo() -> tuple[pd.DataFrame, dict[str, pd.DataFrame]]:
     zeilen = []
     for i, tag in enumerate(kurse["GLD"].index[:-1]):
         lauf = f"{tag:%Y-%m-%d} 22:15"
-        zeilen.append([lauf, "SMA 200 (GLD)", "Grundregel", "GLD", "XAUUSD", 0, float(i % 40 < 25), tag.date(), ""])
-        zeilen.append([lauf, "SMA 200 (SPY)", "Grundregel", "SPY", "US500", 1, 1.0, tag.date(), ""])
-    spalten = ["lauf", "regel", "bereich", "ziel", "mt5", "freigegeben", "gewicht", "datum", "fehler"]
+        zeilen.append([lauf, "SMA 200 (GLD)", "Grundregel", "GLD", "XAUUSD", 0, float(i % 40 < 25), tag.date(), "", 0])
+        zeilen.append([lauf, "SMA 200 (SPY)", "Grundregel", "SPY", "US500", 0, 1.0, tag.date(), "", 1])
+    spalten = ["lauf", "regel", "bereich", "ziel", "mt5", "freigegeben", "gewicht", "datum", "fehler", "uebung"]
     roh = pd.DataFrame(zeilen, columns=spalten)
     roh["datum"] = pd.to_datetime(roh["datum"])
     return roh, kurse
