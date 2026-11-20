@@ -658,6 +658,59 @@ class TestTageOhneKurs(unittest.TestCase):
         sim = v.simuliere(d, am_feiertag, v.KEINE_KOSTEN)
         self.assertAlmostEqual(float(sim.renditen.loc[tage[4]]), 0.10, places=12)
 
+    def test_zeile_mit_nur_einem_der_beiden_kurse_ist_ein_tag_ohne_kurs(self):
+        """Fund der kleinen Gegenpruefung (20.11.2026): Fehlte in einer Zeile nur die Eroeffnung, ging die
+        Bewegung dieses Tages verloren. Fehlte nur der Schluss, zaehlte die Bewegung ueber Nacht doppelt."""
+        tage = pd.bdate_range("2024-01-01", periods=6)
+        eroeffnung, schluss, letzter = [], [], 100.0 / 1.05
+        for _ in tage:                               # ueber Nacht +5 %, tagsueber +10 %
+            eroeffnung.append(letzter * 1.05)
+            schluss.append(eroeffnung[-1] * 1.10)
+            letzter = schluss[-1]
+        voll = pd.DataFrame({"Open": eroeffnung, "Close": schluss}, index=tage)
+        immer = pd.DataFrame({"A": 1.0}, index=tage)
+        # Was ein Halter wirklich verdient: ab der ersten Eroeffnung bzw. ab dem ersten Schluss nach der Entscheidung
+        richtig = {"open": schluss[-1] / eroeffnung[1], "close": schluss[-1] / schluss[0]}
+        for spalte in ("Open", "Close"):
+            halb = voll.copy()
+            halb.loc[tage[3], spalte] = np.nan
+            for modus in ("open", "close"):
+                sim = v.simuliere({"A": halb}, immer, v.KEINE_KOSTEN, ausfuehrung=modus)
+                self.assertAlmostEqual(float((1 + sim.renditen).prod()), richtig[modus], places=9,
+                                       msg=f"{spalte} fehlt, Modus {modus}")
+                self.assertEqual(float(sim.renditen.loc[tage[3]]), 0.0)
+                ganz = v.simuliere({"A": voll.drop(tage[3])}, immer, v.KEINE_KOSTEN, ausfuehrung=modus)
+                self.assertTrue(np.array_equal(sim.renditen.values, ganz.renditen.values))   # wie ganz ohne Kurs
+        # An so einem Tag wird auch nicht gehandelt: Die Order wartet auf den naechsten Tag mit beiden Kursen
+        halb = voll.copy()
+        halb.loc[tage[3], "Open"] = np.nan
+        spaet = pd.DataFrame({"A": [0.0, 0.0, 1.0, 1.0, 1.0, 1.0]}, index=tage)     # Kauf waere zur Eroeffnung tage[3]
+        sim = v.simuliere({"A": halb}, spaet, v.KEINE_KOSTEN)
+        self.assertEqual(list(sim.gewichte["A"]), [0.0, 0.0, 0.0, 0.0, 1.0, 1.0])
+        self.assertAlmostEqual(float((1 + sim.renditen).prod()), 1.10 * 1.05 * 1.10, places=9)
+
+    def test_handel_zum_schluss_wartet_wenn_am_tag_der_entscheidung_kein_kurs_da_ist(self):
+        """Fund der kleinen Gegenpruefung (20.11.2026), nur ausfuehrung='close': Eine Entscheidung von einem Tag
+        ohne Kurs verdiente schon die Bewegung seit dem letzten Schlusskurs, also Kurse von VOR der Entscheidung."""
+        tage, d = self.kleiner_markt()               # Schluss 100, 100, 100, (kein Kurs), 121, 121
+        rein = pd.DataFrame({"A": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]}, index=tage)      # entschieden am Tag ohne Kurs
+        sim = v.simuliere(d, rein, v.KEINE_KOSTEN, ausfuehrung="close")
+        self.assertEqual(list(sim.gewichte["A"]), [0.0, 0.0, 0.0, 0.0, 0.0, 1.0])   # gekauft erst zum Schluss tage[4]
+        self.assertAlmostEqual(float((1 + sim.renditen).prod()), 1.0, places=12)    # der Sprung gehoert ihr nicht
+        # Umgekehrt: "raus" am Tag ohne Kurs. Verkauft wird erst zum naechsten Schluss, der Sprung zaehlt also mit
+        raus = pd.DataFrame({"A": [1.0, 1.0, 1.0, 0.0, 0.0, 0.0]}, index=tage)
+        sim = v.simuliere(d, raus, v.KEINE_KOSTEN, ausfuehrung="close")
+        self.assertEqual(list(sim.gewichte["A"]), [0.0, 1.0, 1.0, 1.0, 1.0, 0.0])
+        self.assertAlmostEqual(float((1 + sim.renditen).prod()), 1.21, places=12)
+        # An einem Tag MIT Kurs entschieden: wie bisher zum Schluss dieses Tages gekauft
+        frueh = pd.DataFrame({"A": [0.0, 0.0, 1.0, 1.0, 1.0, 1.0]}, index=tage)
+        sim = v.simuliere(d, frueh, v.KEINE_KOSTEN, ausfuehrung="close")
+        self.assertAlmostEqual(float((1 + sim.renditen).prod()), 1.21, places=12)
+        # Eine Luecke in den Gewichten nach dem Tag ohne Kurs: Die Entscheidung gilt weiter und wird nachgeholt
+        luecke = pd.DataFrame({"A": [0.0, 0.0, 0.0, 1.0, np.nan, np.nan]}, index=tage)
+        sim = v.simuliere(d, luecke, v.KEINE_KOSTEN, ausfuehrung="close")
+        self.assertEqual(list(sim.gewichte["A"]), [0.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+
     def test_korb_mit_luecke_in_einem_markt(self):
         d = kurse(tage=300, ticker=("A", "B"), seed=4)
         ohne = d["B"].index[[50, 51, 120]]                       # drei Tage fehlen nur bei B

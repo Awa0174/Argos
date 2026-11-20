@@ -204,7 +204,13 @@ def simuliere(daten: dict[str, pd.DataFrame], ziel_gewichte: pd.DataFrame,
       - An dem Tag wird nichts umgeschichtet. Die Order wartet bis zum naechsten Tag mit Kurs.
       - Die Rendite ueber die Luecke geht nicht verloren: Am naechsten Tag mit Kurs zaehlt die Bewegung
         vom letzten bekannten Schlusskurs bis zur Eroeffnung.
-    Bis zum 20.11.2026 zaehlte diese Bewegung als 0, und die Order galt am Tag ohne Kurs schon als
+      - Ein Tag zaehlt nur mit BEIDEN Kursen (Open und Close) als Tag mit Kurs. Fehlt einer der beiden, ist es
+        fuer diesen Markt ein Tag ohne Kurs. Vorher ging bei "nur Close" eine Bewegung verloren, und bei
+        "nur Open" zaehlte die Bewegung ueber Nacht doppelt (Fund der kleinen Gegenpruefung, 20.11.2026).
+      - ausfuehrung="close": Eine Entscheidung von einem Tag ohne Kurs wird erst zum naechsten Schlusskurs
+        gehandelt. Vorher verdiente sie schon die Bewegung seit dem letzten Schlusskurs, also Kurse von VOR
+        der Entscheidung (derselbe Fund).
+    Bis zum 20.11.2026 zaehlte die Bewegung ueber die Luecke als 0, und die Order galt am Tag ohne Kurs schon als
     ausgefuehrt. Bei Regeln, deren Gewichte genau auf den Handelstagen ihres Marktes stehen, aendert sich nichts.
     Die Zeilen ohne Kurs bleiben im Ergebnis stehen (Rendite 0). Stehen die Gewichte auf einem Kalender mit
     vielen solchen Tagen, faellt der Jahres-Sharpe dadurch etwas kleiner aus (Wurzel aus dem Anteil der
@@ -214,15 +220,22 @@ def simuliere(daten: dict[str, pd.DataFrame], ziel_gewichte: pd.DataFrame,
     ticker = list(ziel_gewichte.columns)
     close = pd.DataFrame({t: daten[t]["Close"] for t in ticker}).reindex(ziel_gewichte.index)
     opn = pd.DataFrame({t: daten[t]["Open"] for t in ticker}).reindex(ziel_gewichte.index)
+    kurs_da = close.notna() & opn.notna()            # ein Tag mit Kurs braucht BEIDE: Open und Close
+    close, opn = close.where(kurs_da), opn.where(kurs_da)
 
-    neu = gewichte_fuellen(ziel_gewichte).shift(1).fillna(0.0)     # abends entschieden -> morgens gehandelt
-    neu = neu.where(close.notna() & opn.notna()).ffill().fillna(0.0)   # ohne Kurs kein Handel: Die Order wartet
-    alt = neu.shift(1).fillna(0.0)
+    ziel = gewichte_fuellen(ziel_gewichte)
     if ausfuehrung == "open":
+        neu = ziel.shift(1).fillna(0.0)              # abends entschieden -> morgens gehandelt
+        neu = neu.where(kurs_da).ffill().fillna(0.0)     # ohne Kurs kein Handel: Die Order wartet
+        alt = neu.shift(1).fillna(0.0)
         luecke = (opn / close.ffill().shift(1) - 1).fillna(0.0)    # letzter Schluss -> Eroeffnung heute
         tagsueber = (close / opn - 1).fillna(0.0)           # Eroeffnung -> Schluss
         brutto = (1 + (alt * luecke).sum(axis=1)) * (1 + (neu * tagsueber).sum(axis=1)) - 1
     elif ausfuehrung == "close":
+        # Gehandelt wird zum Schluss des Tages, an dem entschieden wurde. Hat der Markt an dem Tag keinen
+        # Kurs, wartet die Order auf den naechsten Schluss: erst die Tage ohne Kurs ausblenden, DANN verschieben.
+        neu = ziel.where(kurs_da).ffill().fillna(0.0).shift(1).fillna(0.0)
+        alt = neu.shift(1).fillna(0.0)
         brutto = (neu * close.ffill().pct_change().fillna(0.0)).sum(axis=1)
     else:
         raise ValueError("ausfuehrung muss 'open' oder 'close' sein")

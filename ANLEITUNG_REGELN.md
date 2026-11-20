@@ -172,6 +172,13 @@ Ehrlich dazu: Von den 22 Regeln liefert mit künstlichen Kursen und Standard-Ein
 
 Jetzt gilt: Ohne Kurs wird nicht gehandelt. Die Order wartet bis zum nächsten Tag mit Kurs, und die Bewegung über die Lücke zählt an diesem Tag mit. Für die 22 Regeln ändert sich mit künstlichen Kursen nichts: Alle 86 Einstellungen ergeben auf den Entwicklungsdaten Zahl für Zahl dieselben Renditen wie vorher. Mit echten Kursen kann der Trend-Korb betroffen sein, wenn Yahoo für einen der zehn Märkte einen Tag nicht liefert. Er rechnet dann genauer als vorher, und sein alter Stand bleibt als eigener Versuch im Versuchsbuch.
 
+Die kleine Gegenprüfung am 20.11.2026 hat dazu zwei weitere Randfälle gefunden. Ich habe beide nachgestellt und behoben:
+
+- **Eine Zeile mit nur einem der beiden Kurse.** Fehlte an einem Tag nur der Eröffnungskurs, ging die Bewegung dieses Tages verloren. Fehlte nur der Schlusskurs, zählte die Bewegung über Nacht doppelt. Jetzt zählt ein Tag nur dann als Tag mit Kurs, wenn Eröffnung und Schluss beide da sind. Sonst gilt für ihn dasselbe wie für einen Tag ganz ohne Kurs.
+- **Handel zum Schlusskurs.** Die Simulation kennt eine vereinfachte Rechenart, bei der zum Schlusskurs des Entscheidungstags gehandelt wird. Fiel dort eine Entscheidung auf einen Tag ohne Kurs, verdiente sie schon die Bewegung seit dem letzten Schlusskurs, also Kurse von vor der Entscheidung. Jetzt wartet auch hier die Order auf den nächsten Schlusskurs. Die fünf Prüfungen und der Abendlauf benutzen diese Rechenart nicht. Sie handeln zur Eröffnung des nächsten Tages.
+
+Auch hier ändert sich für die 22 Regeln mit künstlichen Kursen nichts: Alle 86 Einstellungen ergeben in beiden Rechenarten Zahl für Zahl dasselbe wie vorher. In den künstlichen Kursen kommt allerdings auch keine Zeile mit nur einem Kurs vor. Ob Yahoo solche Zeilen liefert, weiß ich nicht.
+
 ### Wie viele Jahre gelernt und getestet wird
 
 Der Walk-Forward lernt auf 2, 3 oder 4 Jahren und testet dann ein Jahr. Wie viele Lernjahre es sind, hängt davon ab, wie viele Jahre einer Regel nach ihrem Vorlauf bleiben. Der Vorlauf sind die ersten Tage, in denen zum Beispiel ein Durchschnitt über 200 Tage noch gar nicht rechnen kann.
