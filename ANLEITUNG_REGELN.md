@@ -81,6 +81,8 @@ Jede Regel braucht einen Eintrag in `HYPOTHESEN.md`: Welche Idee steckt dahinter
 - Ohne Eintrag prüft `regeln_pruefen.py` die Regel nicht und meldet „keine Hypothese hinterlegt“.
 - Die 15 ersten Regeln haben ihren Eintrag nachträglich bekommen. Im Gesamturteil steht deshalb bei ihnen „Idee vorab: nein“.
 - Neue Regel bauen heißt ab jetzt: zuerst den Eintrag schreiben, dann den Code, dann testen.
+- Das Programm liest den Eintrag streng. Jedes Pflichtfeld steht genau einmal da, als eigene Zeile, die mit `- **` beginnt. „Idee“ und „Was die Idee widerlegt“ brauchen mindestens 15 Zeichen. In der Zeile „Vor dem ersten Test ...“ zählt nur „ja“ oder „nein“, danach höchstens ein Zusatz in Klammern. Ein Eintrag endet an der nächsten Überschrift. Im Zweifel gilt er als unvollständig, und die Regel wird nicht geprüft.
+- Ein Regelname gehört zu einem Eintrag, wenn er gleich der Überschrift ist oder danach genau ein Zusatz in Klammern kommt, zum Beispiel „SMA 200 (GLD)“. In die Klammer gehört nur der Markt. Ob dort wirklich nur der Markt steht, kann das Programm nicht prüfen.
 
 ## Die fünf Prüfungen
 

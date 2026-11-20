@@ -603,15 +603,17 @@ class TestHypothesen(unittest.TestCase):
             datei = Path(d) / "HYPOTHESEN.md"
             datei.write_text(
                 "# Buch\n```\n## Muster im Code-Block\n- **Idee:** x\n```\n"
-                "## SMA 200\n- **Idee:** Trend\n- **Was die Idee widerlegt:** nichts besser\n"
+                "## SMA 200\n- **Idee:** Dem Trend folgen, solange er haelt\n"
+                "- **Was die Idee widerlegt:** nicht besser als Halten\n"
                 "- **Vor dem ersten Test mit echten Kursen festgelegt:** nein (nachtraeglich)\n"
-                "## SMA 200 Spezial\n- **Idee:** anders\n- **Was die Idee widerlegt:** y\n"
+                "## SMA 200 Spezial\n- **Idee:** Dem Trend folgen, aber anders\n"
+                "- **Was die Idee widerlegt:** nicht besser als die einfache Regel\n"
                 "- **Vor dem ersten Test mit echten Kursen festgelegt:** ja\n"
-                "## Halb\n- **Idee:** nur die Idee\n", encoding="utf-8")
+                "## Halb\n- **Idee:** hier steht nur die Idee\n", encoding="utf-8")
             hyp = rg.hypothesen_laden(datei)
         self.assertEqual(set(hyp), {"SMA 200", "SMA 200 Spezial", "Halb"})
-        self.assertFalse(hyp["SMA 200"]["vorab"])
-        self.assertTrue(hyp["SMA 200 Spezial"]["vorab"])
+        self.assertEqual((hyp["SMA 200"]["vorab"], hyp["SMA 200"]["vollstaendig"]), (False, True))
+        self.assertEqual((hyp["SMA 200 Spezial"]["vorab"], hyp["SMA 200 Spezial"]["vollstaendig"]), (True, True))
         self.assertFalse(hyp["Halb"]["vollstaendig"])
         self.assertEqual(rg.hypothese_fuer("SMA 200 (GLD)", hyp), "SMA 200")
         self.assertEqual(rg.hypothese_fuer("SMA 200 Spezial (SPY)", hyp), "SMA 200 Spezial")   # laengster Treffer
@@ -630,20 +632,58 @@ class TestHypothesen(unittest.TestCase):
 
     def test_pflichtfelder_muessen_wirklich_ausgefuellt_sein(self):
         widerlegt = "- **Was die Idee widerlegt:** nichts besser als Halten\n"
+        idee = "- **Idee:** Dem Trend folgen, solange er haelt\n"
         hyp = self._buch(
             self.MUSTER
-            + "## Gut\n- **Idee:** Trend\n" + widerlegt + self.VORAB + "ja (noch nie getestet)\n"
+            + "## Gut\n" + idee + widerlegt + self.VORAB + "ja (noch nie getestet)\n"
             + "## Idee leer\n- **Idee:**\n" + widerlegt + self.VORAB + "nein\n"
             + "## Idee fehlt\n" + widerlegt + self.VORAB + "nein\n"          # 'Idee' steckt nur in 'Was die Idee ...'
             + "## Muster kopiert\n- **Idee:** was die Regel tut und warum das Geld bringen soll\n"
             "- **Was die Idee widerlegt:** ein Ergebnis, bei dem wir die Idee aufgeben\n"
             + self.VORAB + "ja oder nein\n"
-            + "## Unklar\n- **Idee:** Trend\n" + widerlegt + self.VORAB + "ja oder nein, mal sehen\n"
-            + "## Nachtraeglich\n- **Idee:** Trend\n" + widerlegt + self.VORAB + "nein (nachtraeglich)\n")
+            + "## Unklar\n" + idee + widerlegt + self.VORAB + "ja oder nein, mal sehen\n"
+            + "## Nachtraeglich\n" + idee + widerlegt + self.VORAB + "nein (nachtraeglich)\n")
         self.assertEqual({n: (e["vollstaendig"], e["vorab"]) for n, e in hyp.items()},
                          {"Gut": (True, True), "Idee leer": (False, False), "Idee fehlt": (False, False),
                           "Muster kopiert": (False, False), "Unklar": (False, False),
                           "Nachtraeglich": (True, False)})
+
+    def test_eintrag_endet_an_jeder_ueberschrift(self):
+        """Fund der zweiten Gegenpruefung: Ein Eintrag endete nur an '## '. Hinter '##B' (Leerzeichen
+        vergessen), '### B' oder '# Kapitel' liefen die Zeilen des fremden Abschnitts in den Eintrag davor.
+        Aus 'nein (nachtraeglich)' wurde so ein 'ja', und ein halber Eintrag wurde 'vollstaendig'."""
+        idee = "- **Idee:** Dem Trend folgen, solange er haelt\n"
+        widerlegt = "- **Was die Idee widerlegt:** nichts besser als Halten\n"
+        fremd = idee + widerlegt + self.VORAB + "ja\n"
+        for ueberschrift in ("##B", "### B", "# Kapitel", "  ## Eingerueckt"):
+            with self.subTest(ueberschrift=ueberschrift):
+                hyp = self._buch("## A\n" + idee + ueberschrift + "\n" + fremd)
+                self.assertEqual(hyp, {"A": {"vorab": False, "vollstaendig": False, "familie": False}})
+                hyp = self._buch("## A\n" + idee + widerlegt + self.VORAB + "nein (nachtraeglich)\n"
+                                 + ueberschrift + "\n" + fremd)
+                self.assertEqual(hyp, {"A": {"vorab": False, "vollstaendig": True, "familie": False}})
+
+    def test_platzhalter_fliesstext_und_doppelte_felder_zaehlen_nicht(self):
+        """Fund der zweiten Gegenpruefung: '-' oder '?' galt als ausgefuellt, ebenso jeder Satz im
+        Fliesstext, der mit 'Idee ...:' beginnt. 'ja - eigentlich nein' galt als klares Ja."""
+        idee = "- **Idee:** Dem Trend folgen, solange er haelt\n"
+        widerlegt = "- **Was die Idee widerlegt:** nichts besser als Halten\n"
+        hyp = self._buch(
+            "## Platzhalter\n- **Idee:** -\n- **Was die Idee widerlegt:** ?\n" + self.VORAB + "ja\n"
+            + "## Zu kurz\n- **Idee:** Trend\n" + widerlegt + self.VORAB + "ja\n"
+            + "## Fliesstext\nIdee: Dem Trend folgen, solange er haelt\nWas die Idee widerlegt: nichts besser als "
+            "Halten\nVor dem ersten Test mit echten Kursen festgelegt: ja\n"
+            + "## Ja aber\n" + idee + widerlegt + self.VORAB + "ja - eigentlich nein\n"
+            + "## Ja Komma\n" + idee + widerlegt + self.VORAB + "ja, fast\n"
+            + "## Zweimal anders\n" + idee + widerlegt + self.VORAB + "nein (nachtraeglich)\n" + self.VORAB + "ja\n"
+            + "## Zweimal gleich\n" + idee + idee + widerlegt + self.VORAB + "ja\n"
+            + "## Mit Punkt\n" + idee + widerlegt + self.VORAB + "Ja (noch nie getestet).\n"
+            + "## Stern als Aufzaehlung\n" + (idee + widerlegt + self.VORAB + "nein\n").replace("- **", "* **"))
+        self.assertEqual({n: (e["vollstaendig"], e["vorab"]) for n, e in hyp.items()},
+                         {"Platzhalter": (False, True), "Zu kurz": (False, True), "Fliesstext": (False, False),
+                          "Ja aber": (False, False), "Ja Komma": (False, False),
+                          "Zweimal anders": (False, False), "Zweimal gleich": (True, True),
+                          "Mit Punkt": (True, True), "Stern als Aufzaehlung": (True, False)})
 
     def test_neue_regel_erbt_keinen_fremden_eintrag(self):
         eintrag = "- **Idee:** x\n- **Was die Idee widerlegt:** y\n" + self.VORAB + "nein\n"
@@ -651,7 +691,10 @@ class TestHypothesen(unittest.TestCase):
         self.assertEqual(set(hyp), {"SMA 200", "Trend-Korb", "79 Suchinteresse"})    # der Stern gehoert nicht zum Namen
         for name in ("SMA 200", "SMA 200 (GLD)", "SMA 200 (SPY)"):
             self.assertEqual(rg.hypothese_fuer(name, hyp), "SMA 200", name)
-        for name in ("SMA 2000 (GLD)", "SMA 200 mit Hebel 3 (SPY)", "SMA 200(GLD)", "Trend-Korb v2 mit Optimierung"):
+        for name in ("SMA 2000 (GLD)", "SMA 200 mit Hebel 3 (SPY)", "SMA 200(GLD)", "Trend-Korb v2 mit Optimierung",
+                     # Fund der zweiten Gegenpruefung: Es reichte, dass nach dem Namen ' (' kam
+                     "SMA 200 (SPY) mit Hebel 3", "SMA 200 (SPY) (neu)", "SMA 200 ((SPY))", "SMA 200 (SPY",
+                     "SMA 200 (SPY) "):
             self.assertIsNone(rg.hypothese_fuer(name, hyp), name)
         # Familien-Eintrag (Stern): eine Regel je Suchbegriff, alle unter derselben Idee
         self.assertEqual(rg.hypothese_fuer("79 Suchinteresse gold kaufen (GLD)", hyp), "79 Suchinteresse")

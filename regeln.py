@@ -408,8 +408,12 @@ def sammeln(demo: bool = False, nur: list[str] | None = None) -> tuple[list[Rege
 # ---------------------------------------------------------------------------
 # So MUSS eine Zeile des Eintrags anfangen, damit sie als Pflichtfeld zaehlt (nach '- **')
 PFLICHT_IM_EINTRAG = ("idee", "was die idee widerlegt", "vor dem ersten test")
-# Passt auf "ja" und "nein (nachtraeglich ...)", aber nicht auf "ja oder nein"
-_JA_ODER_NEIN = re.compile(r"(ja|nein)(\s*[(,.;:-].*)?", re.S)
+FELD_ANFANG = ("- **", "* **")                   # nur solche Zeilen sind Felder, Fliesstext zaehlt nicht
+MIN_ZEICHEN = 15                                 # so lang muessen Idee und Widerlegung mindestens sein
+# Passt auf "ja" und "nein (nachtraeglich ...)", aber nicht auf "ja oder nein" und nicht auf
+# "ja - eigentlich nein": Nach dem Wort ist nur EIN Zusatz in Klammern erlaubt.
+_JA_ODER_NEIN = re.compile(r"(ja|nein)(\s*\(.*\))?\s*\.?", re.S)
+_KLAMMER_ZUSATZ = re.compile(r" \([^()]*\)")      # genau ein Zusatz in Klammern, z. B. " (GLD)"
 
 
 def _feld(zeile: str) -> tuple[str, str]:
@@ -427,7 +431,17 @@ def hypothesen_laden(datei: Path | None = None) -> dict[str, dict]:
       familie      endet die Ueberschrift mit ' *', gilt der Eintrag fuer alle Regeln, deren Name mit ihr
                    beginnt (z. B. eine Regel je Suchbegriff). Der Stern gehoert nicht zum Namen.
     Zeilen in Code-Bloecken (zwischen ```) zaehlen nicht: Dort steht nur das Muster. Wer den Text aus
-    dem Muster unveraendert stehen laesst, hat das Feld nicht ausgefuellt."""
+    dem Muster unveraendert stehen laesst, hat das Feld nicht ausgefuellt.
+
+    Streng gelesen wird seit der zweiten Gegenpruefung (20.11.2026), im Zweifel gilt ein Eintrag als
+    unvollstaendig:
+      - Ein Eintrag endet an JEDER Ueberschrift (jede Zeile, die mit '#' beginnt), nicht nur an '## '.
+        Sonst liefen die Zeilen eines fremden Abschnitts in den Eintrag davor.
+      - Ein Feld ist eine Zeile, die mit '- **' beginnt. Fliesstext mit Doppelpunkt zaehlt nicht.
+      - Jedes Pflichtfeld steht genau einmal da. Steht es zweimal mit verschiedenem Inhalt, ist der
+        Eintrag unvollstaendig (welche Zeile soll gelten?).
+      - Idee und Widerlegung brauchen mindestens MIN_ZEICHEN Zeichen. Ein '-' oder '?' ist keine Idee.
+      - In der Vorab-Zeile zaehlt nur 'ja' oder 'nein', danach hoechstens ein Zusatz in Klammern."""
     datei = datei or HYPOTHESEN_DATEI
     if not datei.exists():
         return {}
@@ -447,34 +461,50 @@ def hypothesen_laden(datei: Path | None = None) -> dict[str, dict]:
         elif zeile.startswith("## "):
             titel = zeile[3:].strip()
             name = titel.rstrip("*").strip()
-            eintraege[name] = {"vorab": False, "gefunden": set(), "familie": titel.endswith("*")}
-        elif name:
+            eintraege[name] = {"vorab": False, "gefunden": set(), "familie": titel.endswith("*"),
+                               "werte": {}, "doppelt": False}
+        elif zeile.lstrip().startswith("#"):         # jede andere Ueberschrift beendet den Eintrag davor
+            name = None
+        elif name and zeile.lstrip().startswith(FELD_ANFANG):
             kopf, wert = _feld(zeile)
             pflicht = next((x for x in PFLICHT_IM_EINTRAG if kopf.startswith(x)), None)
-            if pflicht is None or not wert or wert in muster:
+            if pflicht is None:
+                continue
+            e = eintraege[name]
+            if pflicht in e["werte"]:                # das Feld gab es schon: Die erste Zeile zaehlt
+                e["doppelt"] = e["doppelt"] or wert != e["werte"][pflicht]
+                continue
+            e["werte"][pflicht] = wert
+            if not wert or wert in muster:
                 continue
             if pflicht == "vor dem ersten test":     # hier zaehlt nur ein klares ja oder nein
                 antwort = _JA_ODER_NEIN.fullmatch(wert.lower())
                 if antwort is None:
                     continue
-                eintraege[name]["vorab"] = antwort.group(1) == "ja"
-            eintraege[name]["gefunden"].add(pflicht)
-    return {n: {"vorab": e["vorab"], "vollstaendig": len(e["gefunden"]) == len(PFLICHT_IM_EINTRAG),
+                e["vorab"] = antwort.group(1) == "ja"
+            elif len(wert) < MIN_ZEICHEN:
+                continue
+            e["gefunden"].add(pflicht)
+    return {n: {"vorab": e["vorab"] and not e["doppelt"],
+                "vollstaendig": len(e["gefunden"]) == len(PFLICHT_IM_EINTRAG) and not e["doppelt"],
                 "familie": e["familie"]} for n, e in eintraege.items()}
 
 
 def hypothese_fuer(regelname: str, hypothesen: dict[str, dict]) -> str | None:
     """Der Eintrag, der zu einem Regelnamen gehoert. None = kein Eintrag.
 
-    Der Name muss gleich der Ueberschrift sein oder direkt danach mit ' (' weitergehen:
-    'SMA 200 (GLD)' gehoert zu 'SMA 200', aber 'SMA 2000 (GLD)' und 'SMA 200 mit Hebel (SPY)' nicht.
+    Der Name muss gleich der Ueberschrift sein, oder danach kommt genau EIN Zusatz in Klammern:
+    'SMA 200 (GLD)' gehoert zu 'SMA 200', aber 'SMA 2000 (GLD)', 'SMA 200 mit Hebel (SPY)',
+    'SMA 200 (SPY) mit Hebel 3' und 'SMA 200 (SPY) (neu)' nicht.
     So kann eine neue Regel nicht still den Eintrag einer anderen erben. Nur bei einem Familien-Eintrag
     (Ueberschrift mit ' *') darf nach einem Leerzeichen beliebiger Text folgen. Bei mehreren Treffern
     gilt der laengste."""
     def passt(n: str) -> bool:
+        if not regelname.startswith(n):
+            return False
         rest = regelname[len(n):]
-        return regelname.startswith(n) and (rest == "" or rest.startswith(" (") or (
-            bool(hypothesen[n].get("familie")) and rest.startswith(" ")))
+        return (rest == "" or _KLAMMER_ZUSATZ.fullmatch(rest) is not None
+                or (bool(hypothesen[n].get("familie")) and rest.startswith(" ")))
     passend = [n for n in hypothesen if passt(n)]
     return max(passend, key=len) if passend else None
 
