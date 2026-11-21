@@ -998,6 +998,89 @@ class TestPaperTrading(unittest.TestCase):
             pt.probeorder("US500")
         self.assertEqual((f.gesendet, g.gesendet, h.gesendet), ([], [], []))
 
+    # ---- Verfalls-Check im Abendlauf (Fahrplan vom 21.11.2026, Schritt 2). Bis dahin gab es keinen Test,
+    #      der den Check im Abendlauf ueberhaupt erreichte: Er rechnet erst ab 60 Paper-Tagen.
+    def _konto_mit_tagen(self, tage=70, bis=dt.date(2026, 11, 18)):
+        """paper_konto.csv mit so vielen Abenden fuellen, dass der Verfalls-Check rechnet."""
+        rng = np.random.default_rng(5)
+        equity = 10_000 * np.cumprod(1 + rng.normal(0.0005, 0.004, tage))
+        for tag, wert in zip(pd.bdate_range(end=bis, periods=tage), equity):
+            pt.konto_merken(tag.date(), float(wert))
+
+    def _pruefung(self):
+        return [e for e in self._buch() if e["art"] == "PRUEFUNG"]
+
+    def test_verfalls_check_ohne_vorteil_in_der_vorlage_loest_keinen_notaus_aus(self):
+        """Fund der Bestandsaufnahme: Fallen die Kurse der letzten 600 Tage, ist die Nachrechnung der
+        SMA-Regel nie investiert, ihr Mittelwert ist 0. Das hiess 'abschalten' und schrieb NOTAUS.txt,
+        egal wie das Konto lief. Jetzt heisst es 'nicht pruefbar', und der Lauf arbeitet normal weiter."""
+        self._konto_mit_tagen()
+        self.regeln(True)
+        pt.mt5 = f = FakeMT5(trend=-1)
+        _, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertIn("20: NICHT PRUEFBAR: Die Vorlage hat im Vergleichszeitraum keinen positiven Mittelwert", text)
+        self.assertFalse((pt.ORDNER / "NOTAUS.txt").exists())
+        self.assertEqual(len(f.gesendet), 1)                                  # der Kauf des Abends ging hinaus
+        pruefung, = self._pruefung()
+        self.assertEqual((pruefung["name"], pruefung["status"], pruefung["paper_tage"]), ("verfall", "nicht_pruefbar",
+                                                                                           70))
+        self.assertFalse(self._buch()[-1]["notaus"])
+        bericht = (pt.ORDNER / "abendbericht.txt").read_text(encoding="utf-8")
+        self.assertIn("Verfalls-Check: nicht pruefbar (Die Vorlage hat", bericht)
+        self.assertIn("HINWEIS: Verfalls-Check: nicht pruefbar", bericht)
+
+    def test_verfalls_check_mit_sehr_guter_vorlage_bricht_den_lauf_nicht_ab(self):
+        """Fund der Bestandsaufnahme: Steigen die Kurse der Vorlage sehr gleichmaessig (Jahres-Sharpe ueber
+        etwa 2,25), endete der Abendlauf mit einem OverflowError, ohne sein Ende zu schreiben."""
+        self._konto_mit_tagen()
+        self.regeln(True)
+        pt.mt5 = FakeMT5(trend=+1)
+        _, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        pruefung, = self._pruefung()
+        self.assertIn(pruefung["status"], ("ok", "beobachten", "abschalten"))  # gerechnet, kein Fehler
+        self.assertEqual((pruefung["paper_tage"], pruefung["vorlage_tage"]), (70, 400))
+        self.assertEqual(self._buch()[-1]["art"], "LAUF_ENDE")
+        self.assertNotIn("Verfalls-Check heute nicht moeglich", text)
+
+    def test_fehler_im_verfalls_check_bricht_den_lauf_nicht_ab(self):
+        self._konto_mit_tagen()
+        self.regeln(True)
+        pt.mt5 = FakeMT5(trend=+1)
+        with mock.patch.object(pt.v, "verfall_pruefen", side_effect=ZeroDivisionError("Probe")):
+            _, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertIn("20: Verfalls-Check heute nicht moeglich (ZeroDivisionError: Probe). Der Lauf geht weiter.", text)
+        pruefung, = self._pruefung()
+        self.assertEqual((pruefung["status"], pruefung["text"]), ("fehler", "ZeroDivisionError: Probe"))
+        self.assertEqual(self._buch()[-1]["art"], "LAUF_ENDE")
+        self.assertFalse((pt.ORDNER / "NOTAUS.txt").exists())
+        self.assertIn("ACHTUNG: Verfalls-Check: Die Rechnung brach mit einem Fehler ab (ZeroDivisionError: Probe)",
+                      (pt.ORDNER / "abendbericht.txt").read_text(encoding="utf-8"))
+
+    def test_echter_verfalls_alarm_loest_weiter_den_notaus_aus_und_steht_im_bericht(self):
+        """Unveraendert: Ein CUSUM-Alarm schreibt NOTAUS.txt. Neu ist nur, dass der Bericht es mit Beleg nennt."""
+        self._konto_mit_tagen()
+        self.regeln(True)
+        pt.mt5 = FakeMT5(trend=+1)
+        alarm = pt.v.VerfallErgebnis("abschalten", ["CUSUM 30.0 ueber Schwelle 20.0: Probe"], pd.Series(dtype=float),
+                                     pd.Series(dtype=float), 20.0, 100.0)
+        with mock.patch.object(pt.v, "verfall_pruefen", return_value=alarm):
+            self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertTrue((pt.ORDNER / "NOTAUS.txt").exists())
+        ende = self._buch()[-1]
+        self.assertTrue(ende["notaus"])
+        bericht = (pt.ORDNER / "abendbericht.txt").read_text(encoding="utf-8")
+        self.assertIn("ACHTUNG: Verfalls-Check: ABSCHALTEN (CUSUM 30.0 ueber Schwelle 20.0: Probe). Das hat den "
+                      "Notaus ausgeloest.", bericht)
+        self.assertIn("ACHTUNG: NOTAUS ist aktiv: Strategy Decay: CUSUM 30.0 ueber Schwelle 20.0: Probe", bericht)
+
+    def test_vor_60_paper_tagen_steht_der_verfalls_check_nicht_im_auftragsbuch(self):
+        self._konto_mit_tagen(tage=20)
+        self.regeln(True)
+        pt.mt5 = FakeMT5(trend=+1)
+        _, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertIn("20: Verfalls-Check ab 60 Paper-Tagen (bisher 20).", text)
+        self.assertEqual(self._pruefung(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

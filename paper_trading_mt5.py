@@ -793,7 +793,9 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
             print("\n20: Verfalls-Check heute uebersprungen (paper_konto.csv nicht lesbar).")
         elif nur_sma:
             mit_regel = {s: k for s, k in kerzen.items() if entscheidungen.get(s) and entscheidungen[s].regeln}
-            verfall_check(equity, mit_regel, risiko)
+            pruefung = verfall_check(equity, mit_regel, risiko)
+            if pruefung["status"] != "zu_frueh":             # die ersten 60 Abende steht nichts im Auftragsbuch
+                buch.schreibe("PRUEFUNG", name="verfall", **pruefung)
         else:
             print("\n20: Verfalls-Check vergleicht bisher nur mit dem SMA-200-Backtest; "
                   "fuer andere freigegebene Regeln folgt er spaeter.")
@@ -811,17 +813,25 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
     return aktionen
 
 
-def verfall_check(equity: pd.Series, kerzen: dict, risiko: RisikoManager):
-    """20: Laeuft Paper schlechter als der Backtest auf denselben MT5-Daten?"""
-    r = equity.pct_change().dropna()
-    if len(r) < 60 or not kerzen:
-        print(f"\n20: Verfalls-Check ab 60 Paper-Tagen (bisher {len(r)}).")
-        return
-    daten = {s: k[["Open", "High", "Low", "Close"]] for s, k in kerzen.items()}
-    bt = v.simuliere(daten, v.sma_strategie(daten, {"sma": SMA_TAGE})).renditen.iloc[SMA_TAGE:]
-    ergebnis = v.verfall_pruefen(r, bt)
-    print(f"\n20: {ergebnis}")
-    v.verfall_an_risiko_melden(ergebnis, risiko)
+def verfall_check(equity: pd.Series, kerzen: dict, risiko: RisikoManager) -> dict:
+    """20: Laeuft Paper schlechter als der Backtest auf denselben MT5-Daten?
+    Rueckgabe: status und text fuer das Auftragsbuch. Ein Fehler in der Rechnung bricht den Abendlauf nicht
+    ab: Er steht als status "fehler" im Ergebnis, und der Lauf schreibt danach sein Ende wie immer."""
+    try:
+        r = equity.pct_change().dropna()
+        if len(r) < 60 or not kerzen:
+            print(f"\n20: Verfalls-Check ab 60 Paper-Tagen (bisher {len(r)}).")
+            return {"status": "zu_frueh", "text": f"ab 60 Paper-Tagen (bisher {len(r)})", "paper_tage": len(r)}
+        daten = {s: k[["Open", "High", "Low", "Close"]] for s, k in kerzen.items()}
+        bt = v.simuliere(daten, v.sma_strategie(daten, {"sma": SMA_TAGE})).renditen.iloc[SMA_TAGE:]
+        ergebnis = v.verfall_pruefen(r, bt)
+        print(f"\n20: {ergebnis}")
+        v.verfall_an_risiko_melden(ergebnis, risiko)
+        return {"status": ergebnis.status, "text": "; ".join(ergebnis.gruende) or "keine Auffaelligkeit",
+                "paper_tage": len(r), "vorlage_tage": len(bt)}
+    except Exception as e:                                   # noqa: BLE001
+        print(f"\n20: Verfalls-Check heute nicht moeglich ({type(e).__name__}: {e}). Der Lauf geht weiter.")
+        return {"status": "fehler", "text": f"{type(e).__name__}: {e}"}
 
 
 def orderfehler_zuruecksetzen() -> None:

@@ -1710,14 +1710,16 @@ def _cusum_schwelle(k: float, fehlalarm_tage: float) -> float:
     for _ in range(200):
         h = (lo + hi) / 2
         x = 2 * k * h
-        arl0 = (math.exp(x) - x - 1) / (2 * k * k)
+        # math.exp laeuft ueber, sobald x groesser als etwa 709 ist. Das geschah bei einem Jahres-Sharpe der
+        # Vorlage ueber etwa 2,25 schon im ersten Schritt. So weit oben ist die Schwelle ohnehin zu hoch.
+        arl0 = math.inf if x > 700 else (math.exp(x) - x - 1) / (2 * k * k)
         lo, hi = (h, hi) if arl0 < fehlalarm_tage else (lo, h)
     return (lo + hi) / 2
 
 
 @dataclass
 class VerfallErgebnis:
-    status: str                    # "ok", "beobachten" oder "abschalten"
+    status: str                    # "ok", "beobachten", "abschalten" oder "nicht_pruefbar"
     gruende: list[str]
     rollender_sharpe: pd.Series
     cusum: pd.Series
@@ -1725,7 +1727,7 @@ class VerfallErgebnis:
     erwartete_erkennung_tage: float
 
     def __str__(self):
-        return f"{self.status.upper()}: " + ("; ".join(self.gruende) or "keine Auffaelligkeit")
+        return f"{self.status.upper().replace('_', ' ')}: " + ("; ".join(self.gruende) or "keine Auffaelligkeit")
 
 
 def verfall_pruefen(live_renditen: pd.Series, backtest_renditen: pd.Series,
@@ -1739,13 +1741,19 @@ def verfall_pruefen(live_renditen: pd.Series, backtest_renditen: pd.Series,
          Ueber der Schwelle -> 'abschalten'. Halbe Schwelle -> 'beobachten'.
       2. Rollender Sharpe ueber 'fenster' Tage unter 0 -> 'beobachten'.
       3. Drawdown groesser als max_dd_grenze (z. B. schlechteste 1 % aus Monte-Carlo) -> 'abschalten'.
+
+    Hat die Vorlage (backtest_renditen) selbst keinen positiven Mittelwert, ist das Ergebnis 'nicht_pruefbar':
+    Ohne versprochenen Vorteil laesst sich nicht messen, ob einer verloren ging. Frueher hiess das sofort
+    'abschalten'. Das sagte aber nichts ueber die neuen Renditen und loeste im Abendlauf den Notaus aus.
     """
     mu, sigma = backtest_renditen.mean(), backtest_renditen.std()
     r = live_renditen.dropna()
     gruende = []
     status = "ok"
-    if mu <= 0 or sigma <= 0:
-        return VerfallErgebnis("abschalten", ["Backtest hatte gar keinen positiven Vorteil"],
+    if not (mu > 0 and sigma > 0):                       # auch: leere Vorlage (dann sind beide Werte NaN)
+        return VerfallErgebnis("nicht_pruefbar", ["Die Vorlage hat im Vergleichszeitraum keinen positiven "
+                                                  "Mittelwert. Ob ein Vorteil verloren ging, laesst sich so "
+                                                  "nicht messen"],
                                pd.Series(dtype=float), pd.Series(dtype=float), float("nan"), float("nan"))
     k = mu / sigma / 2              # halber Weg zwischen "Vorteil wie im Backtest" und "kein Vorteil"
     h = _cusum_schwelle(k, fehlalarm_jahre * TAGE_PRO_JAHR)
@@ -1782,8 +1790,9 @@ def verfall_pruefen(live_renditen: pd.Series, backtest_renditen: pd.Series,
 
 
 def verfall_an_risiko_melden(ergebnis: VerfallErgebnis, risiko) -> None:
-    """Verbindung zu risiko.py: Bei 'abschalten' wird der Notaus (Baustein 10) ausgeloest.
-    Bestehende Positionen kann man weiter schliessen, aber keine neuen eroeffnen."""
+    """Verbindung zu risiko.py: Bei 'abschalten' wird der Notaus (Baustein 10) ausgeloest. Der Notaus stoppt
+    im Abendlauf alles, auch das Schliessen: Offene Positionen bleiben mit ihrem Stop beim Broker liegen.
+    'nicht_pruefbar' und 'beobachten' loesen nichts aus."""
     if ergebnis.status == "abschalten":
         risiko.notaus_ausloesen("Strategy Decay: " + "; ".join(ergebnis.gruende))
 

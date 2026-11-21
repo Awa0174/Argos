@@ -125,6 +125,8 @@ def baue(eintraege: list[dict], lauf_id: str | None = None) -> dict:
                                                                                "stimmen")},
         "konto": {**(kopf.get("konto") or {}), "equity_ende": (fuss or {}).get("equity")},
         "symbole": symbole, "verwaltet": sorted(kopf.get("symbole") or {}),
+        "pruefungen": [{**{k: e.get(k) for k in ("name", "status", "text", "paper_tage", "vorlage_tage")},
+                        "beleg": _beleg(e)} for e in meine if e["art"] == "PRUEFUNG"],
         "wiederanlauf": [{**{k: e.get(k) for k in ("auftrag_id", "aus_lauf", "symbol", "aktion", "ergebnis", "folge",
                                                    "hinweis")}, "beleg": _beleg(e)}
                          for e in meine if e["art"] == "WIEDERANLAUF"],
@@ -215,6 +217,16 @@ def auffaelligkeiten(b: dict) -> list[dict]:
         if ende.get("auftragsbuch_luecken"):
             fund("ACHTUNG", f"{ende['auftragsbuch_luecken']} Eintrag/Eintraege liessen sich nicht ins Auftragsbuch "
                  "schreiben.", b["belege"]["ende"])
+    for p in b.get("pruefungen") or []:
+        if p["name"] != "verfall":
+            continue
+        if p["status"] == "abschalten":
+            fund("ACHTUNG", f"Verfalls-Check: ABSCHALTEN ({p['text']}). Das hat den Notaus ausgeloest.", p["beleg"])
+        elif p["status"] == "fehler":
+            fund("ACHTUNG", f"Verfalls-Check: Die Rechnung brach mit einem Fehler ab ({p['text']}). Der Lauf ging "
+                 "weiter, geprueft wurde heute nichts.", p["beleg"])
+        elif p["status"] in ("beobachten", "nicht_pruefbar"):
+            fund("HINWEIS", f"Verfalls-Check: {p['status'].replace('_', ' ')} ({p['text']}).", p["beleg"])
     heute = b.get("regeln_heute")
     if heute is not None and not heute.get("entschieden") and b["modus"] != "probeorder":
         fund("HINWEIS", "Heute hat keine freigegebene Regel entschieden. Der Lauf kann deshalb nichts kaufen.",
@@ -362,6 +374,11 @@ def als_text(b: dict) -> str:
             z.append(f"  {symbol:<10} {_stand(p)}")
         if not ende["positionen"]:
             z.append("  keine offene Position von Argos")
+    for p in b.get("pruefungen") or []:
+        if p["name"] == "verfall":
+            tage = (f", {p['paper_tage']} Paper-Tage gegen {p['vorlage_tage']} Tage Vorlage"
+                    if p.get("vorlage_tage") else "")
+            z += ["", f"Verfalls-Check: {str(p['status']).replace('_', ' ')} ({p['text']}){tage}  [{p['beleg']}]"]
     if b["risiko_zeilen"]:
         z += ["", "Zeilen der Risiko-Schicht:"] + [f"  {zeile}" for zeile in b["risiko_zeilen"]]
     z += ["", "Auffaelligkeiten:"]

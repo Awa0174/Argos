@@ -137,8 +137,9 @@ def main():
         ver = v.verfall_pruefen(oos.iloc[grenze:], oos.iloc[:grenze],
                                 max_dd_grenze=-mcb["MaxDD schlechteste 1 %"])
         sag(f"  {ver}")
-        sag(f"  Hinweis: Faellt der Vorteil komplett weg, dauert es im Schnitt ca. "
-            f"{ver.erwartete_erkennung_tage / v.TAGE_PRO_JAHR:.1f} Jahre, bis der CUSUM-Alarm sicher kommt.")
+        if ver.status != "nicht_pruefbar":
+            sag(f"  Hinweis: Faellt der Vorteil komplett weg, dauert es im Schnitt ca. "
+                f"{ver.erwartete_erkennung_tage / v.TAGE_PRO_JAHR:.1f} Jahre, bis der CUSUM-Alarm sicher kommt.")
     else:
         sag("  Zu wenig Daten fuer diesen Check.")
 

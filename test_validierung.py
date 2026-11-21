@@ -1619,6 +1619,42 @@ class TestVerfall(unittest.TestCase):         # 20
         v.verfall_an_risiko_melden(v.verfall_pruefen(live, self.backtest), rm)
         self.assertTrue(rm.ist_notaus())
 
+    def test_vorlage_ohne_vorteil_ist_nicht_pruefbar_und_loest_keinen_notaus_aus(self):
+        """Fund der Bestandsaufnahme vom 21.11.2026: Hatte die Vorlage keinen positiven Mittelwert, hiess das
+        Ergebnis sofort 'abschalten', egal wie die neuen Renditen aussahen. Im Abendlauf schrieb das NOTAUS.txt.
+        Die Vorlage dort sind nur etwa 400 Tage: Ein Mittelwert unter null kommt dabei oft vor."""
+        from risiko import RisikoManager
+        live = pd.Series(self.rng.normal(0.001, 0.01, 252))
+        for vorlage in (pd.Series(self.rng.normal(-0.0005, 0.01, 400)), pd.Series([0.0] * 400),
+                        pd.Series(dtype=float)):
+            e = v.verfall_pruefen(live, vorlage)
+            self.assertEqual(e.status, "nicht_pruefbar")
+            self.assertIn("keinen positiven Mittelwert", e.gruende[0])
+            rm = RisikoManager()
+            v.verfall_an_risiko_melden(e, rm)
+            self.assertFalse(rm.ist_notaus())
+        self.assertTrue(str(e).startswith("NICHT PRUEFBAR: "))
+
+    def test_sehr_gute_vorlage_bricht_nicht_mit_rechenfehler_ab(self):
+        """Fund der Bestandsaufnahme vom 21.11.2026: Ab einem Jahres-Sharpe der Vorlage ueber etwa 2,25 lief
+        math.exp in der Schwellen-Rechnung ueber (OverflowError). Der Abendlauf brach damit ab."""
+        for sharpe in (2.0, 2.5, 4.0, 8.0, 30.0):
+            tag = sharpe / math.sqrt(v.TAGE_PRO_JAHR) * 0.01
+            vorlage = pd.Series(self.rng.normal(tag, 0.01, 2520))
+            e = v.verfall_pruefen(pd.Series(self.rng.normal(tag, 0.01, 252)), vorlage)
+            self.assertTrue(math.isfinite(e.schwelle) and e.schwelle > 0, sharpe)
+            self.assertNotEqual(e.status, "abschalten", sharpe)              # gleich gut: kein Alarm
+            schlecht = v.verfall_pruefen(pd.Series(self.rng.normal(-tag, 0.01, 1000)), vorlage)
+            self.assertEqual(schlecht.status, "abschalten", sharpe)          # der Check sieht weiter hin
+
+    def test_schwelle_haelt_die_vorgegebene_fehlalarm_zeit(self):
+        """Die Schwelle h loest die Gleichung von Siegmund. Unterhalb der alten Ueberlauf-Grenze ist sie
+        dieselbe wie vorher, darueber gab es vorher gar kein Ergebnis."""
+        for k in (0.01, 0.03, 0.07, 0.14, 0.5, 2.0):
+            h = v._cusum_schwelle(k, 2520)
+            x = 2 * k * h
+            self.assertAlmostEqual((math.exp(x) - x - 1) / (2 * k * k) / 2520, 1.0, places=6, msg=str(k))
+
 
 class TestVorhersagen(unittest.TestCase):     # 18
     def setUp(self):

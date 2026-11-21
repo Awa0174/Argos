@@ -26,7 +26,7 @@ Ziel: Die KI soll unterscheiden können, ob eine Strategie einen **echten Vortei
    - *Sharpe größer als 0?* (Probabilistic Sharpe Ratio)
    - *Deflated Sharpe*: Die Hürde steigt mit der Zahl der getesteten Varianten. Wer 100 Varianten probiert, findet immer eine, die gut aussieht.
    - *Zufalls-Timing*: Dieselben Signale werden zeitlich zufällig verschoben. Ist die echte Strategie nicht besser, kommt der Gewinn vom Markt und nicht vom Timing.
-8. **20 Verfall**: Ein CUSUM-Test summiert Tag für Tag, wie weit die Renditen hinter dem Backtest zurückbleiben. Das Ergebnis heißt „ok“, „beobachten“ oder „abschalten“. Mit `verfall_an_risiko_melden()` löst „abschalten“ den Notaus in `risiko.py` aus.
+8. **20 Verfall**: Ein CUSUM-Test summiert Tag für Tag, wie weit die Renditen hinter dem Backtest zurückbleiben. Das Ergebnis heißt „ok“, „beobachten“, „abschalten“ oder „nicht prüfbar“. Mit `verfall_an_risiko_melden()` löst „abschalten“ den Notaus in `risiko.py` aus. „Nicht prüfbar“ heißt: Die Vorlage hatte im Vergleichszeitraum selbst keinen positiven Mittelwert. Dann lässt sich nicht messen, ob ein Vorteil verloren ging, und es wird nichts ausgelöst. Bis zum 21.11.2026 hieß dieser Fall sofort „abschalten“.
 9. **Gesamturteil**: eine Checkliste mit sieben Prüfungen.
 
 **p-Wert, einfach erklärt:** So wahrscheinlich wäre ein mindestens so gutes Ergebnis, wenn die Strategie in Wahrheit **keinen** Vorteil hätte. Unter 0,05 gilt als „wahrscheinlich kein Zufall“. Das ist ein Hinweis, kein Beweis.
@@ -71,6 +71,7 @@ Die Demo-Kurse sind Zufall. Dort **soll** die SMA-Strategie durchfallen, und das
 - **Yahoo-Daten sind nicht ganz „point-in-time“.** Bereinigte Kurse werden bei jeder Dividende rückwirkend angepasst. Außerdem siehst du nur Werte, die es heute noch gibt (Survivorship Bias). Für ETFs wie SPY ist das klein, bei Einzelaktien ist es groß.
 - **Die schnelle Simulation (`simuliere`) kennt keine Stops.** Sie rechnet mit Zielgewichten. Die Zeile „SMA 200 + Risiko-Schicht“ in der Benchmark-Tabelle nutzt dagegen den echten `backtest_mit_risiko.py`.
 - **Der Verfall lässt sich nur langsam erkennen.** Bei Tagesdaten und einem Sharpe um 0,5 braucht der CUSUM im Schnitt mehrere Jahre, bis ein verschwundener Vorteil sicher auffällt. Das Programm zeigt dir diese Zeit an. Deshalb gibt es zusätzlich die schnelle Drawdown-Grenze aus Monte-Carlo.
+- **Der Verfalls-Check schlägt auch ohne Verfall an.** Die Schwelle ist so gewählt, dass im Schnitt alle 10 Jahre ein Fehlalarm kommt (`fehlalarm_jahre=10`). Über fünf Jahre ist das etwa jede dritte bis jede zweite Strategie, obwohl sich nichts verschlechtert hat. In einer Probe mit künstlichen Kursen waren es 105 von 253 Fällen. Im Abendlauf kommt dazu, dass die Vorlage nur etwa 400 Tage lang ist und ihr Mittelwert deshalb stark schwankt. Ein Alarm ist ein Anlass nachzusehen, kein Beweis.
 
 ## Selbst ausprobieren
 

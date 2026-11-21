@@ -64,7 +64,7 @@ Was dabei passiert:
 | `paper_auftraege.jsonl` | das Auftragsbuch: zu jeder Order die Absicht, die Antwort des Brokers und der Abgleich danach. Entsteht auch im Trockenlauf. Siehe den Abschnitt „Auftragsbuch, Brokerabgleich und Abendbericht“ |
 | `abendbericht.txt` | der Bericht zum letzten Lauf zum Lesen. Ansehen mit `python abendbericht.py` |
 | `abendberichte.jsonl` | alle Berichte als Daten, eine Zeile je Lauf |
-| `paper_konto.csv` | Kontostand pro Tag. Daraus wird ab 60 Tagen der Verfalls-Check (20) |
+| `paper_konto.csv` | Kontostand pro Tag. Daraus wird ab 60 Tagen der Verfalls-Check (20). Sein Ergebnis steht dann im Auftragsbuch und im Abendbericht. Ein Rechenfehler im Check bricht den Lauf nicht mehr ab |
 | `paper_zustand.json` | Gedächtnis der Risiko-Schicht zwischen den Tagen (Höchststand, Sperren, welche Symbole ausgestoppt wurden und an welchem Abend der Lauf das bemerkt hat) |
 | `vorhersagen.csv` | jeder Einstieg als Vorhersage „in 20 Handelstagen höher“ (18). Wird automatisch ausgewertet |
 
