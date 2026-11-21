@@ -86,9 +86,9 @@ Wenn du nur einzelne Dateien mitnimmst, dann **vor dem ersten Lauf** mindestens 
 | `versuchsbuch.json` und `versuchsbuch_sicherung.json` | jede Variante, die je getestet wurde (daraus entsteht die Hürde von Prüfung 5) |
 | `pruefung5_stand.json` | wie hoch die Hürde von Prüfung 5 schon einmal war |
 
-Für das Paper Trading kommen dazu: `paper_zustand.json`, `paper_protokoll.csv`, `paper_konto.csv`, `regeln_stimmen.csv` und `vorhersagen.csv`. Ohne sie fehlt nur der bisherige Verlauf.
+Für das Paper Trading kommen dazu: `paper_zustand.json`, `paper_protokoll.csv`, `paper_konto.csv`, `regeln_stimmen.csv`, `vorhersagen.csv`, `paper_auftraege.jsonl` und `abendberichte.jsonl`. Ohne sie fehlt nur der bisherige Verlauf.
 
-**Wichtig, falls es sie gibt:** `NOTAUS.txt`. Diese Datei ist der Notaus. Solange sie im Ordner liegt, eröffnet das Paper Trading nichts Neues. Du kannst sie selbst angelegt haben, oder das Programm hat sie nach drei technischen Fehlern in Folge geschrieben. Bleibt sie auf dem alten Rechner zurück, ist der Notaus auf dem neuen Rechner aufgehoben, ohne dass du das entschieden hast. Nimm sie also mit und lösche sie erst, wenn du den Grund kennst.
+**Wichtig, falls es sie gibt:** `NOTAUS.txt`. Diese Datei ist der Notaus. Solange sie im Ordner liegt, sendet das Paper Trading nichts an den Broker: kein Kauf, kein Verkauf, kein Stop. Du kannst sie selbst angelegt haben, oder das Programm hat sie nach drei technischen Fehlern in Folge geschrieben. Eine Serie von Orderfehlern schreibt keine `NOTAUS.txt`: Sie sperrt nur neue Käufe und steht in `paper_zustand.json`. Bleibt sie auf dem alten Rechner zurück, ist der Notaus auf dem neuen Rechner aufgehoben, ohne dass du das entschieden hast. Nimm sie also mit und lösche sie erst, wenn du den Grund kennst.
 
 Deine Schlüssel stehen in `schluessel.env`. Diese Datei bitte nur mit dem USB-Stick übertragen, nie per E-Mail oder Chat.
 

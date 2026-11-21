@@ -60,7 +60,10 @@ Was dabei passiert:
 
 | Datei | Inhalt |
 |---|---|
-| `paper_protokoll.csv` | jede Aktion mit Zeit, Lots, Kurs und Stop |
+| `paper_protokoll.csv` | jede Aktion mit Zeit, Lots, Kurs und Stop. Seit dem 21.11.2026 steht dort die vom Broker bestätigte Menge und der ausgeführte Kurs, nicht mehr der angefragte |
+| `paper_auftraege.jsonl` | das Auftragsbuch: zu jeder Order die Absicht, die Antwort des Brokers und der Abgleich danach. Entsteht auch im Trockenlauf. Siehe den Abschnitt „Auftragsbuch, Brokerabgleich und Abendbericht“ |
+| `abendbericht.txt` | der Bericht zum letzten Lauf zum Lesen. Ansehen mit `python abendbericht.py` |
+| `abendberichte.jsonl` | alle Berichte als Daten, eine Zeile je Lauf |
 | `paper_konto.csv` | Kontostand pro Tag. Daraus wird ab 60 Tagen der Verfalls-Check (20) |
 | `paper_zustand.json` | Gedächtnis der Risiko-Schicht zwischen den Tagen (Höchststand, Sperren, welche Symbole ausgestoppt wurden und an welchem Abend der Lauf das bemerkt hat) |
 | `vorhersagen.csv` | jeder Einstieg als Vorhersage „in 20 Handelstagen höher“ (18). Wird automatisch ausgewertet |
@@ -75,11 +78,12 @@ Regeln einmal „raus“ gesagt haben. Verkauft das Programm selbst (weil die Re
 Sagen die Regeln am nächsten Abend wieder „investiert“, wird gekauft. Bis zum 20.11.2026 wurde ein eigener Verkauf
 fälschlich wie ein Stop behandelt.
 
-**Wenn eine Order nicht ausgeführt wird:** Lehnt der Broker eine Order ab oder kommt keine Antwort, steht in der
+**Wenn eine Order nicht ausgeführt wird:** Lehnt der Broker eine Order ab oder bleibt sie ohne Wirkung, steht in der
 Statuszeile und in `paper_protokoll.csv` „NICHT AUSGEFUEHRT“ mit dem Grund, zum Beispiel `KAUF NICHT AUSGEFUEHRT`
 und dahinter „vom Broker abgelehnt, Code …“. Bis zum 20.11.2026 stand dort trotzdem „KAUF“ oder „fehlenden Stop
 gesetzt“, und nur eine Risiko-Zeile weiter unten zeigte die Ablehnung. Steht bei einer Position „hat KEINEN Stop“,
-setze bitte in MT5 selbst einen Stop oder schließe die Position.
+setze bitte in MT5 selbst einen Stop oder schließe die Position. Seit dem 21.11.2026 sieht das Programm nach jeder Order
+beim Broker nach, was wirklich passiert ist. Die Einzelheiten stehen im nächsten Abschnitt.
 
 **Alte Kurse von MT5:** Ist die letzte Tageskerze von MT5 älter als 5 Tage, überspringt der Lauf das Symbol und sagt
 das in der Statuszeile. Meist ist MT5 dann nicht mit dem Server verbunden. Eine offene Position in diesem Symbol wird
@@ -116,6 +120,87 @@ Suchdaten). Die Wirtschaftszahlen von FRED holt der Abendlauf seit dem 20.11.202
 stimmt an dem Abend nicht mit und schreibt nichts mit. Vorher hätte sie still mit den alten Daten abgestimmt.
 Die Tabelle dazu steht in `ANLEITUNG_REGELN.md` im Abschnitt „Zusatzdaten müssen frisch sein“.
 
+## Auftragsbuch, Brokerabgleich und Abendbericht (seit dem 21.11.2026)
+
+**Warum:** Vorher stand im Protokoll, was das Programm senden wollte, und nicht, was der Broker getan hat. Eine
+abgelehnte Order, eine fehlende Antwort und eine nur teilweise ausgeführte Order ließen sich hinterher nicht sicher
+unterscheiden. Nach einer fehlenden Antwort sah das Programm nicht nach, ob die Order trotzdem gewirkt hatte.
+
+**Das Auftragsbuch** ist die Datei `paper_auftraege.jsonl`. Sie wird nur verlängert, nie umgeschrieben, und sie
+entsteht auch im Trockenlauf. Jeder Lauf bekommt eine Lauf-ID, zum Beispiel `L261121-213005-a1b2` (Tag, Uhrzeit,
+vier Zufallszeichen). Zu jeder Order stehen drei Einträge im Buch:
+
+| Eintrag | Bedeutung |
+|---|---|
+| `ABSICHT` | Was gesendet werden soll und warum. Der Eintrag wird geschrieben, **bevor** die Order hinausgeht. Stürzt der Rechner danach ab, sieht der nächste Lauf, dass etwas offen ist |
+| `ANTWORT` | Was der Broker geantwortet hat: `ausgefuehrt`, `teilweise`, `abgelehnt` (mit Code), `keine_antwort`, `nicht_gesendet` (Notaus) oder `trockenlauf` |
+| `ABGLEICH` | Was die Position beim Broker **danach** wirklich zeigt: `bestaetigt`, `abweichung`, `nachtraeglich_ausgefuehrt`, `nicht_ausgefuehrt` oder `nicht_pruefbar`. Dazu Geldkurs, Briefkurs, angefragter und ausgeführter Kurs |
+
+Dazu kommen Einträge für den Kopf des Laufs (Zeit, Modus, Fassung und Werte der Risiko-Schicht, Fingerabdruck des
+Codes, Stand der Freigabe-Liste), für die Regeln des Abends, für jedes Symbol (letzte Kerze, Status), für den
+Wiederanlauf und für den Endzustand beim Broker. Kontonummer, Servername und Schlüssel stehen in keiner dieser
+Dateien. Der Kontostand in der Demo-Währung steht im Kopf und am Ende des Laufs.
+
+**Was das Programm jetzt anders macht:**
+
+- **Fehlende Antwort:** Kommt vom Broker keine Antwort, liest das Programm die Position und sieht nach, ob die Order
+  trotzdem gewirkt hat. Hat sie gewirkt, zählt sie als ausgeführt (`nachtraeglich_ausgefuehrt`). Hat sie nicht
+  gewirkt, steht dort „NICHT AUSGEFUEHRT“.
+- **Teilausführung:** Führt der Broker nur einen Teil aus, zählt die Menge, die beim Broker wirklich liegt.
+- **Stop:** Nach jeder Stop-Änderung liest das Programm den Stop zurück. Meldet der Broker „erledigt“, der Stop liegt
+  aber woanders, ist das eine `abweichung`. Legt der Broker eine Position ohne Stop an, setzt das Programm den Stop
+  sofort nach.
+- **Wiederanlauf:** Findet ein Lauf mit `--handeln` im Auftragsbuch eine Absicht ohne geklärten Ausgang (Absturz
+  mitten im Lauf oder verlorene Antwort), klärt er sie zuerst und sendet erst dann Neues. Lässt sich etwas nicht
+  klären, wird das Symbol an diesem Abend vorsichtig wie ausgestoppt behandelt.
+- **Eigener Verkauf mit verlorener Antwort:** Er zählt nicht mehr als Stop und löst keine falsche Pause aus.
+
+**Serie von Orderfehlern und Kaufsperre:** Als Orderfehler zählen eine abgelehnte Order, eine Order ohne Antwort
+des Brokers (auch wenn sie sich beim Nachsehen als ausgeführt zeigt) und eine Abweichung beim Abgleich. Die Serie wird in `paper_zustand.json` gemerkt und gilt über mehrere
+Abende. Ein gültiger Kurs setzt sie nicht zurück. Sie endet nur mit einer Order, die ausgeführt **und** beim Broker
+bestätigt ist. Nach 3 Orderfehlern in Folge gilt eine **Kaufsperre**: Das Programm kauft nichts Neues, schließt aber
+weiter Positionen und setzt weiter Stops. Der Lauf sagt das jeden Abend („KAUFSPERRE“). Kennst du den Grund, hebst du
+die Sperre so auf:
+
+```powershell
+python paper_trading_mt5.py --orderfehler-zuruecksetzen
+```
+
+Die Kaufsperre ist nicht der Notaus. Der Notaus (`NOTAUS.txt`) würde auch das Setzen eines fehlenden Stops verbieten.
+Genau das soll nach Orderfehlern möglich bleiben.
+
+**Der Abendbericht** entsteht nach jedem Lauf nur aus dem Auftragsbuch. Er nennt Lauf-ID, Zeit, Datenstand je Symbol,
+die Regeln des Abends, die Fassung der Risiko-Schicht, jede beabsichtigte Aktion, die Antwort des Brokers, den
+Abgleich und den Endzustand. Auffälligkeiten stehen oben mit „ACHTUNG“ oder „HINWEIS“. Hinter jeder Angabe steht ein
+Beleg der Form `Lauf-ID#Nummer`. Das ist die Nummer des Eintrags im Auftragsbuch.
+
+```powershell
+python abendbericht.py              # den Bericht zum letzten Lauf zeigen
+python abendbericht.py --alle       # eine Zeile je Lauf
+python abendbericht.py --lauf L261121-213005-a1b2
+python abendbericht.py --demo       # Vorführung ohne MetaTrader, alles darin ist künstlich
+```
+
+Die Vorführung rechnet sechs nachgebaute Abende mit Störungen (Ablehnung, verlorene Antwort, Position ohne Stop,
+Absturz, Wiederanlauf) und schreibt `abendbericht_demo.txt`. Sie fasst deine eigenen Dateien nicht an.
+
+**Probeorder von Hand:** Der nachgebaute Broker in den Tests ist nur so gut wie meine Annahmen über MT5. Mit
+
+```powershell
+python paper_trading_mt5.py --probeorder US500
+```
+
+kauft das Programm auf dem Demokonto die kleinste Menge mit Stop, ändert den Stop einmal und schließt die Position
+wieder. Jeder der drei Schritte läuft durch das Auftragsbuch. Das kostet auf dem Demokonto den Spread der kleinsten
+Menge. Keine Regel löst das aus, und `paper_zustand.json` bleibt unberührt. Ist der Markt geschlossen (Wochenende),
+lehnt der Broker ab. Auch das ist ein brauchbarer Probelauf, weil er zeigt, wie ein echtes MT5 eine Ablehnung meldet.
+Schick mir danach bitte die Ausgabe von `python abendbericht.py`.
+
+**Was noch nicht belegt ist:** Alles hier ist gegen einen nachgebauten Broker getestet. Ob ein echtes MT5 die
+Kosten eines Geschäfts (Kommission, Swap) über die Abfrage der Geschäfte liefert, zeigt erst die Probeorder.
+Fehlen sie, zeigt der Bericht nur Spanne (Briefkurs minus Geldkurs) und Schlupf (ausgeführter minus angefragter
+Kurs), und der Lauf geht weiter.
+
 ## Was im Vergleich zum Backtest anders ist
 
 - **Die Positionsgröße wird in Lots gerechnet** und auf die erlaubte Schrittweite **abgerundet**, oft 0,01 oder 0,1. Bei 10.000 € Demokonto und 1 % Risiko ist die Position manchmal kleiner als das Minimum. Dann steht dort „KEIN KAUF … unter Minimum“. Das ist Absicht, denn die Risiko-Schicht wird nie überschritten.
@@ -130,7 +215,7 @@ Die Tabelle dazu steht in `ANLEITUNG_REGELN.md` im Abschnitt „Zusatzdaten müs
 python -m unittest test_paper_trading.py -v   # mit einem nachgebauten MT5, am Ende muss "OK" stehen
 ```
 
-Die Tests prüfen: Ein Echtgeldkonto wird abgelehnt, der Trockenlauf sendet nichts, der Stop liegt unter dem Kurs, das Risiko bleibt höchstens 1 %, die Datei `NOTAUS.txt` blockiert, und fremde Positionen bleiben unberührt.
+Dazu gehören seit dem 21.11.2026 `test_auftragsbuch.py` und `test_abendbericht.py`. Die Tests prüfen: Ein Echtgeldkonto wird abgelehnt, der Trockenlauf sendet nichts, der Stop liegt unter dem Kurs, das Risiko bleibt höchstens 1 %, die Datei `NOTAUS.txt` blockiert, und fremde Positionen bleiben unberührt.
 **Ehrlich gesagt:** Mit einem echten MT5 konnte ich das Programm nicht testen. Beim ersten echten Lauf bitte immer zuerst den Trockenlauf machen und mir die Ausgabe schicken. Das gilt besonders für die Fehlerfälle: Wie ein echtes MT5 eine Ablehnung, eine fehlende Antwort oder eine gescheiterte Abfrage genau meldet, kenne ich nur aus seiner Beschreibung.
 
 ## Sofort stoppen und Rückgängig machen

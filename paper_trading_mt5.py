@@ -19,6 +19,14 @@ Start (in PowerShell, venv aktiv):
   python paper_trading_mt5.py --symbole 500     Symbole suchen, die "500" enthalten
   python paper_trading_mt5.py                   TROCKENLAUF: zeigt nur, was passieren wuerde
   python paper_trading_mt5.py --handeln         sendet die Orders wirklich (nur ans Demokonto)
+  python paper_trading_mt5.py --probeorder US500
+                                                Probe von Hand: kleinste Menge kaufen, Stop aendern, schliessen
+  python paper_trading_mt5.py --orderfehler-zuruecksetzen
+                                                die Kaufsperre nach einer Serie von Orderfehlern aufheben
+
+Jede Order steht dreifach im Auftragsbuch (paper_auftraege.jsonl, siehe auftragsbuch.py): die Absicht, die
+Antwort des Brokers und der Abgleich mit dem, was die Position beim Broker danach zeigt. Aus dem Auftragsbuch
+entsteht nach jedem Lauf der Abendbericht (abendbericht.txt, ansehen mit  python abendbericht.py).
 
 Einmal pro Tag laufen lassen, am besten abends nach Handelsschluss (z. B. 22:30 Uhr).
 Das Programm verweigert die Arbeit, wenn das eingeloggte Konto KEIN Demokonto ist.
@@ -39,6 +47,8 @@ import pandas as pd
 
 from risiko import (FASSUNGEN, Order, Position, RisikoEinstellungen, RisikoManager, atr, handelstag_danach,
                     lade_termine)
+import abendbericht
+import auftragsbuch as ab
 import regeln as rg
 import validierung as v
 from vorhersagen import VorhersageGedaechtnis
@@ -68,6 +78,9 @@ MAX_KERZEN_ALTER_TAGE = rg.MAX_DATEN_ALTER_TAGE      # aeltere Tageskerzen von M
 # Mit der Datei NOTAUS.txt hat die Notbremse nichts zu tun.
 RISIKO_FASSUNG = "notbremse"
 ORDNER = Path(__file__).parent
+KUENSTLICH = False               # nur die Vorfuehrung (abendbericht.py --demo) stellt das um
+# Von diesen Dateien haelt jeder Lauf einen Fingerabdruck fest: Welche Fassung des Codes lief an dem Abend?
+CODE_DATEIEN = ("paper_trading_mt5.py", "regeln.py", "risiko.py", "validierung.py", "auftragsbuch.py")
 
 mt5 = None                       # wird in verbinden() geladen (Tests setzen hier ein Fake ein)
 
@@ -163,6 +176,10 @@ def zustand_laden(risiko: RisikoManager) -> dict:
     risiko.letztes_datum = dt.date.fromisoformat(z["letztes_datum"]) if z.get("letztes_datum") else None
     risiko.tagesstart = z.get("tagesstart")
     risiko.dd_gesperrt = z.get("dd_gesperrt", False)
+    try:                                             # Serie gescheiterter Orders: Sie gilt ueber Laeufe hinweg
+        risiko.orderfehler_in_folge = max(int(z.get("orderfehler_in_folge") or 0), 0)
+    except (TypeError, ValueError):
+        risiko.orderfehler_in_folge = 0
     if z.get("tagesverlust_sperre_bis"):
         risiko.tagesverlust_sperre_bis = dt.date.fromisoformat(z["tagesverlust_sperre_bis"])
     return z
@@ -189,6 +206,7 @@ def zustand_speichern(risiko: RisikoManager, offen: list[str], ausgestoppt: list
         "letztes_datum": str(risiko.letztes_datum) if risiko.letztes_datum else None,
         "tagesstart": risiko.tagesstart,
         "dd_gesperrt": risiko.dd_gesperrt,
+        "orderfehler_in_folge": risiko.orderfehler_in_folge,
         "tagesverlust_sperre_bis": str(risiko.tagesverlust_sperre_bis) if risiko.tagesverlust_sperre_bis else None,
         "offen": sorted(offen), "ausgestoppt": sorted(ausgestoppt),
         "gestoppt_am": {s_: str(tag) for s_, tag in sorted((gestoppt_am or {}).items()) if s_ in ausgestoppt},
@@ -254,30 +272,23 @@ def konto_merken(datum: dt.date, equity: float) -> pd.Series:
 
 
 # ---- Order senden -------------------------------------------------------------
-NOTAUS_TEXT = "NOTAUS aktiv, es wird nichts gesendet"
+NOTAUS_TEXT = ab.NOTAUS_TEXT
 
 
-def senden(anfrage: dict, handeln: bool, risiko: RisikoManager) -> tuple[object, str]:
-    """Die Order an den Broker geben. Rueckgabe: (Ergebnis, "") wenn sie ausgefuehrt wurde, sonst (None, Grund).
-    Im Trockenlauf wird nichts gesendet: (None, "").
+def senden(anfrage: dict, handeln: bool, risiko: RisikoManager, buch: ab.Auftragsbuch | None = None,
+           aktion: str = "", grund: str = "", tick=None, toleranz: float = 1e-6) -> ab.Ausfuehrung:
+    """Die Order aufschreiben, an den Broker geben und beim Broker nachsehen, was daraus geworden ist
+    (auftragsbuch.ausfuehren). Rueckgabe: eine Ausfuehrung. .wirksam ist True, wenn die Order beim Broker
+    wirksam geworden ist; sonst sagt .grund, warum nicht. Im Trockenlauf wird nichts gesendet (.grund leer).
 
     Der Notaus stoppt ALLES, auch das Schliessen einer Position und das Setzen eines Stops (risiko.py,
     Baustein 10). Der Lauf bricht deshalb nicht ab: Er sagt, was er nicht getan hat, und schreibt alles mit.
-    Das gilt auch im Trockenlauf, damit er zeigt, was der echte Lauf taete."""
-    if risiko.ist_notaus():
-        return None, NOTAUS_TEXT
-    if not handeln:
-        return None, ""
-    zeilen = len(risiko.protokoll)
-    ergebnis = risiko.sicher_ausfuehren(mt5.order_send, anfrage)
-    if ergebnis is None:
-        if len(risiko.protokoll) == zeilen:          # kein Fehler geworfen, aber auch keine Antwort von MT5
-            risiko.fehler_melden(f"{anfrage['symbol']}: MT5 hat die Order nicht angenommen ({mt5.last_error()})")
-        return None, "Senden gescheitert, siehe Risiko-Zeilen"
-    if ergebnis.retcode != mt5.TRADE_RETCODE_DONE:
-        risiko.fehler_melden(f"{anfrage['symbol']}: Order abgelehnt, Code {ergebnis.retcode} {ergebnis.comment}")
-        return None, f"vom Broker abgelehnt, Code {ergebnis.retcode} {ergebnis.comment}"
-    return ergebnis, ""
+    Das gilt auch im Trockenlauf, damit er zeigt, was der echte Lauf taete.
+
+    toleranz: so nah muss der Stop beim Broker am gewollten Stop liegen, um als gesetzt zu gelten."""
+    buch = buch if buch is not None else ab.Auftragsbuch(None)
+    return ab.ausfuehren(mt5, buch, risiko, anfrage, aktion, MAGIC, handeln, grund=grund,
+                         bid=getattr(tick, "bid", None), ask=getattr(tick, "ask", None), toleranz=toleranz)
 
 
 def eigene_positionen() -> dict | None:
@@ -292,6 +303,75 @@ def eigene_positionen() -> dict | None:
             return None
         alle = ()
     return {p.symbol: p for p in alle if p.magic == MAGIC}
+
+
+def endzustand() -> dict | None:
+    """Was der Broker am Ende des Laufs zeigt: je Symbol Menge, Einstieg und Stop der eigenen Position.
+    None = der Broker nennt die Positionen nicht."""
+    offen = eigene_positionen()
+    if offen is None:
+        return None
+    zahl = {}                                        # Argos rechnet mit EINER eigenen Position je Symbol
+    for p in mt5.positions_get() or ():
+        if p.magic == MAGIC:
+            zahl[p.symbol] = zahl.get(p.symbol, 0) + 1
+    return {s_: {"menge": float(p.volume), "einstieg": float(p.price_open), "stop": float(p.sl or 0.0),
+                 **({"anzahl": zahl[s_]} if zahl.get(s_, 1) > 1 else {})}
+            for s_, p in sorted(offen.items())}
+
+
+# ---- Auftragsbuch und Abendbericht ------------------------------------------------
+def freigabe_stand() -> dict:
+    """Fuer den Kopf des Laufs: Von wann ist die Freigabe-Liste, und welche Regeln gibt sie mit welchen
+    Einstellungen frei? Ob eine Freigabe heute noch gilt, entscheidet regel_entscheidungen."""
+    try:
+        freigabe = rg.freigabe_laden()
+    except ValueError as fehler:
+        return {"fehlt": True, "fehler": str(fehler)}
+    if not freigabe:
+        return {"fehlt": True}
+    frei = {name: r.get("params") for name, r in sorted(freigabe.get("regeln", {}).items())
+            if isinstance(r, dict) and r.get("freigegeben")}
+    return {"geprueft_am": freigabe.get("geprueft_am"), "kuenstlich": bool(freigabe.get("kuenstlich")),
+            "freigegeben": list(frei), "einstellungen": frei}
+
+
+def lauf_kopf(buch: ab.Auftragsbuch, modus: str, heute: dt.date, konto, risiko: RisikoManager) -> None:
+    """Der erste Eintrag eines Laufs: alles, was man braucht, um ihn spaeter nachzuvollziehen.
+    Keine Kontonummer, kein Servername."""
+    hier = Path(__file__).parent
+    buch.schreibe("LAUF", modus=modus, tag=str(heute), kuenstlich=KUENSTLICH, risiko_fassung=RISIKO_FASSUNG,
+                  risiko_parameter=dict(FASSUNGEN[RISIKO_FASSUNG]),
+                  code=ab.code_fingerabdruck(hier / name for name in CODE_DATEIEN), umgebung=ab.umgebung(),
+                  konto={"demo": True, "waehrung": konto.currency, "equity": float(konto.equity)},
+                  symbole=dict(SYMBOLE), freigabe=freigabe_stand(),
+                  orderfehler_in_folge=risiko.orderfehler_in_folge)
+    print(f"Lauf {buch.lauf_id}")
+
+
+def lauf_ende(buch: ab.Auftragsbuch, risiko: RisikoManager, zustand_gespeichert: bool | None,
+              abgebrochen: str | None = None) -> None:
+    """Der letzte Eintrag eines Laufs: der Endzustand beim Broker, frisch nachgesehen. Danach der Bericht."""
+    try:
+        equity = float(mt5.account_info().equity)
+    except Exception:                                # noqa: BLE001
+        equity = None
+    buch.schreibe("LAUF_ENDE", positionen=endzustand(), equity=equity,
+                  orderfehler_in_folge=risiko.orderfehler_in_folge, kaufsperre=risiko.kaufsperre,
+                  notaus=risiko.ist_notaus(), notaus_grund=risiko.notaus_grund,
+                  zustand_gespeichert=zustand_gespeichert, abgebrochen=abgebrochen,
+                  auftragsbuch_luecken=len(buch.nicht_geschrieben), risiko_zeilen=list(risiko.protokoll))
+    try:
+        bericht = abendbericht.baue(buch.eintraege, buch.lauf_id)
+        abendbericht.speichern(bericht, ORDNER)
+        achtung = sum(f["stufe"] == "ACHTUNG" for f in bericht["auffaelligkeiten"])
+        print(f"\nAbendbericht: {abendbericht.TEXT_DATEI} (Lauf {buch.lauf_id}, {achtung}x ACHTUNG). "
+              "Ansehen:  python abendbericht.py")
+    except Exception as e:                           # noqa: BLE001 - der Bericht darf den Lauf nie abbrechen
+        print(f"\n  WARNUNG: Der Abendbericht konnte nicht geschrieben werden ({type(e).__name__}: {e}).")
+    if buch.nicht_geschrieben:
+        print(f"  WARNUNG: {ab.DATEI} liess sich nicht schreiben ({buch.nicht_geschrieben[0]}). "
+              "Ist die Datei in einem anderen Programm offen? Bitte schliessen.")
 
 
 # ---- Regeln fragen ------------------------------------------------------------
@@ -366,6 +446,8 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
     ausgestoppt = set(z.get("ausgestoppt", []))
     gestoppt_am = gestoppt_am_lesen(z, ausgestoppt, heute)
     risiko.update(heute, konto.equity)
+    buch = ab.Auftragsbuch(ORDNER / ab.DATEI)
+    lauf_kopf(buch, "handeln" if handeln else ab.TROCKENLAUF, heute, konto, risiko)
 
     # Daten und Positionen holen
     kerzen, infos = {}, {}
@@ -394,14 +476,38 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
         print(f"\n  ABBRUCH: MT5 nennt die offenen Positionen nicht ({mt5.last_error()}).")
         print("           Es wurde nichts gesendet und nichts gespeichert. Bitte MT5 pruefen und den Lauf noch "
               "einmal starten.")
+        lauf_ende(buch, risiko, None, abgebrochen="MT5 nennt die offenen Positionen nicht")
         mt5.shutdown()
         return []
 
+    # Wiederanlauf: Absichten frueherer Laeufe ohne Abschluss ZUERST klaeren, dann erst Neues senden.
+    # (Absturz mitten im Lauf, oder die Antwort des Brokers ging verloren.)
+    try:
+        alte, _unlesbar = ab.lese(buch.datei)
+    except OSError as fehler:
+        alte = []
+        print(f"  WARNUNG: {ab.DATEI} laesst sich nicht lesen ({type(fehler).__name__}). Offene Auftraege "
+              "frueherer Laeufe koennen heute nicht geklaert werden.")
+    selbst_geschlossen, vorsicht = set(), set()
+    if handeln:
+        for g in ab.wiederanlauf(mt5, buch, alte, MAGIC, toleranz={s_: i.point / 2 for s_, i in infos.items()}):
+            print(f"  WIEDERANLAUF {g['symbol']} {g['aktion']} (Auftrag {g['auftrag_id']}): {g['hinweis']}.")
+            if g["folge"] == "geschlossen":
+                selbst_geschlossen.add(g["symbol"])
+            elif g["folge"] == "vermutlich_stop":
+                vorsicht.add(g["symbol"])
+    elif ab.ungeklaert(alte):
+        print(f"  HINWEIS: {len(ab.ungeklaert(alte))} Auftrag/Auftraege frueherer Laeufe sind ohne Abschluss. "
+              "Der naechste Lauf mit --handeln klaert sie zuerst.")
+
     # Wurde seit gestern etwas ausgestoppt? (war offen, ist jetzt weg, ohne dass wir schlossen)
     for s in z.get("offen", []):
-        if s not in meine:
+        if s not in meine and s not in selbst_geschlossen:
             ausgestoppt.add(s)
             gestoppt_am[s] = heute                   # ab heute Abend zaehlt die Pause (nur mit fester Dauer wichtig)
+    for s in sorted(vorsicht - set(meine) - ausgestoppt):
+        ausgestoppt.add(s)                           # gekauft und schon wieder weg, oder nicht zu klaeren
+        gestoppt_am[s] = heute
 
     # Positionen fuer die Risiko-Schicht in KONTO-WAEHRUNG umrechnen:
     # 1 "Stueck" = 1 Lot, Kurs = Wert von 1 Lot in Konto-Waehrung
@@ -416,6 +522,9 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
     except Exception as e:                           # noqa: BLE001 - lieber nichts tun als falsch handeln
         print(f"  Regel-Zentrale nicht erreichbar ({type(e).__name__}: {e}) -> heute nichts Neues")
         entscheidungen, stimmen = {}, []
+    buch.schreibe("REGELN", entschieden=sorted({r for e_ in entscheidungen.values() for r in e_.regeln}),
+                  schatten=sum(1 for z_ in stimmen if not z_["freigegeben"] and z_["gewicht"] is not None),
+                  stimmen=len(stimmen))
     closes = pd.DataFrame({s: k["Close"] for s, k in kerzen.items()}).dropna()
     korrelationen = closes.pct_change().tail(risiko.e.korrelation_tage).corr() if len(closes) else None
 
@@ -469,25 +578,35 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
         if s in meine:
             p = meine[s]
             if investiert is False:                                   # Verkaufssignal
-                anfrage = dict(action=mt5.TRADE_ACTION_DEAL, symbol=s, volume=p.volume,
+                menge, alter_stop = p.volume, p.sl
+                anfrage = dict(action=mt5.TRADE_ACTION_DEAL, symbol=s, volume=menge,
                                type=mt5.ORDER_TYPE_SELL, position=p.ticket, price=tick.bid,
                                deviation=MAX_ABWEICHUNG_PUNKTE, magic=MAGIC, comment="Regeln raus",
                                type_time=mt5.ORDER_TIME_GTC, type_filling=fuellart(info))
-                zeile = {"zeit": zeit, "symbol": s, "aktion": "SCHLIESSEN", "lots": p.volume,
+                zeile = {"zeit": zeit, "symbol": s, "aktion": "SCHLIESSEN", "lots": menge,
                          "kurs": tick.bid, "stop": "", "info": e.text}
-                ergebnis, grund = senden(anfrage, handeln, risiko)
+                erg = senden(anfrage, handeln, risiko, buch, ab.SCHLIESSEN, e.text, tick, info.point / 2)
                 status[s] = f"{lage} -> Position wird geschlossen"
-                if ergebnis is not None:
+                if erg.wirksam and erg.menge >= menge - 1e-9:
                     # Selbst verkauft: nicht mehr offen. Sonst hielte der naechste Lauf die fehlende
                     # Position fuer einen Stop und wuerde den Wiedereinstieg sperren.
                     del meine[s]
                     positionen.pop(s, None)
                     ausgefuehrt.append(f"Verkauf {s}")
+                    if erg.kurs:
+                        zeile["kurs"] = erg.kurs     # der Kurs, zu dem wirklich verkauft wurde
+                    if erg.grund:                    # z. B. die Antwort fehlte, der Broker zeigt den Verkauf aber
+                        zeile["info"] = f"{erg.grund}; {zeile['info']}"
                     merken()
-                elif grund:
-                    zeile = nicht_ausgefuehrt(zeile, grund)
-                    status[s] = (f"{lage} -> Schliessen NICHT ausgefuehrt ({grund}), Position bleibt offen"
-                                 + (f", Stop {p.sl} liegt beim Broker" if p.sl else " und hat KEINEN Stop"))
+                elif erg.wirksam:
+                    # Nur ein Teil ist verkauft: Die Position bleibt offen, der naechste Lauf schliesst den Rest
+                    zeile.update(lots=erg.menge, info=f"{erg.grund or 'nur teilweise verkauft'}; {zeile['info']}")
+                    status[s] = (f"{lage} -> nur {erg.menge} von {menge} Lot geschlossen, der Rest bleibt offen"
+                                 + (f", Stop {alter_stop} liegt beim Broker" if alter_stop else " und hat KEINEN Stop"))
+                elif erg.grund:
+                    zeile = nicht_ausgefuehrt(zeile, erg.grund)
+                    status[s] = (f"{lage} -> Schliessen NICHT ausgefuehrt ({erg.grund}), Position bleibt offen"
+                                 + (f", Stop {alter_stop} liegt beim Broker" if alter_stop else " und hat KEINEN Stop"))
                 aktionen.append(zeile)
                 continue
             neu_sl = round(risiko.stop_kurs(kurs, a), info.digits)          # 3 Trailing Stop
@@ -502,14 +621,15 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
                 zeile = {"zeit": zeit, "symbol": s, "aktion": "STOP SETZEN" if fehlte else "STOP NACHZIEHEN",
                          "lots": p.volume, "kurs": kurs, "stop": neu_sl,
                          "info": "Stop fehlte" if fehlte else f"vorher {p.sl}"}
-                ergebnis, grund = senden(anfrage, handeln, risiko)
+                alter_stop = p.sl
+                erg = senden(anfrage, handeln, risiko, buch, zeile["aktion"], zeile["info"], tick, info.point / 2)
                 status[s] = (f"{lage} -> Position halten, fehlenden Stop gesetzt" if fehlte
                              else f"{lage} -> Position halten, Stop nachziehen")
-                if ergebnis is None and grund:
+                if not erg.wirksam and erg.grund:
                     # Nicht so tun, als laege der Stop: Eine Position ohne Stop ist das, was nie sein soll
-                    zeile = nicht_ausgefuehrt(zeile, grund)
-                    status[s] = (f"{lage} -> Position halten, Stop NICHT gesetzt ({grund}). "
-                                 + (f"Der bisherige Stop {p.sl} bleibt." if p.sl else
+                    zeile = nicht_ausgefuehrt(zeile, erg.grund)
+                    status[s] = (f"{lage} -> Position halten, Stop NICHT gesetzt ({erg.grund}). "
+                                 + (f"Der bisherige Stop {alter_stop} bleibt." if alter_stop else
                                     "ACHTUNG: Die Position hat KEINEN Stop. Bitte in MT5 selbst einen setzen."))
                 aktionen.append(zeile)
             else:
@@ -554,20 +674,51 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
         zeile = {"zeit": zeit, "symbol": s, "aktion": "KAUF", "lots": lots, "kurs": preis,
                  "stop": stop, "info": "; ".join(ent.gruende)}
         status[s] = f"{lage} -> KAUF {lots} Lot, Stop {stop}"
-        ergebnis, grund = senden(anfrage, handeln, risiko)
-        if ergebnis is None and grund:               # nichts gekauft: So steht es dann auch im Protokoll
-            zeile = nicht_ausgefuehrt(zeile, grund)
-            status[s] = f"{lage} -> KAUF NICHT ausgefuehrt ({grund})"
+        erg = senden(anfrage, handeln, risiko, buch, ab.KAUF, "; ".join(ent.gruende), tick, info.point / 2)
+        if not erg.wirksam and erg.grund:            # nichts gekauft: So steht es dann auch im Protokoll
+            zeile = nicht_ausgefuehrt(zeile, erg.grund)
+            status[s] = f"{lage} -> KAUF NICHT ausgefuehrt ({erg.grund})"
+        elif erg.wirksam:
+            # Ins Protokoll kommt, was der Broker wirklich ausgefuehrt hat: Menge und Kurs
+            gekauft, fill = erg.menge or lots, erg.kurs or preis
+            zeile.update(lots=gekauft, kurs=fill)
+            if erg.grund:                            # z. B. nur ein Teil ausgefuehrt, oder die Antwort fehlte
+                zeile["info"] = "; ".join(t for t in (erg.grund, str(zeile["info"])) if t)
+                status[s] = f"{lage} -> KAUF {gekauft} Lot, Stop {stop} ({erg.grund})"
         aktionen.append(zeile)
-        if ergebnis is not None:
-            risiko.pruefe_fill(Order(s, +1, preis), ergebnis.price)            # 7 Slippage-Kontrolle
-            positionen[s] = Position(s, lots, ergebnis.price * w, stop * w, SYMBOLE[s], STRATEGIE)
+        if erg.wirksam:
+            risiko.pruefe_fill(Order(s, +1, preis), fill, orderfehler=True)       # 7 Slippage-Kontrolle
+            positionen[s] = Position(s, gekauft, fill * w, stop * w, SYMBOLE[s], STRATEGIE)
             meine[s] = True
             ausgefuehrt.append(f"Kauf {s}")
             merken()
+            if erg.stop_fehlt:
+                # Gekauft, aber der Stop liegt nicht beim Broker: sofort setzen, nicht erst morgen Abend
+                lesbar, neu = ab.position_lesen(mt5, s, MAGIC)
+                zeile = {"zeit": zeit, "symbol": s, "aktion": "STOP SETZEN", "lots": gekauft, "kurs": fill,
+                         "stop": stop, "info": "Stop fehlte nach dem Kauf"}
+                if lesbar and neu is not None:
+                    nach = dict(action=mt5.TRADE_ACTION_SLTP, symbol=s, position=neu.ticket, sl=stop,
+                                tp=getattr(neu, "tp", 0.0), magic=MAGIC)
+                    erg2 = senden(nach, handeln, risiko, buch, ab.STOP_SETZEN, zeile["info"], tick, info.point / 2)
+                    gesetzt, warum = bool(erg2.wirksam), erg2.grund
+                else:
+                    gesetzt, warum = False, "die Position ist beim Broker nicht zu sehen"
+                if gesetzt:
+                    status[s] = (f"{lage} -> KAUF {gekauft} Lot. Der Stop fehlte beim Broker und wurde sofort "
+                                 f"gesetzt: {stop}")
+                else:
+                    zeile = nicht_ausgefuehrt(zeile, warum)
+                    status[s] = (f"{lage} -> KAUF {gekauft} Lot. ACHTUNG: Die Position hat KEINEN Stop beim Broker "
+                                 f"({warum}). Bitte in MT5 selbst einen setzen.")
+                aktionen.append(zeile)
             ziel = (pd.Timestamp(heute) + pd.offsets.BDay(VORHERSAGE_TAGE)).date()
-            gedaechtnis.speichern(STRATEGIE, s, close.index[-1], kurs, ziel, +1,
-                                  kommentar=f"Einstieg Paper, Stop {stop}, Regeln: {' + '.join(e.regeln)}")
+            try:                                     # die Vorhersage darf den Lauf nach einem Kauf nie abbrechen
+                gedaechtnis.speichern(STRATEGIE, s, close.index[-1], kurs, ziel, +1,
+                                      kommentar=f"Einstieg Paper, Stop {stop}, Regeln: {' + '.join(e.regeln)}")
+            except Exception as fehler:              # noqa: BLE001 - z. B. vorhersagen.csv in Excel offen
+                print(f"  WARNUNG: Die Vorhersage zu {s} konnte nicht gespeichert werden "
+                      f"({type(fehler).__name__}: {fehler}). Der Kauf ist ausgefuehrt und gemerkt.")
 
     # Ausgabe und Protokolle
     print()
@@ -594,6 +745,11 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
             print(f"  Offen bleibt: {', '.join(offen)}. Die Position bleibt, bis ihr Stop beim Broker greift oder du "
                   "sie in MT5 selbst schliesst.")
         print("  Entsperren: die Datei NOTAUS.txt loeschen - erst, wenn du den Grund kennst.")
+    elif risiko.kaufsperre:
+        print(f"\n  KAUFSPERRE: {risiko.orderfehler_in_folge} Orderfehler in Folge. Es wird nichts Neues gekauft.")
+        print("  Schliessen und Stops setzen geht weiter. Die Sperre endet mit der naechsten ausgefuehrten und")
+        print("  bestaetigten Order, oder von Hand, wenn du den Grund kennst:")
+        print("    python paper_trading_mt5.py --orderfehler-zuruecksetzen")
 
     if handeln:
         merken()                                     # zuerst der Zustand, dann erst die Protokolle
@@ -627,7 +783,8 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
                 print(f"           Die Stimmen von heute stehen in {ziel.name} und werden beim naechsten Lauf "
                       "einsortiert. Nichts ist verloren.")
         equity = mitschreiben(KONTO_DATEI, lambda: konto_merken(heute, mt5.account_info().equity))
-        neu = gedaechtnis.auswerten({s: k["Close"] for s, k in kerzen.items()})
+        neu = mitschreiben("vorhersagen.csv", lambda: gedaechtnis.auswerten({s: k["Close"]
+                                                                               for s, k in kerzen.items()}))
         if neu:
             print(f"\n18: {neu} Vorhersage(n) ausgewertet: {gedaechtnis.statistik()}")
         genutzt = [r for e_ in entscheidungen.values() for r in e_.regeln]
@@ -640,6 +797,16 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
         else:
             print("\n20: Verfalls-Check vergleicht bisher nur mit dem SMA-200-Backtest; "
                   "fuer andere freigegebene Regeln folgt er spaeter.")
+    # Auftragsbuch: je Symbol der Datenstand und das Ergebnis, dann der Endzustand beim Broker und der Bericht
+    for s_ in SYMBOLE:
+        k_, e_ = kerzen.get(s_), entscheidungen.get(s_)
+        buch.schreibe("SYMBOL", symbol=s_, status=status.get(s_),
+                      letzte_kerze=str(k_.index[-1].date()) if k_ is not None else None,
+                      kerzen=len(k_) if k_ is not None else 0,
+                      schluss=float(k_["Close"].iloc[-1]) if k_ is not None else None,
+                      regeln=e_.text if e_ else None, investiert=e_.investiert if e_ else None,
+                      regel_namen=list(e_.regeln) if e_ else [])
+    lauf_ende(buch, risiko, (not ungemerkt) if handeln else None)
     mt5.shutdown()
     return aktionen
 
@@ -657,9 +824,107 @@ def verfall_check(equity: pd.Series, kerzen: dict, risiko: RisikoManager):
     v.verfall_an_risiko_melden(ergebnis, risiko)
 
 
+def orderfehler_zuruecksetzen() -> None:
+    """Die Serie der Orderfehler auf 0 stellen und damit die Kaufsperre aufheben. Nur von Hand, und erst,
+    wenn der Grund der Fehler bekannt ist. Braucht kein MetaTrader."""
+    if not ZUSTAND.exists():
+        print(f"{ZUSTAND.name} gibt es noch nicht. Es ist nichts zurueckzusetzen.")
+        return
+    try:
+        z = json.loads(ZUSTAND.read_text(encoding="utf-8"))
+        if not isinstance(z, dict):
+            raise ValueError("nicht die erwartete Form")
+    except (OSError, ValueError) as fehler:
+        raise SystemExit(f"{ZUSTAND.name} laesst sich nicht lesen ({type(fehler).__name__}). Es wurde nichts "
+                         "geaendert.") from fehler
+    alt = z.get("orderfehler_in_folge", 0)
+    z["orderfehler_in_folge"] = 0
+    v.schreibe_sicher(ZUSTAND, json.dumps(z, indent=2))
+    print(f"Orderfehler in Folge: {alt} -> 0. Eine Kaufsperre ist damit aufgehoben.")
+
+
+def probeorder(symbol: str) -> bool:
+    """Probe gegen den Broker, nur von Hand gestartet: die kleinste Menge kaufen (mit Stop), den Stop einmal
+    aendern, die Position wieder schliessen. Jeder der drei Schritte laeuft durch das Auftragsbuch. So zeigt
+    sich am Demokonto, ob Antwort und Abgleich des Brokers so aussehen, wie Argos es erwartet (bisher ist das
+    nur gegen einen nachgebauten Broker geprueft). Keine Regel loest das aus. Der Zustand des Abendlaufs
+    (paper_zustand.json) und seine Serie der Orderfehler bleiben unberuehrt.
+    Rueckgabe: True, wenn alle drei Schritte ausgefuehrt und bestaetigt sind."""
+    if symbol not in SYMBOLE:
+        print(f"Bitte ein Symbol aus der Liste nennen: {', '.join(SYMBOLE)}. "
+              f"Beispiel:  python paper_trading_mt5.py --probeorder {next(iter(SYMBOLE))}")
+        return False
+    konto = verbinden()
+    heute = dt.date.today()
+    risiko = RisikoManager(RisikoEinstellungen(ganze_stuecke=False, **FASSUNGEN[RISIKO_FASSUNG]),
+                           notaus_datei=ORDNER / "NOTAUS.txt")
+    buch = ab.Auftragsbuch(ORDNER / ab.DATEI)
+    lauf_kopf(buch, "probeorder", heute, konto, risiko)
+    print(f"PROBEORDER {symbol} auf dem Demokonto: kleinste Menge kaufen, Stop aendern, schliessen.")
+    k, info, tick = tageskerzen(symbol), mt5.symbol_info(symbol), mt5.symbol_info_tick(symbol)
+    lesbar, schon_da = ab.position_lesen(mt5, symbol, MAGIC)
+    grund = ("keine Kursdaten" if k is None or info is None or tick is None or len(k) < risiko.e.atr_tage + 2
+             else "der Broker nennt die Positionen nicht" if not lesbar
+             else f"es gibt schon eine Position von Argos in {symbol}, die Probe fasst sie nicht an"
+             if schon_da is not None else "")
+    schritte = []
+    if grund:
+        print(f"  Abbruch, es wurde nichts gesendet: {grund}.")
+    else:
+        a = atr(k["High"], k["Low"], k["Close"], risiko.e.atr_tage).iloc[-1]
+        preis = round(tick.ask, info.digits)
+        stop = round(risiko.stop_kurs(preis, a), info.digits)
+        halb = info.point / 2
+        kauf = dict(action=mt5.TRADE_ACTION_DEAL, symbol=symbol, volume=info.volume_min, type=mt5.ORDER_TYPE_BUY,
+                    price=preis, sl=stop, deviation=MAX_ABWEICHUNG_PUNKTE, magic=MAGIC, comment="Argos Probe",
+                    type_time=mt5.ORDER_TIME_GTC, type_filling=fuellart(info))
+        erg = senden(kauf, True, risiko, buch, ab.KAUF, "Probeorder", tick, halb)
+        schritte.append((ab.KAUF, erg))
+        lesbar, p = ab.position_lesen(mt5, symbol, MAGIC)
+        if erg.wirksam and lesbar and p is not None:
+            stop2 = round(stop - 10 * info.point, info.digits)     # ein kleines Stueck weiter weg vom Kurs
+            aendern = dict(action=mt5.TRADE_ACTION_SLTP, symbol=symbol, position=p.ticket, sl=stop2,
+                           tp=getattr(p, "tp", 0.0), magic=MAGIC)
+            schritte.append((ab.STOP_NACHZIEHEN, senden(aendern, True, risiko, buch, ab.STOP_NACHZIEHEN,
+                                                        "Probeorder: Stop aendern", tick, halb)))
+            tick = mt5.symbol_info_tick(symbol) or tick
+            zu = dict(action=mt5.TRADE_ACTION_DEAL, symbol=symbol, volume=p.volume, type=mt5.ORDER_TYPE_SELL,
+                      position=p.ticket, price=tick.bid, deviation=MAX_ABWEICHUNG_PUNKTE, magic=MAGIC,
+                      comment="Argos Probe", type_time=mt5.ORDER_TIME_GTC, type_filling=fuellart(info))
+            schritte.append((ab.SCHLIESSEN, senden(zu, True, risiko, buch, ab.SCHLIESSEN, "Probeorder: schliessen",
+                                                   tick, halb)))
+    for aktion, erg in schritte:
+        print(f"  {aktion:<16} Antwort: {erg.klasse:<14} Abgleich: {erg.abgleich or '-':<26} "
+              + (erg.grund or ("wirksam" if erg.wirksam else "")))
+    gut = len(schritte) == 3 and all(e.wirksam and e.abgleich == ab.BESTAETIGT for _, e in schritte)
+    lesbar, rest = ab.position_lesen(mt5, symbol, MAGIC)
+    if rest is not None:
+        print(f"  ACHTUNG: In {symbol} ist noch eine Position von Argos offen ({rest.volume} Lot, Stop "
+              f"{rest.sl or 'KEINER'}). Bitte in MT5 ansehen und selbst schliessen.")
+    bestaetigt = sum(bool(e.wirksam and e.abgleich == ab.BESTAETIGT) for _, e in schritte)
+    buch.schreibe("SYMBOL", symbol=symbol,
+                  status=(f"Probeorder abgebrochen: {grund}" if grund
+                          else f"Probeorder: {bestaetigt} von 3 Schritten ausgefuehrt und bestaetigt"),
+                  letzte_kerze=str(k.index[-1].date()) if k is not None and len(k) else None,
+                  kerzen=len(k) if k is not None else 0,
+                  schluss=float(k["Close"].iloc[-1]) if k is not None and len(k) else None)
+    lauf_ende(buch, risiko, None, abgebrochen=grund or None)
+    for zeile in risiko.protokoll:
+        print("  Risiko:", zeile)
+    print("  ERGEBNIS: " + ("alle drei Schritte ausgefuehrt und beim Broker bestaetigt." if gut else
+                            "nicht alles bestaetigt. Der Abendbericht zeigt die Einzelheiten."))
+    mt5.shutdown()
+    return gut
+
+
 if __name__ == "__main__":
     if "--symbole" in sys.argv:
         i = sys.argv.index("--symbole")
         symbole_suchen(sys.argv[i + 1] if len(sys.argv) > i + 1 else "")
+    elif "--orderfehler-zuruecksetzen" in sys.argv:
+        orderfehler_zuruecksetzen()
+    elif "--probeorder" in sys.argv:
+        i = sys.argv.index("--probeorder")
+        probeorder(sys.argv[i + 1] if len(sys.argv) > i + 1 else "")
     else:
         tageslauf(handeln="--handeln" in sys.argv)

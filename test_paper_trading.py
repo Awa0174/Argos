@@ -1,5 +1,6 @@
 """
-Tests fuer paper_trading_mt5.py OHNE MetaTrader: ein nachgebautes "Fake-MT5" spielt den Broker.
+Tests fuer paper_trading_mt5.py OHNE MetaTrader: ein nachgebautes "Fake-MT5" spielt den Broker
+(mt5_attrappe.py). Er merkt sich, was eine Order bewirkt, und kann Stoerungen spielen.
 Start:  python -m unittest test_paper_trading.py -v
 Prueft die Logik (Demo-Pflicht, Lots, Stops, Risiko-Schicht), nicht die echte Verbindung.
 """
@@ -17,8 +18,10 @@ from unittest import mock
 import numpy as np
 import pandas as pd
 
+import auftragsbuch as ab
 import paper_trading_mt5 as pt
 import regeln as rg
+from mt5_attrappe import FakeMT5
 from risiko import FASSUNGEN, NOTBREMSE
 
 
@@ -31,66 +34,6 @@ def regeln_attrappe(investiert, regeln=("SMA 200 (SPY)",)):
                     "freigegeben": False, "gewicht": 1.0, "datum": dt.datetime(2026, 11, 19), "fehler": ""}]
         return {s: rg.Entscheidung(s, investiert, text, list(regeln)) for s in symbole}, stimmen
     return frage
-
-
-class FakeMT5:
-    ACCOUNT_TRADE_MODE_DEMO, ACCOUNT_TRADE_MODE_REAL = 0, 2
-    TIMEFRAME_D1 = 16408
-    TRADE_ACTION_DEAL, TRADE_ACTION_SLTP = 1, 6
-    ORDER_TYPE_BUY, ORDER_TYPE_SELL = 0, 1
-    ORDER_TIME_GTC = 0
-    ORDER_FILLING_FOK, ORDER_FILLING_IOC, ORDER_FILLING_RETURN = 0, 1, 2
-    TRADE_RETCODE_DONE = 10009
-
-    def __init__(self, trend=+1, demo=True, positionen=None, letzte_kerze=None, antwort=None):
-        """letzte_kerze: Tag der juengsten Tageskerze (sonst feste Kerzen, die im August 2025 enden).
-        antwort: was order_send zurueckgibt - eine Zahl (Code einer Ablehnung), "nichts" (None) oder ein Fehler."""
-        self.modus = 0 if demo else 2
-        self.gesendet = []
-        self.positionen = positionen or []
-        self.antwort = antwort
-        self.fehler = (1, "Success")
-        rng = np.random.default_rng(3)
-        n = 600
-        close = 4000 * np.exp(np.cumsum(rng.normal(0.002 * trend, 0.008, n)))
-        t0 = int(dt.datetime(2024, 1, 1).timestamp())
-        if letzte_kerze is not None:
-            t0 = int(dt.datetime.combine(letzte_kerze, dt.time()).timestamp()) - (n - 1) * 86400
-        self.rates = np.zeros(n, dtype=[("time", "i8"), ("open", "f8"), ("high", "f8"), ("low", "f8"),
-                                        ("close", "f8"), ("tick_volume", "i8"), ("spread", "i4"),
-                                        ("real_volume", "i8")])
-        self.rates["time"] = t0 + np.arange(n) * 86400
-        self.rates["close"] = close
-        self.rates["open"] = close * 0.999
-        self.rates["high"] = close * 1.006
-        self.rates["low"] = close * 0.994
-        self.rates["spread"] = 50                         # 50 Punkte a 0.01 = 0.5
-        self.letzter = float(close[-1])
-
-    def initialize(self): return True
-    def shutdown(self): pass
-    def last_error(self): return self.fehler
-    def account_info(self):
-        return NS(login=123, company="Testbroker", server="Demo", currency="EUR",
-                  equity=10_000.0, balance=10_000.0, trade_mode=self.modus)
-    def symbol_select(self, s, an): return True
-    def symbols_get(self, group=""): return [NS(name="US500", description="S&P 500")]
-    def copy_rates_from_pos(self, s, tf, start, n): return self.rates[-n:]
-    def symbol_info(self, s):
-        # 1 Lot = 1 x Index, 1 Punkt Bewegung = 1 EUR
-        return NS(trade_tick_value=0.01, trade_tick_size=0.01, volume_min=0.1, volume_max=100,
-                  volume_step=0.1, filling_mode=2, digits=2, point=0.01)
-    def symbol_info_tick(self, s): return NS(bid=self.letzter - 0.25, ask=self.letzter + 0.25)
-    def positions_get(self, **k): return self.positionen
-    def order_send(self, anfrage):
-        self.gesendet.append(anfrage)
-        if isinstance(self.antwort, Exception):
-            raise self.antwort
-        if self.antwort == "nichts":
-            return None
-        if self.antwort is not None:
-            return NS(retcode=self.antwort, comment="rejected", price=0)
-        return NS(retcode=self.TRADE_RETCODE_DONE, comment="done", price=anfrage.get("price", 0))
 
 
 class TestPaperTrading(unittest.TestCase):
@@ -260,15 +203,16 @@ class TestPaperTrading(unittest.TestCase):
 
     def test_order_ohne_antwort_oder_mit_fehler_zaehlt_als_nicht_ausgefuehrt(self):
         self.regeln(True)
-        for antwort, zeile in (("nichts", "MT5 hat die Order nicht angenommen"),
+        for antwort, zeile in (("nichts", "MT5 gab keine Antwort auf die Order"),
                                (ConnectionError("Verbindung weg"), "order_send: ConnectionError")):
             for datei in pt.ORDNER.iterdir():
                 datei.unlink()
             pt.mt5 = FakeMT5(trend=+1, antwort=antwort)
             aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
             self.assertEqual([a["aktion"] for a in aktionen], ["KAUF NICHT AUSGEFUEHRT"], antwort)
-            self.assertIn("KAUF NICHT ausgefuehrt (Senden gescheitert, siehe Risiko-Zeilen)", text)
-            self.assertIn("Risiko: Technischer Fehler 1/3: ", text)
+            self.assertIn("KAUF NICHT ausgefuehrt (Senden gescheitert, siehe Risiko-Zeilen; nachgesehen: beim "
+                          "Broker hat sich nichts geaendert)", text)
+            self.assertIn("Risiko: Orderfehler 1/3: ", text)
             self.assertIn(zeile, text)
             self.assertEqual(self._zustand()["offen"], [])
 
@@ -761,6 +705,298 @@ class TestPaperTrading(unittest.TestCase):
         self.assertEqual(pt.lots_runden(0.1279, info), 0.12)
         self.assertEqual(pt.lots_runden(0.005, info), 0.0)
         self.assertEqual(pt.lots_runden(80, info), 50)
+
+    # ---- Brokerabgleich (Fahrplan vom 21.11.2026, Punkt 1): Auftragsbuch, Wiederanlauf, Serie der Orderfehler
+    def _buch(self):
+        return ab.lese(pt.ORDNER / ab.DATEI)[0]
+
+    def _arten(self, lauf=-1):
+        eintraege = self._buch()
+        nummer = [e["lauf_id"] for e in eintraege if e["art"] == "LAUF"][lauf]
+        return [(e["art"], e.get("klasse") or e.get("ergebnis") or "") for e in eintraege if e["lauf_id"] == nummer]
+
+    def test_auftragsbuch_haelt_je_order_absicht_antwort_und_abgleich_fest(self):
+        self.regeln(True)
+        pt.mt5 = f = FakeMT5(trend=+1, schlupf=0.5)
+        aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertEqual(self._arten(), [("LAUF", ""), ("REGELN", ""), ("ABSICHT", ""), ("ANTWORT", "ausgefuehrt"),
+                                         ("ABGLEICH", "bestaetigt"), ("SYMBOL", ""), ("LAUF_ENDE", "")])
+        kopf, _, absicht, antwort, abgleich, symbol, ende = self._buch()
+        self.assertEqual((kopf["modus"], kopf["tag"], kopf["risiko_fassung"], kopf["kuenstlich"]),
+                         ("handeln", "2026-11-19", "standard", False))
+        self.assertEqual(set(kopf["code"]), set(pt.CODE_DATEIEN))
+        self.assertEqual(kopf["konto"], {"demo": True, "waehrung": "EUR", "equity": 10000.0})
+        self.assertIn(f"Lauf {kopf['lauf_id']}", text)
+        o = f.gesendet[0]
+        self.assertEqual((absicht["aktion"], absicht["menge"], absicht["kurs"], absicht["stop"]),
+                         ("KAUF", o["volume"], o["price"], o["sl"]))
+        self.assertEqual(absicht["ask"] - absicht["bid"], 0.5)                # die Spanne im Augenblick der Order
+        self.assertEqual(antwort["kurs"], o["price"] + 0.5)                   # der wirkliche Ausfuehrungskurs
+        self.assertEqual(abgleich["nachher"], {"menge": o["volume"], "einstieg": o["price"] + 0.5, "stop": o["sl"]})
+        # Ins Handelsprotokoll kommt der Kurs, zu dem wirklich gekauft wurde, nicht der angefragte
+        self.assertEqual(aktionen[0]["kurs"], o["price"] + 0.5)
+        self.assertEqual((symbol["symbol"], symbol["investiert"], symbol["regel_namen"]),
+                         ("US500", True, ["SMA 200 (SPY)"]))
+        self.assertIn("-> KAUF", symbol["status"])
+        self.assertEqual(ende["positionen"], {"US500": abgleich["nachher"]})  # am Ende noch einmal nachgesehen
+        self.assertEqual((ende["orderfehler_in_folge"], ende["notaus"], ende["zustand_gespeichert"]), (0, False, True))
+        # Der Abendbericht ist geschrieben, und nirgends stehen Kontodaten
+        bericht = (pt.ORDNER / "abendbericht.txt").read_text(encoding="utf-8")
+        self.assertIn(f"ARGOS ABENDBERICHT   Lauf {kopf['lauf_id']}", bericht)
+        self.assertIn("Abgleich: bestaetigt.", bericht)
+        self.assertIn("Schlupf 0.50", bericht)
+        self.assertIn("Abendbericht: abendbericht.txt", text)
+        for datei in (ab.DATEI, "abendbericht.txt", "abendberichte.jsonl"):
+            inhalt = (pt.ORDNER / datei).read_text(encoding="utf-8")
+            for verboten in ("Testbroker", "login", '"server"'):
+                self.assertNotIn(verboten, inhalt, datei)
+
+    def test_trockenlauf_schreibt_absicht_und_bericht_aber_sendet_nichts(self):
+        self.regeln(True)
+        pt.mt5 = f = FakeMT5(trend=+1)
+        self._status(handeln=False, heute=dt.date(2026, 11, 19))
+        self.assertEqual(f.gesendet, [])
+        self.assertEqual(self._arten(), [("LAUF", ""), ("REGELN", ""), ("ABSICHT", ""), ("SYMBOL", ""),
+                                         ("LAUF_ENDE", "")])
+        self.assertEqual(self._buch()[0]["modus"], "trockenlauf")
+        self.assertIn("TROCKENLAUF - es wurde nichts gesendet", (pt.ORDNER / "abendbericht.txt").read_text("utf-8"))
+        self.assertEqual(ab.ungeklaert(self._buch()), [])                     # ein Trockenlauf laesst nichts offen
+
+    def test_antwort_verloren_aber_gekauft_wird_beim_broker_erkannt(self):
+        """Die Order kommt beim Broker an, die Antwort geht verloren. Frueher galt das als 'nicht ausgefuehrt':
+        Der Zustand wusste nichts von der Position. Jetzt sieht der Lauf beim Broker nach."""
+        for stoerung in ("antwort_verloren", "fehler_danach", "zeit_abgelaufen_doch"):
+            with self.subTest(stoerung=stoerung):
+                for datei in pt.ORDNER.iterdir():
+                    datei.unlink()
+                self.regeln(True)
+                pt.mt5 = f = FakeMT5(trend=+1, stoerung=stoerung)
+                aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+                self.assertEqual([a["aktion"] for a in aktionen], ["KAUF"])
+                self.assertIn("die Antwort fehlte, aber beim Broker ist die Order wirksam geworden",
+                              aktionen[0]["info"])
+                self.assertEqual(self._zustand()["offen"], ["US500"])
+                self.assertEqual(self._zustand()["orderfehler_in_folge"], 1)  # die verlorene Antwort bleibt ein Fehler
+                self.assertIn("Risiko: Orderfehler 1/3: US500: KAUF", text)
+                self.assertTrue((pt.ORDNER / "vorhersagen.csv").exists())
+                self.assertEqual(self._arten()[2:5], [("ABSICHT", ""), ("ANTWORT", "keine_antwort"),
+                                                      ("ABGLEICH", "nachtraeglich_ausgefuehrt")])
+                f.stoerung = None                                             # naechster Abend: kein zweiter Kauf
+                aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 20))
+                self.assertEqual(len([o for o in f.gesendet if o.get("type") == f.ORDER_TYPE_BUY
+                                      and o["action"] == f.TRADE_ACTION_DEAL]), 1)
+
+    def test_teilausfuehrung_steht_mit_der_wirklichen_menge_im_protokoll(self):
+        self.regeln(True)
+        pt.mt5 = f = FakeMT5(trend=+1, stoerung="teilweise")
+        f.symbol_info = lambda s: NS(trade_tick_value=0.01, trade_tick_size=0.01, volume_min=0.01, volume_max=100,
+                                     volume_step=0.01, filling_mode=2, digits=2, point=0.01)
+        aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        gewollt = f.gesendet[0]["volume"]
+        self.assertEqual([a["aktion"] for a in aktionen], ["KAUF"])
+        self.assertLess(aktionen[0]["lots"], gewollt)
+        self.assertEqual(aktionen[0]["lots"], f.positionen[0].volume)
+        self.assertIn(f"nur {aktionen[0]['lots']} von {gewollt} Lot ausgefuehrt", aktionen[0]["info"])
+        self.assertEqual(self._zustand()["offen"], ["US500"])
+        self.assertEqual(self._arten()[3:5], [("ANTWORT", "teilweise"), ("ABGLEICH", "bestaetigt")])
+
+    def test_kauf_ohne_stop_beim_broker_setzt_den_stop_sofort(self):
+        self.regeln(True)
+        pt.mt5 = f = FakeMT5(trend=+1, stoerungen=["ohne_stop"])
+        aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertEqual([(a["aktion"], a["info"]) for a in aktionen][1], ("STOP SETZEN", "Stop fehlte nach dem Kauf"))
+        self.assertEqual([o["action"] for o in f.gesendet], [f.TRADE_ACTION_DEAL, f.TRADE_ACTION_SLTP])
+        self.assertEqual(f.positionen[0].sl, f.gesendet[0]["sl"])
+        self.assertIn("Der Stop fehlte beim Broker und wurde sofort gesetzt", text)
+        self.assertEqual(self._buch()[-1]["positionen"]["US500"]["stop"], f.gesendet[0]["sl"])
+        # Laesst sich der Stop auch dann nicht setzen, sagt der Lauf es laut
+        for datei in pt.ORDNER.iterdir():
+            datei.unlink()
+        pt.mt5 = f = FakeMT5(trend=+1, stoerungen=["ohne_stop", 10016])
+        aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertEqual([a["aktion"] for a in aktionen], ["KAUF", "STOP SETZEN NICHT AUSGEFUEHRT"])
+        self.assertIn("ACHTUNG: Die Position hat KEINEN Stop beim Broker (vom Broker abgelehnt, Code 10016 rejected). "
+                      "Bitte in MT5 selbst einen setzen.", text)
+        bericht = (pt.ORDNER / "abendbericht.txt").read_text(encoding="utf-8")
+        self.assertIn("ACHTUNG: US500: Die Position hat am Ende des Laufs KEINEN Stop beim Broker.", bericht)
+
+    def test_stop_aenderung_nur_scheinbar_erledigt_wird_bemerkt(self):
+        """Der Broker meldet 'erledigt', der Stop liegt aber, wo er lag. Frueher stand STOP NACHZIEHEN im Protokoll."""
+        self.regeln(True)
+        pt.mt5 = f = FakeMT5(trend=+1, positionen=[self._position(sl=100)], stoerung="stop_bleibt")
+        aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertEqual([a["aktion"] for a in aktionen], ["STOP NACHZIEHEN NICHT AUSGEFUEHRT"])
+        self.assertIn("Stop NICHT gesetzt (Broker meldet erledigt, aber der Stop liegt bei 100.0 statt", text)
+        self.assertIn("Der bisherige Stop 100 bleibt.", text)
+        self.assertEqual(self._arten()[3:5], [("ANTWORT", "ausgefuehrt"), ("ABGLEICH", "abweichung")])
+
+    def test_ein_gueltiger_kurs_beendet_die_serie_der_orderfehler_nicht(self):
+        """Kriterium aus dem Fahrplan. Frueher stellte jeder gueltige Kurs und jede beantwortete Order den Zaehler
+        auf 0, und jeder Lauf begann bei 0: Die 3 war nie zu erreichen. Jetzt zaehlt die Serie ueber die Abende."""
+        self.regeln(True)
+        for abend, tag in enumerate((17, 18, 19), start=1):
+            pt.mt5 = FakeMT5(trend=+1, antwort=10006)                         # gueltige Kurse, abgelehnte Order
+            aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, tag))
+            self.assertEqual([a["aktion"] for a in aktionen], ["KAUF NICHT AUSGEFUEHRT"])
+            self.assertIn(f"Risiko: Orderfehler {abend}/3: US500: KAUF, Order abgelehnt, Code 10006 rejected", text)
+            self.assertEqual(self._zustand()["orderfehler_in_folge"], abend)
+        self.assertIn("KAUFSPERRE: 3 Orderfehler in Folge. Es wird nichts Neues gekauft.", text)
+        self.assertFalse((pt.ORDNER / "NOTAUS.txt").exists())                 # kein Notaus: Der verboete auch Stops
+        # Vierter Abend, der Broker ist wieder gesund: trotzdem kein Kauf, es wird nichts gesendet
+        pt.mt5 = f = FakeMT5(trend=+1)
+        aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 20))
+        self.assertEqual(([a["aktion"] for a in aktionen], f.gesendet), (["KEIN KAUF"], []))
+        self.assertIn("Kaufsperre: 3 Orderfehler in Folge", aktionen[0]["info"])
+        self.assertIn("python paper_trading_mt5.py --orderfehler-zuruecksetzen", text)
+        self.assertEqual(self._zustand()["orderfehler_in_folge"], 3)
+        # Von Hand aufheben: Danach wird wieder gekauft, und die bestaetigte Order beendet die Serie
+        puffer = io.StringIO()
+        with contextlib.redirect_stdout(puffer):
+            pt.orderfehler_zuruecksetzen()
+        self.assertIn("Orderfehler in Folge: 3 -> 0.", puffer.getvalue())
+        pt.mt5 = f = FakeMT5(trend=+1)
+        aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 23))
+        self.assertEqual([a["aktion"] for a in aktionen], ["KAUF"])
+        self.assertEqual(self._zustand()["orderfehler_in_folge"], 0)
+
+    def test_kaufsperre_laesst_schliessen_und_stops_zu_und_endet_mit_einer_bestaetigten_order(self):
+        pt.ZUSTAND.write_text(json.dumps({"offen": ["US500"], "ausgestoppt": [], "orderfehler_in_folge": 3}),
+                              encoding="utf-8")
+        self.regeln(False)
+        pt.mt5 = f = FakeMT5(trend=-1, positionen=[self._position()])
+        aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertEqual([a["aktion"] for a in aktionen], ["SCHLIESSEN"])
+        self.assertEqual([o["type"] for o in f.gesendet], [f.ORDER_TYPE_SELL])
+        self.assertEqual((self._zustand()["offen"], self._zustand()["orderfehler_in_folge"]), ([], 0))
+        self.assertNotIn("KAUFSPERRE", text)                                  # die bestaetigte Order hat sie beendet
+
+    def test_wiederanlauf_nach_absturz_mitten_im_kauf(self):
+        """Der Lauf stuerzt ab, nachdem die Order beim Broker ist und bevor irgendetwas gemerkt wurde. Der naechste
+        Lauf findet die offene Absicht im Auftragsbuch, sieht beim Broker nach und kauft nicht noch einmal."""
+        class Absturz(FakeMT5):
+            def order_send(self, anfrage):
+                super().order_send(anfrage)
+                raise KeyboardInterrupt                                       # kein Fehler, den der Lauf abfaengt
+        self.regeln(True)
+        pt.mt5 = broker = Absturz(trend=+1)
+        with self.assertRaises(KeyboardInterrupt), contextlib.redirect_stdout(io.StringIO()):
+            pt.tageslauf(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertEqual(self._arten(), [("LAUF", ""), ("REGELN", ""), ("ABSICHT", "")])   # kein Ende geschrieben
+        self.assertFalse(pt.ZUSTAND.exists())
+        self.assertEqual(len(ab.ungeklaert(self._buch())), 1)
+        # Ein Trockenlauf klaert nichts, er weist nur darauf hin
+        pt.mt5 = f = FakeMT5(trend=+1, positionen=broker.positionen)
+        _, text = self._status(handeln=False, heute=dt.date(2026, 11, 20))
+        self.assertIn("1 Auftrag/Auftraege frueherer Laeufe sind ohne Abschluss.", text)
+        self.assertEqual(len(ab.ungeklaert(self._buch())), 1)
+        # Der naechste echte Lauf klaert zuerst
+        aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 20))
+        self.assertIn("WIEDERANLAUF US500 KAUF", text)
+        self.assertIn("Die Position ist beim Broker zu sehen", text)
+        self.assertEqual(f.gesendet, [])                                      # kein zweiter Kauf
+        self.assertEqual(self._zustand()["offen"], ["US500"])
+        self.assertEqual(self._arten()[1], ("WIEDERANLAUF", "nachtraeglich_ausgefuehrt"))
+        self.assertEqual(ab.ungeklaert(self._buch()), [])
+        bericht = (pt.ORDNER / "abendbericht.txt").read_text(encoding="utf-8")
+        self.assertIn("Wiederanlauf (offene Auftraege frueherer Laeufe, zuerst geklaert):", bericht)
+
+    def test_verkauf_der_erst_spaeter_wirksam_wird_gilt_nicht_als_stop(self):
+        """Schliessen ohne klare Antwort, die Position ist am Abend noch da und am naechsten Abend weg. Frueher
+        hielt der naechste Lauf das fuer einen Stop und pausierte das Symbol."""
+        self.regeln(True)
+        pt.mt5 = f = FakeMT5(trend=+1)
+        self._status(handeln=True, heute=dt.date(2026, 11, 18))               # kauft
+        self.regeln(False)
+        f.stoerung = "zeit_abgelaufen"
+        aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertEqual([a["aktion"] for a in aktionen], ["SCHLIESSEN NICHT AUSGEFUEHRT"])
+        self.assertEqual(self._zustand()["offen"], ["US500"])
+        f.positionen.clear()                                                  # ueber Nacht fuehrt der Broker doch aus
+        f.stoerung = None
+        self.regeln(True)
+        aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 20))
+        self.assertIn("WIEDERANLAUF US500 SCHLIESSEN", text)
+        self.assertIn("Das zaehlt nicht als Stop", text)
+        self.assertEqual([a["aktion"] for a in aktionen], ["KAUF"])           # keine Pause: Es wird wieder gekauft
+        self.assertEqual(self._zustand()["ausgestoppt"], [])
+
+    def test_abbruch_ohne_positionen_steht_im_auftragsbuch(self):
+        self.regeln(True)
+        pt.mt5 = f = FakeMT5(trend=+1)
+        f.positionen, f.fehler = None, (-10004, "No IPC connection")
+        self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertEqual(self._arten(), [("LAUF", ""), ("LAUF_ENDE", "")])
+        self.assertEqual(self._buch()[-1]["abgebrochen"], "MT5 nennt die offenen Positionen nicht")
+        self.assertIn("ACHTUNG: Der Lauf wurde abgebrochen", (pt.ORDNER / "abendbericht.txt").read_text("utf-8"))
+
+    def test_zwei_eigene_positionen_im_selben_symbol_stehen_als_achtung_im_bericht(self):
+        """Argos rechnet mit einer eigenen Position je Symbol. Liegen beim Broker zwei (zum Beispiel nach einem
+        doppelten Kauf), darf das nicht still bleiben."""
+        self.regeln(True)
+        eins = NS(symbol="US500", magic=pt.MAGIC, volume=0.5, price_open=4000, sl=3800, tp=0,
+                  price_current=4100, ticket=1)
+        zwei = NS(symbol="US500", magic=pt.MAGIC, volume=0.2, price_open=4050, sl=3800, tp=0,
+                  price_current=4100, ticket=2)
+        pt.mt5 = FakeMT5(trend=+1, positionen=[eins, zwei])
+        self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertEqual(self._buch()[-1]["positionen"]["US500"]["anzahl"], 2)
+        self.assertIn("ACHTUNG: US500: 2 eigene Positionen im selben Symbol",
+                      (pt.ORDNER / "abendbericht.txt").read_text("utf-8"))
+
+    def test_eigene_position_in_einem_fremden_symbol_steht_als_achtung_im_bericht(self):
+        """Eine Position mit der Kennzahl von Argos in einem Symbol, das nicht (mehr) in SYMBOLE steht, verwaltet
+        der Abendlauf nicht. Der Bericht muss sie nennen."""
+        self.regeln(False)
+        alt_ = NS(symbol="US30", magic=pt.MAGIC, volume=0.1, price_open=40000, sl=39000, tp=0,
+                  price_current=40100, ticket=7)
+        pt.mt5 = FakeMT5(trend=+1, positionen=[alt_])
+        self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertIn("US30", self._buch()[-1]["positionen"])
+        self.assertIn("ACHTUNG: US30: Beim Broker liegt eine Position von Argos in einem Symbol, das nicht in",
+                      (pt.ORDNER / "abendbericht.txt").read_text("utf-8"))
+
+    def test_vorhersage_nicht_schreibbar_bricht_den_lauf_nach_dem_kauf_nicht_ab(self):
+        (pt.ORDNER / "vorhersagen.csv").mkdir()
+        self.regeln(True)
+        pt.mt5 = FakeMT5(trend=+1)
+        aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertEqual([a["aktion"] for a in aktionen], ["KAUF"])
+        self.assertIn("WARNUNG: Die Vorhersage zu US500 konnte nicht gespeichert werden", text)
+        self.assertEqual(self._protokoll(), ["KAUF"])                         # der Lauf lief zu Ende
+        self.assertEqual(self._arten()[-1], ("LAUF_ENDE", ""))
+
+    def test_probeorder_kauft_aendert_den_stop_und_schliesst(self):
+        pt.mt5 = f = FakeMT5(trend=+1, schlupf=0.25)
+        puffer = io.StringIO()
+        with contextlib.redirect_stdout(puffer):
+            self.assertTrue(pt.probeorder("US500"))
+        self.assertEqual([o["action"] for o in f.gesendet],
+                         [f.TRADE_ACTION_DEAL, f.TRADE_ACTION_SLTP, f.TRADE_ACTION_DEAL])
+        self.assertEqual(f.gesendet[0]["volume"], 0.1)                        # die kleinste Menge
+        self.assertLess(f.gesendet[1]["sl"], f.gesendet[0]["sl"])
+        self.assertEqual(f.positionen, [])
+        self.assertFalse(pt.ZUSTAND.exists())                                 # der Zustand des Abendlaufs bleibt
+        self.assertEqual(self._buch()[0]["modus"], "probeorder")
+        self.assertEqual([k for a, k in self._arten() if a == "ABGLEICH"], ["bestaetigt"] * 3)
+        self.assertIn("ERGEBNIS: alle drei Schritte ausgefuehrt und beim Broker bestaetigt.", puffer.getvalue())
+        self.assertIn("PROBEORDER (Demokonto, von Hand gestartet)", (pt.ORDNER / "abendbericht.txt").read_text("utf-8"))
+        # Ein Schritt nur scheinbar erledigt: Die Probe sagt es
+        pt.mt5 = f = FakeMT5(trend=+1, stoerungen=[None, "stop_bleibt"])
+        with contextlib.redirect_stdout(puffer):
+            self.assertFalse(pt.probeorder("US500"))
+        self.assertEqual(f.positionen, [])                                    # geschlossen wird trotzdem
+        # Unbekanntes Symbol, vorhandene Position, Echtgeldkonto: Es geht nichts hinaus
+        pt.mt5 = f = FakeMT5(trend=+1)
+        with contextlib.redirect_stdout(puffer):
+            self.assertFalse(pt.probeorder("GIBTESNICHT"))
+        pt.mt5 = g = FakeMT5(trend=+1, positionen=[self._position()])
+        with contextlib.redirect_stdout(puffer):
+            self.assertFalse(pt.probeorder("US500"))
+        self.assertIn("die Probe fasst sie nicht an", puffer.getvalue())
+        pt.mt5 = h = FakeMT5(trend=+1, demo=False)
+        with self.assertRaises(SystemExit), contextlib.redirect_stdout(puffer):
+            pt.probeorder("US500")
+        self.assertEqual((f.gesendet, g.gesendet, h.gesendet), ([], [], []))
 
 
 if __name__ == "__main__":

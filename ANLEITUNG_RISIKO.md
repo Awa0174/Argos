@@ -44,7 +44,8 @@ Reihenfolge in `pruefe_order()`:
 **Ehrlich zum Notaus (Baustein 10) im Abendlauf.** Die kleine Gegenprüfung am 20.11.2026 hat zwei Dinge gezeigt:
 
 - **„Alles gestoppt“ heißt wirklich alles.** Liegt `NOTAUS.txt` im Ordner, kauft der Abendlauf nicht, er verkauft nicht und er setzt keinen Stop. Offene Positionen behalten ihren Stop beim Broker. Der Lauf endet trotzdem ordentlich: Er sagt in der Statuszeile, was er nicht getan hat, und schreibt Zustand, Kontostand und Protokoll. Bis dahin brach er mit einer Fehlermeldung ab, sobald er bei aktivem Notaus eine Position schließen oder einen fehlenden Stop setzen wollte, und schrieb nichts mit. Willst du bei aktivem Notaus eine Position loswerden, schließe sie in MetaTrader 5 von Hand.
-- **Der Zähler „3 Fehler in Folge“ löst im Abendlauf praktisch nie aus.** Er zählt nur innerhalb eines Laufs, und jeder plausible Kurs setzt ihn auf null zurück. Mit zwei Symbolen kommt er nicht über 1. Nachgestellt: Acht Abende hintereinander, an denen jede Order scheitert (16 Versuche), ergeben keinen Notaus. Im Abendlauf wirkt der Notaus also nur über die Datei, die du selbst anlegst, und über den Verfalls-Check (ab 60 Paper-Tagen). Was du dafür bekommst: Eine gescheiterte Order steht jetzt jeden Abend als „NICHT AUSGEFUEHRT“ mit Grund in der Statuszeile.
+- **Orderfehler haben seit dem 21.11.2026 eine eigene Serie.** Eine abgelehnte Order, eine Order ohne Antwort des Brokers und eine Abweichung beim Abgleich mit dem Broker zählen als Orderfehler. Die Serie steht in `paper_zustand.json`, gilt über mehrere Abende und endet nur mit einer ausgeführten und beim Broker bestätigten Order. Ein gültiger Kurs setzt sie nicht zurück. Nach 3 Orderfehlern in Folge (`max_fehler_in_folge`) gilt eine **Kaufsperre**: keine neuen Käufe, Schließen und Stops gehen weiter. Aufheben: `python paper_trading_mt5.py --orderfehler-zuruecksetzen`. Bewusst kein Notaus, weil der Notaus auch das Setzen eines fehlenden Stops verbieten würde. Der Backtest kennt keine Orderfehler, dort ändert sich nichts.
+- **Der Zähler „3 Fehler in Folge“ für technische Fehler (kaputte Kurse, Kurssprung) löst im Abendlauf weiter praktisch nie aus.** Er zählt nur innerhalb eines Laufs, und jeder plausible Kurs setzt ihn auf null zurück. Mit zwei Symbolen kommt er nicht über 1. Nachgestellt: Acht Abende hintereinander, an denen jede Order scheitert (16 Versuche), ergeben keinen Notaus. Im Abendlauf wirkt der Notaus also nur über die Datei, die du selbst anlegst, und über den Verfalls-Check (ab 60 Paper-Tagen). Was du dafür bekommst: Eine gescheiterte Order steht jetzt jeden Abend als „NICHT AUSGEFUEHRT“ mit Grund in der Statuszeile.
 
 Offen und deine Entscheidung: Soll der Zähler über mehrere Abende zählen? Dann würde auch eine harmlose Ursache, zum Beispiel drei Abende mit geschlossenem Markt, das Programm stilllegen, bis du die Datei löschst. Ich habe das deshalb nicht von mir aus geändert.
 
@@ -139,7 +140,7 @@ bisher). Der Validierungsbericht gibt dort dieselbe Gebühr mit wie bei der einf
 Die Diagnose vom 20.11.2026 hat gezeigt: Der nachgezogene Stop und die lange Sperre danach halten die Regel fast immer
 aus dem Markt. Im Mittel waren nur 11 % des Kontos investiert, bei der einfachen Regel 72 %. Die „Notbremse“ ist eine
 Fassung der Risiko-Schicht, in der der Stop nur noch für den Notfall da ist. Mit der Datei `NOTAUS.txt` hat sie nichts
-zu tun. Die stoppt alle neuen Käufe.
+zu tun. Die stoppt alles: Käufe, Verkäufe und das Setzen von Stops.
 
 **Was sie ändert.** Es sind drei Dinge, die zusammengehören:
 

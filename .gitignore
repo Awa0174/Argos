@@ -19,6 +19,10 @@ tresor.json
 paper_konto.csv
 paper_protokoll.csv
 paper_zustand.json
+paper_auftraege*.jsonl
+abendbericht.txt
+abendberichte*.jsonl
+abendbericht_demo.txt
 risiko_protokoll.txt
 signale_bericht.txt
 validierung_bericht.txt
