@@ -1123,6 +1123,31 @@ class TestPaperTrading(unittest.TestCase):
                       "sich nicht schreiben", bericht)
         self.assertNotIn("brach mit einem Fehler ab", bericht)
 
+    def test_alarm_mit_schon_vorhandener_notaus_datei_sagt_dass_sie_bleibt(self):
+        """Fund der Pruefung der Reparaturen vom 21.11.2026: Lag NOTAUS.txt schon da und liess sich nur nicht
+        ueberschreiben (gesperrt), sagte der Hinweis 'ist morgen nicht mehr da. Bitte NOTAUS.txt selbst anlegen'.
+        Die alte Datei bleibt aber liegen und stoppt auch die naechsten Laeufe."""
+        self._konto_mit_tagen()
+        self.regeln(True)
+        pt.mt5 = FakeMT5(trend=+1)
+        alarm = pt.v.VerfallErgebnis("abschalten", ["CUSUM 30.0 ueber Schwelle 20.0: Probe"], pd.Series(dtype=float),
+                                     pd.Series(dtype=float), 20.0, 100.0)
+        notaus = pt.ORDNER / "NOTAUS.txt"
+        echt = pt.v.verfall_an_risiko_melden
+
+        def melden(ergebnis, risiko):                # die Datei kommt dazwischen und ist dann gesperrt
+            notaus.write_text("von Hand\n", encoding="utf-8")
+            with mock.patch.object(Path, "write_text", side_effect=PermissionError("gesperrt")):
+                return echt(ergebnis, risiko)
+        with mock.patch.object(pt.v, "verfall_pruefen", return_value=alarm), \
+                mock.patch.object(pt.v, "verfall_an_risiko_melden", side_effect=melden):
+            _, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        pruefung, = self._pruefung()
+        self.assertTrue(pruefung["notaus_nicht_gespeichert"])
+        self.assertIn("Die Datei von vorher bleibt liegen und stoppt auch die naechsten Laeufe", pruefung["text"])
+        self.assertNotIn("Bitte NOTAUS.txt selbst anlegen", pruefung["text"])
+        self.assertEqual(notaus.read_text(encoding="utf-8"), "von Hand\n")
+
     def test_vor_60_paper_tagen_steht_der_verfalls_check_nicht_im_auftragsbuch(self):
         self._konto_mit_tagen(tage=20)
         self.regeln(True)

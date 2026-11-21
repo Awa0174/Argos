@@ -843,8 +843,13 @@ def verfall_check(equity: pd.Series, kerzen: dict, risiko: RisikoManager) -> dic
     try:                                     # getrennt von der Rechnung: Der Check hat gerechnet, was er fand, gilt
         v.verfall_an_risiko_melden(ergebnis, risiko)
     except Exception as e:                                   # noqa: BLE001 - z. B. NOTAUS.txt gesperrt
-        hinweis = (f"NOTAUS.txt liess sich nicht schreiben ({type(e).__name__}: {e}). Der Notaus gilt nur in "
-                   "diesem Lauf und ist morgen nicht mehr da. Bitte NOTAUS.txt selbst anlegen")
+        datei = getattr(risiko, "notaus_datei", None)
+        if datei is not None and Path(datei).is_file():      # eine aeltere Datei bleibt liegen und gilt weiter
+            hinweis = (f"NOTAUS.txt liess sich nicht schreiben ({type(e).__name__}: {e}). Die Datei von vorher "
+                       "bleibt liegen und stoppt auch die naechsten Laeufe, nur der neue Grund steht nicht darin")
+        else:
+            hinweis = (f"NOTAUS.txt liess sich nicht schreiben ({type(e).__name__}: {e}). Der Notaus gilt nur in "
+                       "diesem Lauf und ist morgen nicht mehr da. Bitte NOTAUS.txt selbst anlegen")
         print(f"  ACHTUNG: {hinweis}.")
         eintrag.update(text=f"{eintrag['text']}; {hinweis}", notaus_nicht_gespeichert=True)
     return eintrag

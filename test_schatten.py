@@ -318,6 +318,11 @@ class TestWirksamAbDemLauf(unittest.TestCase):
         self.assertIn("1 Zeile(n) haben in der Spalte lauf keine lesbare Uhrzeit. Sie zaehlen ab ihrem Datum",
                       hinweis)
         self.assertIn("besser aussehen lassen", hinweis)
+        # Weicht sie am selben Tag einer Zeile mit Uhrzeit, zaehlt sie nicht und wird nicht genannt
+        schreibe(self.datei, [zeile(t[0], gewicht="1.0"), zeile(t[0], gewicht="0.0", lauf="spaeter am Abend")])
+        gelesen = sa.stimmen_lesen(self.datei)
+        self.assertEqual(gelesen["gewicht"].tolist(), [1.0])
+        self.assertEqual(gelesen.attrs["hinweise"], [])
 
     def test_lauf_am_wochenende_zaehlt_ab_montag_und_ist_damit_einen_tag_zu_vorsichtig(self):
         """Bewusst so: Ohne Boersenkalender weiss die Auswertung nicht, dass am Samstag kein Handel war.
