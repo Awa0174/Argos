@@ -784,6 +784,35 @@ def geerbte_sperre_haelt(tresor: Path, quelle: str, spuren, params: dict | None,
     return wette_vergleichen(spuren, params, eintrag, schwelle)[0] != "anders"
 
 
+def gepruefte_fassung(tresor: Path, name: str, spuren, params: dict | None, schwelle: float) -> dict:
+    """Laeuft die heute gewaehlte Variante einer Regel so wie die, die in IHRER Schlusspruefung geprueft wurde?
+
+    Fund der Bestandsaufnahme vom 21.11.2026: 'Holdout bestanden' hing am Namen der Regel. Waehlte der
+    Walk-Forward spaeter eine andere Variante, oder wurde die Regel umgebaut, stand das Urteil weiter da,
+    obwohl diese Fassung den Holdout nie gesehen hat. Verglichen wird wie an der Tuer: die Spur der gewaehlten
+    Variante auf den Entwicklungsdaten mit der Spur der damals geprueften (validierung.gleichlauf).
+    Die SPERRE nach einem Durchfallen bleibt dagegen am Namen: Sonst genuegte eine andere Variante fuer einen
+    zweiten Versuch.
+
+    Rueckgabe {"urteil": ..., "gleichlauf": ...}:
+      "gleich"  die gewaehlte Variante laeuft wie die gepruefte (Gleichlauf ab 'schwelle')
+      "anders"  vergleichbar, laeuft aber anders: Fuer die heutige Fassung gibt es keinen Beleg aus dem Holdout
+      "unklar"  nicht entscheidbar: kein Eintrag im Tresor, die gepruefte Variante ist nicht bekannt (alter
+                Eintrag), eine der beiden Spuren fehlt, oder es gibt zu wenig gemeinsame Wochen"""
+    eintrag = _erste_blicke(tresor).get(name)
+    unklar = {"urteil": "unklar", "gleichlauf": None}
+    if eintrag is None or eintrag.get("variante_unsicher"):
+        return unklar
+    gewaehlt = _spur_der_variante(spuren, params)
+    geprueft = _spur_der_variante(eintrag.get("spuren") or eintrag.get("spur"), eintrag.get("params"))
+    if gewaehlt is None or geprueft is None:
+        return unklar
+    g = v.gleichlauf(gewaehlt, geprueft)
+    if g is None:
+        return unklar
+    return {"urteil": "gleich" if g >= schwelle else "anders", "gleichlauf": round(float(g), 3)}
+
+
 def blicke_ohne_tresor(freigabe: dict, tresor: Path) -> list[str]:
     """Namen der Regeln, fuer die die Freigabe-Liste eine Schlusspruefung belegt, die der Tresor aber nicht
     (mehr) kennt: Die Tresor-Datei fehlt oder ist unvollstaendig, zum Beispiel nach einem Umzug, bei dem nur

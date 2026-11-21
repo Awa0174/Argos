@@ -2626,6 +2626,57 @@ class TestHoldoutTuer(unittest.TestCase):
         self.assertFalse(self.gespeichert_als(self.NAME)["freigegeben"])
         self.assertNotIn("wie", self.gespeichert_als(self.NAME)["holdout"])
 
+    def test_bestanden_gilt_fuer_die_gepruefte_fassung_nicht_fuer_den_namen(self):
+        """Fund der Bestandsaufnahme vom 21.11.2026: 'Holdout bestanden' hing am Namen der Regel. Waehlte der
+        Walk-Forward spaeter eine Variante, die etwas anderes tut, stand das Urteil unveraendert da, obwohl
+        diese Fassung den Holdout nie gesehen hat. Die Sperre nach einem Durchfallen bleibt am Namen."""
+        self.freigabe(sharpe_test=0.6)                           # noetig 0,30: Die Regel besteht
+        self.assertTrue(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")["bestanden"])
+
+        def regel(gitter):
+            return rg.Regel(self.NAME, "Grundregel", "GLD", mit_zweitem_filter, gitter, gitter[0], self.kurse)
+        # Lauf 1: anders gebaut, laeuft aber genau wie die gepruefte Fassung (ohne zweiten Filter = SMA 200)
+        e = self.gesamt_lauf(regel([{"kurz": 0}]))
+        self.assertTrue(e["urteil"].endswith(" | Holdout bestanden"))
+        self.assertEqual(e["holdout_fassung"], {"urteil": "gleich", "gleichlauf": 1.0})
+        self.assertNotIn("fruehere Fassung", "\n".join(rp.bericht))
+        # Lauf 2: Der Walk-Forward waehlt jetzt eine Variante mit Filter. Sie tut etwas anderes.
+        e = self.gesamt_lauf(regel([{"kurz": 20}, {"kurz": 40}, {"kurz": 0, "einsatz": 0.001}]))
+        self.assertIn(e["params"], ({"kurz": 20}, {"kurz": 40}))             # Vorbedingung
+        self.assertEqual(e["holdout_fassung"]["urteil"], "anders")
+        self.assertLess(e["holdout_fassung"]["gleichlauf"], rp.HOLDOUT_GLEICHLAUF)
+        self.assertIn(f" | {rp.FASSUNG_ANDERS} (Gleichlauf ", e["urteil"])
+        self.assertFalse(e["urteil"].endswith(" | Holdout bestanden"))
+        self.assertTrue(e["holdout"]["bestanden"])               # das Ergebnis von damals bleibt, wie es war
+        self.assertEqual(e["holdout"]["params"], {"sma": 200})
+        self.assertTrue(e["freigegeben"])                        # ueber die Freigabe entscheiden die fuenf Pruefungen
+        text = "\n".join(rp.bericht)
+        self.assertIn(f"HINWEIS: 'Holdout bestanden' gilt bei {self.NAME} nur fuer eine fruehere Fassung.", text)
+        # Einen zweiten Blick bekommt die neue Fassung nicht: Die Tuer haengt weiter am Namen
+        rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")
+        self.assertEqual(len(v.HoldoutTresor(self.d / rp.TRESOR).bisherige_blicke()), 1)
+        # Lauf 3: zurueck zur geprueften Fassung - das einfache 'bestanden' ist wieder da
+        e = self.gesamt_lauf(regel([{"kurz": 0}]))
+        self.assertTrue(e["urteil"].endswith(" | Holdout bestanden"))
+        self.assertEqual(e["holdout_fassung"]["urteil"], "gleich")
+
+    def test_gepruefte_fassung_ist_unklar_wenn_die_spur_von_damals_fehlt(self):
+        self.freigabe(sharpe_test=0.6)
+        self.assertTrue(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")["bestanden"])
+        tresor = self.d / rp.TRESOR
+        entw, _ = v.teile_holdout(self.kurse, rp.HOLDOUT_ANTEIL)
+        regel = rg.Regel(self.NAME, "Grundregel", "GLD", v.sma_strategie, [{"sma": 200}], {"sma": 200}, self.kurse)
+        spuren = rp.spuren_der_varianten(regel, entw)
+        self.assertEqual(rg.gepruefte_fassung(tresor, self.NAME, spuren, {"sma": 200}, 0.95),
+                         {"urteil": "gleich", "gleichlauf": 1.0})
+        unklar = {"urteil": "unklar", "gleichlauf": None}
+        # Variante nicht im Gitter, keine Spur von heute, Regel ohne eigenen Blick, kein Tresor: immer "unklar"
+        self.assertEqual(rg.gepruefte_fassung(tresor, self.NAME, spuren, {"sma": 150}, 0.95), unklar)
+        self.assertEqual(rg.gepruefte_fassung(tresor, self.NAME, None, {"sma": 200}, 0.95), unklar)
+        self.assertEqual(rg.gepruefte_fassung(tresor, "Andere Regel", spuren, {"sma": 200}, 0.95), unklar)
+        tresor.unlink()
+        self.assertEqual(rg.gepruefte_fassung(tresor, self.NAME, spuren, {"sma": 200}, 0.95), unklar)
+
     WARNUNG = "ACHTUNG: In diesem Ordner gab es noch keinen Gesamt-Lauf (die Freigabe-Liste f.json fehlt)."
 
     def test_erster_lauf_ohne_gedaechtnis_dateien_warnt(self):

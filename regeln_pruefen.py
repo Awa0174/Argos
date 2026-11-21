@@ -463,16 +463,32 @@ def holdout_blicke(tresor: Path) -> dict[str, dict]:
     return rg.holdout_blicke(tresor)
 
 
-def holdout_eintragen(e: dict, h: dict) -> None:
+FASSUNG_ANDERS = "Holdout bestanden nur mit einer frueheren Fassung, die heutige ist dort NICHT geprueft"
+FASSUNG_UNKLAR = "Holdout bestanden, ob mit der heutigen Fassung, laesst sich nicht pruefen"
+
+
+def holdout_eintragen(e: dict, h: dict, fassung: dict | None = None) -> None:
     """Das Ergebnis einer Schlusspruefung in den Eintrag einer Regel schreiben. Wer im Holdout
-    durchgefallen ist, verliert die Freigabe und bleibt gesperrt - egal, was die fuenf Pruefungen sagen."""
+    durchgefallen ist, verliert die Freigabe und bleibt gesperrt - egal, was die fuenf Pruefungen sagen.
+
+    fassung (nur bei einem bestandenen eigenen Blick, siehe regeln.gepruefte_fassung): Laeuft die heute
+    gewaehlte Variante wie die damals gepruefte? Wenn nicht, sagt das Urteil das dazu. Das 'bestanden' gilt
+    fuer die gepruefte Fassung, nicht fuer den Namen. Ohne Angabe bleibt es beim einfachen 'bestanden'."""
     e["holdout"] = h
+    e.pop("holdout_fassung", None)
     basis, _, vermerk = str(e.get("urteil", "")).partition(" | nicht neu geprueft")
     basis = basis.split(" | Holdout")[0]
     vermerk = " | nicht neu geprueft" + vermerk if vermerk else ""      # siehe ausgefallene_uebernehmen()
     wie = f' (als "{h["wie"]}")' if h.get("wie") else ""                # Sperre von derselben Wette geerbt
     if h["bestanden"]:
-        e["urteil"] = f"{basis} | Holdout bestanden{wie}{vermerk}"
+        text = "Holdout bestanden"
+        if fassung:
+            e["holdout_fassung"] = fassung
+            if fassung.get("urteil") == "anders":
+                text = f"{FASSUNG_ANDERS} (Gleichlauf {fassung['gleichlauf']:.2f})"
+            elif fassung.get("urteil") == "unklar":
+                text = FASSUNG_UNKLAR
+        e["urteil"] = f"{basis} | {text}{wie}{vermerk}"
     else:
         e["freigegeben"] = False
         e["urteil"] = (basis.replace(" -> FREIGEGEBEN fuer Paper Trading", "")
@@ -947,6 +963,7 @@ def main(argv=None):
     tresor_luecke = [n for n in tresor_luecke if n not in nachgebaut]
     blicke = holdout_blicke(tresor)
     aufgehoben = []                  # (Regel, Quelle): geerbte Sperren, die diesmal nicht mehr gelten
+    andere_fassung = []              # (Regel, Vergleich): Holdout bestanden, aber nicht mit der heutigen Variante
     for n, e in ergebnisse.items():
         alt_h = alt.get("regeln", {}).get(n, {}).get("holdout")
         # Der EIGENE Blick gilt fuer immer, egal welche Variante die Regel inzwischen waehlt
@@ -968,7 +985,16 @@ def main(argv=None):
             elif alt_h:
                 aufgehoben.append((n, alt_h["wie"]))
         if h:
-            holdout_eintragen(e, h)
+            # 'Bestanden' gilt fuer die Fassung, die damals geprueft wurde, nicht fuer den Namen: Waehlt die Regel
+            # inzwischen eine Variante, die anders laeuft, steht das im Urteil. Die Sperre bleibt am Namen.
+            fassung = None
+            if h.get("bestanden") and not h.get("wie"):
+                spuren = zwischen.get(n, {}).get("_spuren")
+                fassung = (rg.gepruefte_fassung(tresor, n, spuren, zwischen[n].get("params"), HOLDOUT_GLEICHLAUF)
+                           if spuren else alt.get("regeln", {}).get(n, {}).get("holdout_fassung"))
+                if fassung and fassung.get("urteil") != "gleich":
+                    andere_fassung.append((n, fassung))
+            holdout_eintragen(e, h, fassung)
     behalten = [n for n in behalten if ergebnisse[n]["freigegeben"]]
 
     huerde = v.huerde_mit_hoechststand(alle_sharpes, gruppen, mindest_huerde)
@@ -1018,6 +1044,20 @@ def main(argv=None):
         sag("  Die Regel waehlt inzwischen eine Variante, die auf den Entwicklungsdaten nicht mehr so laeuft wie die "
             "Regel,")
         sag("  die im Holdout durchgefallen ist. Einen eigenen Blick in den Holdout hatte sie nie.")
+    if andere_fassung:
+        anders = [n for n, f in andere_fassung if f.get("urteil") == "anders"]
+        unklar = [n for n, f in andere_fassung if f.get("urteil") != "anders"]
+        if anders:
+            sag(f"\n  HINWEIS: 'Holdout bestanden' gilt bei {', '.join(anders)} nur fuer eine fruehere Fassung.")
+            sag("  Die heute gewaehlte Variante laeuft auf den Entwicklungsdaten anders als die damals gepruefte. "
+                "Sie hat den")
+            sag("  Holdout nie gesehen, und einen zweiten Blick gibt es nicht. Neue ehrliche Daten liefert nur der "
+                "Schattenbetrieb.")
+        if unklar:
+            sag(f"\n  HINWEIS: Bei {', '.join(unklar)} laesst sich nicht pruefen, ob 'Holdout bestanden' fuer die "
+                "heutige Fassung gilt")
+            sag("  (die damals gepruefte Variante oder ihre Spur ist nicht bekannt, oder es gibt zu wenig "
+                "gemeinsame Wochen).")
     if tresor_luecke:
         sag(f"\n  ACHTUNG: {tresor_luecke_text(tresor_luecke, tresor.name)}")
         sag("  Die Sperre ueber den Namen gilt weiter. Dieselbe Regel unter einem ANDEREN Namen laesst sich aber "
