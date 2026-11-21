@@ -71,3 +71,5 @@ kurse_archiv/
 
 # Echtdaten: Rohdaten-Schnappschuesse bleiben auf dem Laptop (Berichte in echtdaten/ergebnisse/ duerfen ins Repo)
 echtdaten/rohdaten/
+# Ereignisstudien: Probelaeufe mit kuenstlichen Kursen (echte Ergebnisse gehoeren ins Repo)
+ereignisse/ergebnisse/*demo*

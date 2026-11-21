@@ -229,11 +229,12 @@ def code_vergleich(damals: dict[str, str], heute: dict[str, str]) -> list[str]:
 
 
 # ---- Der Zettel --------------------------------------------------------------------
-def neu(datei: Path | None, **felder) -> ab.Auftragsbuch:
+def neu(datei: Path | None, vorsatz: str = "P", **felder) -> ab.Auftragsbuch:
     """Einen Laufzettel beginnen: Kennung vergeben und den ersten Eintrag schreiben (vor dem Rechnen).
     Die Datei ist wie das Auftragsbuch gebaut: eine Zeile je Eintrag, es wird nur angehaengt.
+    vorsatz: erster Buchstabe der Kennung (P = Prueflauf, S = Studie).
     Rueckgabe: das Buch. Mit  buch.schreibe(ENDE, ...)  kommt am Schluss das Ergebnis dazu."""
-    buch = ab.Auftragsbuch(datei, ab.lauf_id_neu(vorsatz="P"))
+    buch = ab.Auftragsbuch(datei, ab.lauf_id_neu(vorsatz=vorsatz))
     buch.schreibe(START, code=code_abdruck(), umgebung=umgebung(), **felder)
     return buch
 

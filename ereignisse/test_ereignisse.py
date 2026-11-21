@@ -1,0 +1,367 @@
+"""Tests fuer ereignisse/ (Kalender, Register, Auswertung, Oel-Studie). Nur kuenstliche Kurse.
+
+Start: python -m unittest ereignisse.test_ereignisse
+"""
+from __future__ import annotations
+
+import csv
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+import pandas as pd
+
+from ereignisse import auswertung, kalender, kuenstlich, register
+
+NY = "America/New_York"
+
+
+def ny(text: str) -> pd.Timestamp:
+    return pd.Timestamp(text, tz=NY)
+
+
+class TestKalender(unittest.TestCase):
+    def test_handelstage_je_jahr(self):
+        # Zahl der Handelstage der NYSE (mit 11.09.2001, Hurrikan Sandy und den Trauertagen)
+        for jahr, soll in [(2000, 252), (2001, 248), (2004, 252), (2007, 251), (2008, 253), (2012, 250),
+                           (2016, 252), (2018, 251), (2020, 253), (2022, 251), (2025, 250)]:
+            self.assertEqual(len(kalender.handelstage(f"{jahr}-01-01", f"{jahr}-12-31")), soll, jahr)
+
+    def test_feiertage_und_sonderschliessungen(self):
+        geschlossen = ["2001-09-11", "2001-09-14", "2020-04-10", "2018-12-05", "2025-01-09", "2012-10-29",
+                       "2012-10-30", "2022-06-20", "2021-07-05", "2010-12-24", "2007-01-02", "2016-01-18"]
+        offen = ["2001-09-17", "2021-12-31", "2021-06-18", "2011-12-30", "2019-12-24", "2016-11-30"]
+        for t in geschlossen:
+            self.assertFalse(kalender.ist_handelstag(t), t)
+        for t in offen:
+            self.assertTrue(kalender.ist_handelstag(t), t)
+        self.assertFalse(kalender.ist_handelstag("2016-11-26"))      # Samstag
+
+    def test_kurze_tage_vorsichtig(self):
+        for t in ["2018-11-23", "2018-12-24", "2019-07-03", "2020-07-02", "2015-07-02"]:
+            self.assertTrue(kalender.ist_kurzer_tag(t), t)
+        for t in ["2018-11-21", "2018-12-27", "2019-07-08"]:
+            self.assertFalse(kalender.ist_kurzer_tag(t), t)
+        self.assertEqual(kalender.schluss("2018-12-24").hour, 13)
+
+    def test_erster_handel_eroeffnung_schluss_naechster_tag(self):
+        self.assertEqual(kalender.erster_handel(ny("2016-11-30 09:15")), (pd.Timestamp("2016-11-30"), "eroeffnung"))
+        self.assertEqual(kalender.erster_handel(ny("2016-11-30 09:16")), (pd.Timestamp("2016-11-30"), "schluss"))
+        self.assertEqual(kalender.erster_handel(ny("2016-11-30 15:35")), (pd.Timestamp("2016-11-30"), "schluss"))
+        self.assertEqual(kalender.erster_handel(ny("2016-11-30 15:36")), (pd.Timestamp("2016-12-01"), "eroeffnung"))
+        # Wien 14:00 = New York 08:00 -> Eroeffnung desselben Tages
+        self.assertEqual(kalender.erster_handel(pd.Timestamp("2016-11-30T14:00+01:00")),
+                         (pd.Timestamp("2016-11-30"), "eroeffnung"))
+
+    def test_erster_handel_wochenende_feiertag_kurzer_tag(self):
+        # Sonntag 12.04.2020 (OPEC+) -> Montag; Samstag 14.09.2019 -> Montag
+        self.assertEqual(kalender.erster_handel(ny("2020-04-12 14:00")), (pd.Timestamp("2020-04-13"), "eroeffnung"))
+        self.assertEqual(kalender.erster_handel(ny("2019-09-14 04:00")), (pd.Timestamp("2019-09-16"), "eroeffnung"))
+        # Heiligabend (kurz): bis 12:35 zum Schluss, danach erst nach Weihnachten
+        self.assertEqual(kalender.erster_handel(ny("2018-12-24 12:35")), (pd.Timestamp("2018-12-24"), "schluss"))
+        self.assertEqual(kalender.erster_handel(ny("2018-12-24 12:36")), (pd.Timestamp("2018-12-26"), "eroeffnung"))
+
+    def test_bezugstag(self):
+        self.assertEqual(kalender.bezugstag(ny("2016-11-30 08:00")), pd.Timestamp("2016-11-29"))
+        self.assertEqual(kalender.bezugstag(ny("2016-11-30 16:01")), pd.Timestamp("2016-11-30"))
+        self.assertEqual(kalender.bezugstag(ny("2016-11-30 16:00")), pd.Timestamp("2016-11-29"))
+        self.assertEqual(kalender.bezugstag(ny("2020-04-12 14:00")), pd.Timestamp("2020-04-09"))   # Karfreitag zu
+        # Vielleicht verkuerzter Tag: Der Schluss koennte um 16:00 gewesen sein, also gilt der Tag davor
+        self.assertEqual(kalender.bezugstag(ny("2018-12-24 14:00")), pd.Timestamp("2018-12-21"))
+
+    def test_zeit_ohne_zone_und_ausserhalb(self):
+        with self.assertRaises(ValueError):
+            kalender.erster_handel("2016-11-30 08:00")
+        with self.assertRaises(ValueError):
+            kalender.ist_handelstag("1980-01-02")
+
+
+# ---------------------------------------------------------------------------
+def zeile(**aend) -> dict:
+    w = {"id": "OPEC-2016-11-30", "familie": "A", "art": "A1", "titel": "Kuerzung", "gremium": "OPEC-Konferenz",
+         "bekannt_ab": "2016-11-30T13:00+01:00", "bekannt_bis": "2016-11-30T15:30+01:00", "zeit_beleg": "Presse",
+         "menge": "-1.2", "einheit": "mb/d", "maerkte": "Oel,XLE", "quelle": "https://www.opec.org/x", "quelle2": "",
+         "konsens": "teilweise", "konsens_beleg": "", "begruendung": "neue Kuerzung", "sicherheit": "hoch",
+         "eingetragen_am": "2026-11-22"}
+    w.update(aend)
+    return w
+
+
+def schreibe(pfad: Path, zeilen: list[dict], spalten=register.SPALTEN, bom: bool = False) -> Path:
+    with open(pfad, "w", newline="", encoding="utf-8-sig" if bom else "utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=list(spalten), delimiter=";")
+        w.writeheader()
+        w.writerows(zeilen)
+    return pfad
+
+
+class TestRegister(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.ordner = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def fehler(self, zeilen, **kw) -> str:
+        with self.assertRaises(register.RegisterFehler) as ctx:
+            register.lade(schreibe(self.ordner / "r.csv", zeilen, **kw), {"A", "G"})
+        return str(ctx.exception)
+
+    def test_gueltig_mit_bom_und_sortiert(self):
+        z = [zeile(id="B", bekannt_ab="2016-12-10T10:00Z", bekannt_bis="2016-12-10T12:00Z"), zeile()]
+        tab = register.lade(schreibe(self.ordner / "r.csv", z, bom=True), {"A", "G"})
+        self.assertEqual(list(tab["id"]), ["OPEC-2016-11-30", "B"])
+        self.assertAlmostEqual(tab["menge"].iloc[0], -1.2)
+
+    def test_jeder_fehler_mit_zeile(self):
+        self.assertIn("Zeitzone", self.fehler([zeile(bekannt_ab="2016-11-30T13:00")]))
+        self.assertIn("vor bekannt_ab", self.fehler([zeile(bekannt_bis="2016-11-30T12:00+01:00")]))
+        self.assertIn("laenger als", self.fehler([zeile(bekannt_bis="2016-12-05T12:00+01:00")]))
+        self.assertIn("gibt es hier nicht", self.fehler([zeile(familie="X")]))
+        self.assertIn("steht schon in Zeile 2", self.fehler([zeile(), zeile()]))
+        self.assertIn("http", self.fehler([zeile(quelle="opec.org")]))
+        self.assertIn("konsens", self.fehler([zeile(konsens="ja")]))
+        self.assertIn("keine Zahl", self.fehler([zeile(menge="-1,2")]))
+        self.assertIn("'titel' ist leer", self.fehler([zeile(titel="")]))
+        self.assertIn("Zeile 3", self.fehler([zeile(id="A1"), zeile(id="A 2")]))
+
+    def test_spalten_streng(self):
+        self.assertIn("es fehlen", self.fehler([{k: v for k, v in zeile().items() if k != "konsens"}],
+                                               spalten=[s for s in register.SPALTEN if s != "konsens"]))
+        pfad = self.ordner / "r.csv"
+        pfad.write_text(";".join(register.SPALTEN) + "\n" + ";".join(zeile().values()) + ";zu viel\n",
+                        encoding="utf-8")
+        with self.assertRaises(register.RegisterFehler):
+            register.lade(pfad, {"A"})
+
+    def test_verworfene(self):
+        spalten = register.SPALTEN_VERWORFEN
+        ok = register.lade(schreibe(self.ordner / "v.csv", [{**zeile(familie="unklar"), "familie_wenn_gezaehlt": "A"}],
+                                    spalten), {"A", "G"}, verworfen=True)
+        self.assertEqual(ok["familie_wenn_gezaehlt"].iloc[0], "A")
+        with self.assertRaises(register.RegisterFehler):
+            register.lade(schreibe(self.ordner / "v.csv", [{**zeile(familie="A"), "familie_wenn_gezaehlt": ""}],
+                                   spalten), {"A", "G"}, verworfen=True)
+        with self.assertRaises(register.RegisterFehler):
+            register.lade(schreibe(self.ordner / "v.csv", [{**zeile(familie="keine"), "familie_wenn_gezaehlt": "Z"}],
+                                   spalten), {"A", "G"}, verworfen=True)
+
+    def test_abstand_regel_woertlich(self):
+        tage = kalender.handelstage("2016-01-04", "2016-06-30")
+        z = [zeile(id=f"E{k}", bekannt_ab=f"{tage[k].date()}T08:00-05:00", bekannt_bis=f"{tage[k].date()}T08:00-05:00")
+             for k in (0, 15, 30, 60, 79)]
+        tab = register.abstand_regel(register.zeitpunkte(register.lade(schreibe(self.ordner / "r.csv", z), {"A"})))
+        # E15 liegt 15 Tage nach E0, E30 nur 15 nach E15: beide zaehlen nicht. E79 liegt 19 nach E60.
+        self.assertEqual(dict(zip(tab["id"], tab["zaehlt"])),
+                         {"E0": True, "E15": False, "E30": False, "E60": True, "E79": False})
+        self.assertIn("E15", tab.set_index("id").loc["E30", "grund"])
+
+
+# ---------------------------------------------------------------------------
+def ereignisse_alle(tage, abstand: int, uhrzeit: str = "08:00", start: int = 300, anzahl: int = 40) -> pd.DataFrame:
+    zeilen = []
+    for i, t in enumerate(tage[start::abstand][:anzahl]):
+        bis = ny(f"{t.date()} {uhrzeit}")
+        tag, art = kalender.erster_handel(bis)
+        zeilen.append({"id": f"E{i}", "familie": "A", "bezugstag": kalender.bezugstag(bis), "einstieg_tag": tag,
+                       "einstieg_art": art})
+    return pd.DataFrame(zeilen)
+
+
+class TestAuswertung(unittest.TestCase):
+    TAGE = kalender.handelstage("2003-01-01", "2016-12-31")
+
+    def test_genaue_rechnung_von_hand(self):
+        tage = kalender.handelstage("2015-01-01", "2016-12-31")
+        markt = pd.DataFrame({"Open": 100.0, "Close": 100.0}, index=tage)
+        rng = np.random.default_rng(1)
+        wert = pd.DataFrame({"Close": 50 * np.exp(np.cumsum(rng.normal(0, 0.01, len(tage))))}, index=tage)
+        wert["Open"] = wert["Close"].shift(1).fillna(50)
+        markt["Close"] = 100 * np.exp(np.cumsum(rng.normal(0, 0.01, len(tage))))
+        markt["Open"] = markt["Close"].shift(1).fillna(100)
+        bezug, einstieg = pd.Timestamp("2016-06-01"), pd.Timestamp("2016-06-02")
+        wert.loc[einstieg, "Open"] = wert.loc[bezug, "Close"] * 1.10
+        ev = pd.DataFrame([{"id": "X", "familie": "A", "bezugstag": bezug, "einstieg_tag": einstieg,
+                            "einstieg_art": "eroeffnung"}])
+        tab, pfad = auswertung.ereignis_tabelle(wert, markt, ev)
+        z = tab.iloc[0]
+        b = z["beta"]
+        m = markt
+        soll_luecke = 0.10 - b * (m.loc[einstieg, "Open"] / m.loc[bezug, "Close"] - 1)
+        self.assertAlmostEqual(z["luecke"], soll_luecke, places=12)
+        tag5 = tage[tage.get_loc(einstieg) + 4]
+        soll5 = (wert.loc[tag5, "Close"] / wert.loc[einstieg, "Open"] - 1) - \
+            b * (m.loc[tag5, "Close"] / m.loc[einstieg, "Open"] - 1)
+        self.assertAlmostEqual(z["handelbar_5"], soll5, places=12)
+        self.assertAlmostEqual(pfad.loc["X", 0], 0.0)
+        self.assertAlmostEqual(pfad.loc["X", "E"], soll_luecke, places=12)
+
+    def test_luecke_ist_nicht_handelbar(self):
+        ev = ereignisse_alle(self.TAGE, 60)
+        markt, wert = kuenstlich.markt_und_wert("2002-01-01", "2017-06-30", beta=1.2, saat=3, ereignisse=ev,
+                                                luecke=0.057, fat_tails=False, vola_eigen=0.008)
+        tab, _ = auswertung.ereignis_tabelle(wert, markt, ev)
+        self.assertTrue((tab["grund"] == "").all())
+        self.assertAlmostEqual(tab["luecke"].mean(), 0.057, delta=0.004)
+        self.assertLess(abs(tab["handelbar_5"].mean()), 0.006)
+        self.assertAlmostEqual(tab["beta"].mean(), 1.2, delta=0.05)
+
+    def test_nachlauf_wird_gefunden_auch_bei_einstieg_zum_schluss(self):
+        ev = ereignisse_alle(self.TAGE, 60, uhrzeit="11:00")
+        self.assertTrue((ev["einstieg_art"] == "schluss").all())
+        markt, wert = kuenstlich.markt_und_wert("2002-01-01", "2017-06-30", saat=4, ereignisse=ev, luecke=0.03,
+                                                nachlauf=0.02, fat_tails=False, vola_eigen=0.006)
+        tab, _ = auswertung.ereignis_tabelle(wert, markt, ev)
+        self.assertAlmostEqual(tab["luecke"].mean(), 0.03, delta=0.004)
+        self.assertAlmostEqual(tab["handelbar_5"].mean(), 0.02, delta=0.004)
+        self.assertLess(auswertung.vorzeichen_tausch_p(tab["handelbar_5"]), 0.001)
+
+    def test_holdout_wird_nicht_gelesen(self):
+        ev = ereignisse_alle(kalender.handelstage("2003-01-01", "2023-12-31"), 60, anzahl=80)
+        markt, wert = kuenstlich.markt_und_wert("2002-01-01", "2023-12-31", saat=5, ereignisse=ev)
+        kaputt = wert.copy()
+        kaputt.loc[kaputt.index >= "2022-07-05", ["Open", "Close"]] = np.nan
+        tab1, _ = auswertung.ereignis_tabelle(wert, markt, ev, holdout_ab="2022-07-05")
+        tab2, _ = auswertung.ereignis_tabelle(kaputt, markt, ev, holdout_ab="2022-07-05")
+        pd.testing.assert_frame_equal(tab1, tab2)
+        im_holdout = tab1[tab1["grund"].str.contains("Holdout")]
+        self.assertGreater(len(im_holdout), 0)
+        letzte = tab1[tab1["grund"] == ""]["einstieg_tag"].max()
+        self.assertLess(letzte, pd.Timestamp("2022-07-05"))
+
+    def test_fehlende_kurstage_werden_gemeldet(self):
+        ev = ereignisse_alle(self.TAGE, 200, anzahl=3)
+        markt, wert = kuenstlich.markt_und_wert("2002-01-01", "2017-06-30", saat=6, ereignisse=ev)
+        luecke = wert.drop(ev["einstieg_tag"].iloc[0] + pd.Timedelta(days=0)).drop(
+            kalender.handelstage(ev["einstieg_tag"].iloc[1], ev["einstieg_tag"].iloc[1] + pd.Timedelta(days=9))[3])
+        tab, _ = auswertung.ereignis_tabelle(luecke, markt, ev)
+        self.assertIn("fehlt", tab["grund"].iloc[0])
+        self.assertIn("fehlen", tab["grund"].iloc[1])
+        self.assertEqual(tab["grund"].iloc[2], "")
+
+    def test_bereinigt_mit_adj_close(self):
+        tage = kalender.handelstage("2020-01-01", "2020-01-31")
+        roh = pd.DataFrame({"Open": 100.0, "Close": 100.0, "Adj Close": 98.0}, index=tage)
+        b = auswertung.bereinigt(roh)
+        self.assertTrue(np.allclose(b["Open"], 98.0))
+        with self.assertRaises(ValueError):
+            auswertung.bereinigt(pd.concat([roh, roh.iloc[:1]]))
+
+    def test_tests_von_hand(self):
+        self.assertAlmostEqual(auswertung.vorzeichen_tausch_p([1, 2, 3]), 0.25)
+        self.assertAlmostEqual(auswertung.vorzeichentest_p([1, 1, 1, 1, 1]), 0.0625)
+        self.assertAlmostEqual(auswertung.vertauschung_p([1, 2], [3, 4]), 2 / 6)
+        h = auswertung.holm({"a": 0.01, "b": 0.04, "c": 0.03, "d": float("nan")})
+        self.assertAlmostEqual(h["a"], 0.03)
+        self.assertAlmostEqual(h["b"], 0.06)
+        self.assertAlmostEqual(h["c"], 0.06)
+        self.assertTrue(np.isnan(h["d"]))
+
+    def test_zufallszweig_fest_und_plausibel(self):
+        x = np.random.default_rng(0).normal(0.5, 1, 40)
+        p1 = auswertung.vorzeichen_tausch_p(x, ziehungen=20_000)
+        p2 = auswertung.vorzeichen_tausch_p(x, ziehungen=20_000)
+        self.assertEqual(p1, p2)
+        self.assertLess(p1, 0.05)
+        self.assertGreater(auswertung.vertauschung_p(x[:20], x[20:], ziehungen=20_000), 0.05)
+
+    def test_fehlalarme_bei_doppelter_schwankung(self):
+        """Ohne Effekt, aber nach dem Ereignis doppelte Schwankung: Die alte Studie schlug hier in 25 % der Laeufe
+        an. Der Vorzeichen-Tausch-Test darf es nur in etwa 5 % tun."""
+        ev = ereignisse_alle(kalender.handelstage("2003-01-01", "2012-12-31"), 80, anzahl=20)
+        treffer = 0
+        laeufe = 120
+        for s in range(laeufe):
+            markt, wert = kuenstlich.markt_und_wert("2002-01-01", "2013-06-30", saat=100 + s, ereignisse=ev,
+                                                    schwankung_danach=2.0)
+            tab, _ = auswertung.ereignis_tabelle(wert, markt, ev)
+            treffer += auswertung.vorzeichen_tausch_p(tab["handelbar_5"]) < 0.05
+        self.assertLess(treffer / laeufe, 0.10)
+
+
+# ---------------------------------------------------------------------------
+class TestOelStudie(unittest.TestCase):
+    def test_werte_passen_zu_hypothesen(self):
+        import regeln as rg
+        from ereignisse import oel_studie as o
+        text = (Path(o.PROJEKT) / "HYPOTHESEN.md").read_text(encoding="utf-8")
+        eintrag = text.split(f"## {o.STUDIE}")[1]
+        h = rg.hypothesen_laden()[o.STUDIE]
+        self.assertTrue(h["vorab"] and h["vollstaendig"])
+        self.assertAlmostEqual(o.kosten_rundreisen(), 0.0052, places=10)
+        for stelle in ["0,52 %", "05.07.2022", "weniger als 12 Ereignissen", "250 Handelstagen (mindestens 120)",
+                       "10 Handelstage vor dem Bezugskurs", "weniger als 20 Handelstage", "15 Minuten", "bis 9:15",
+                       "bis 15:35", "12:35", "Familie A, XLE", "bis zum 5. Schlusskurs", "1., 5. und 20.",
+                       "Tag -5 bis +20", "p-Wert ist 0,05 oder gr\u00f6\u00dfer", "XLE", "XOP", "JETS", "SPY"]:
+            self.assertIn(stelle, eintrag, stelle)
+        self.assertEqual((o.HOLDOUT_AB, o.MIN_N, o.ABSTAND_TAGE, o.HAUPT, o.ALPHA),
+                         ("2022-07-05", 12, 20, ("A", "XLE", 5), 0.05))
+        self.assertEqual((o.FENSTER.vorher, o.FENSTER.nachher, o.FENSTER.horizonte, o.FENSTER.schaetz_tage,
+                          o.FENSTER.schaetz_min, o.FENSTER.abstand), (5, 20, (1, 5, 20), 250, 120, 10))
+        self.assertEqual(kalender.REAKTION, pd.Timedelta(minutes=15))
+
+    def test_urteil(self):
+        from ereignisse import oel_studie as o
+
+        def z(n, netto, p):
+            return [{"familie": "A", "fonds": "XLE", "groesse": "handelbar_5", "n": n, "netto_mittel": netto,
+                     "p_tausch": p, "p_vorzeichen": p}]
+        self.assertTrue(o.urteil(z(11, 0.02, 0.001))["text"].startswith("kein Urteil"))
+        self.assertTrue(o.urteil(z(12, 0.02, 0.01))["text"].startswith("nicht widerlegt"))
+        self.assertTrue(o.urteil(z(12, 0.02, 0.05))["text"].startswith("widerlegt"))
+        self.assertTrue(o.urteil(z(30, -0.001, 0.001))["text"].startswith("widerlegt"))
+        self.assertTrue(o.urteil([])["text"].startswith("kein Urteil"))
+
+    def test_probelauf_von_anfang_bis_ende(self):
+        from ereignisse import oel_studie as o
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            tage = kalender.handelstage("2001-01-01", "2023-12-31")
+            zeilen = []
+            for i, t in enumerate(tage[::120]):
+                zeilen.append(zeile(id=f"P{i}", familie="AG"[i % 2], bekannt_ab=f"{t.date()}T14:00+01:00",
+                                    bekannt_bis=f"{t.date()}T14:30+01:00"))
+            zeilen.append(zeile(id=o.FALL_ID, familie="F", bekannt_ab="2022-02-24T05:00+02:00",
+                                bekannt_bis="2022-02-24T06:00+02:00"))
+            reg = schreibe(d / "reg.csv", zeilen)
+            verw = schreibe(d / "verw.csv", [{**zeile(id="V1", familie="unklar", bekannt_ab="2009-03-02T10:00Z",
+                                                      bekannt_bis="2009-03-02T11:00Z"), "familie_wenn_gezaehlt": "A"}],
+                            register.SPALTEN_VERWORFEN)
+            with mock.patch.object(o, "LAUFZETTEL_DEMO", d / "lz.jsonl"):
+                rc = o.main(["--demo", "--register", str(reg), "--verworfen", str(verw), "--ausgabe", str(d / "aus")])
+            self.assertEqual(rc, 0)
+            md = (d / "aus" / "oel_demo.md").read_text(encoding="utf-8")
+            self.assertIn("K\u00dcNSTLICHE KURSE", md)
+            self.assertIn("Kontrolle mit den verworfenen", md)
+            daten = json.loads((d / "aus" / "oel_demo.json").read_text(encoding="utf-8"))
+            # In die Kurse ist kein Nachlauf gelegt: Das Urteil muss "widerlegt" sein
+            self.assertTrue(daten["urteil"]["text"].startswith("widerlegt"))
+            luecke = next(x for x in daten["zahlen"] if (x["familie"], x["fonds"], x["groesse"]) ==
+                          ("A", "XLE", "luecke"))
+            self.assertGreater(luecke["mittel"], 0.02)
+            self.assertTrue((d / "aus" / "oel_demo.png").exists())
+            self.assertTrue((d / "aus" / "oel_demo_fall.png").exists())
+            zettel = [json.loads(z) for z in (d / "lz.jsonl").read_text(encoding="utf-8").splitlines()]
+            self.assertTrue(zettel[0]["lauf_id"].startswith("S"))
+            self.assertEqual([z["art"] for z in zettel], ["LAUFZETTEL", "ERGEBNIS"])
+            for e in daten["ereignisse"]:
+                if e["status"].startswith("XLE ja"):
+                    self.assertLess(e["einstieg_tag"], "2022-07-05")
+
+    def test_nur_pruefen_ohne_kurse(self):
+        from ereignisse import oel_studie as o
+        with tempfile.TemporaryDirectory() as d:
+            reg = schreibe(Path(d) / "reg.csv", [zeile()])
+            with mock.patch.object(o, "kurse_echt", side_effect=AssertionError("keine Kurse lesen")):
+                self.assertEqual(o.main(["--nur-pruefen", "--register", str(reg), "--verworfen",
+                                         str(Path(d) / "fehlt.csv")]), 0)
+            schreibe(Path(d) / "reg.csv", [zeile(bekannt_ab="2016-11-30")])
+            self.assertEqual(o.main(["--nur-pruefen", "--register", str(reg)]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
