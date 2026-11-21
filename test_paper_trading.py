@@ -1085,6 +1085,30 @@ class TestPaperTrading(unittest.TestCase):
                       "Notaus ausgeloest.", bericht)
         self.assertIn("ACHTUNG: NOTAUS ist aktiv: Strategy Decay: CUSUM 30.0 ueber Schwelle 20.0: Probe", bericht)
 
+    def test_alarm_ohne_schreibbare_notaus_datei_bleibt_ein_alarm(self):
+        """Fund der Gegenpruefung zu Etappe 3: Liess sich NOTAUS.txt nach einem echten Alarm nicht schreiben,
+        fing der neue Schutz um den Check auch diesen Fehler. Der Bericht sagte dann 'Rechnung brach ab,
+        geprueft wurde nichts', obwohl der Check ABSCHALTEN gefunden hatte, und der Notaus fehlte am Tag danach."""
+        self._konto_mit_tagen()
+        self.regeln(True)
+        pt.mt5 = FakeMT5(trend=+1)
+        (pt.ORDNER / "NOTAUS.txt").mkdir()                                    # laesst sich nicht als Datei schreiben
+        alarm = pt.v.VerfallErgebnis("abschalten", ["CUSUM 30.0 ueber Schwelle 20.0: Probe"], pd.Series(dtype=float),
+                                     pd.Series(dtype=float), 20.0, 100.0)
+        with mock.patch.object(pt.v, "verfall_pruefen", return_value=alarm):
+            _, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        pruefung, = self._pruefung()
+        self.assertEqual(pruefung["status"], "abschalten")
+        self.assertTrue(pruefung["notaus_nicht_gespeichert"])
+        self.assertIn("NOTAUS.txt liess sich nicht schreiben", pruefung["text"])
+        self.assertIn("ACHTUNG: NOTAUS.txt liess sich nicht schreiben", text)
+        self.assertNotIn("Verfalls-Check heute nicht moeglich", text)
+        self.assertTrue(self._buch()[-1]["notaus"])                          # in diesem Lauf gilt er
+        bericht = (pt.ORDNER / "abendbericht.txt").read_text(encoding="utf-8")
+        self.assertIn("ACHTUNG: Verfalls-Check: ABSCHALTEN (CUSUM 30.0 ueber Schwelle 20.0: Probe; NOTAUS.txt liess "
+                      "sich nicht schreiben", bericht)
+        self.assertNotIn("brach mit einem Fehler ab", bericht)
+
     def test_vor_60_paper_tagen_steht_der_verfalls_check_nicht_im_auftragsbuch(self):
         self._konto_mit_tagen(tage=20)
         self.regeln(True)

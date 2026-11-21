@@ -1742,31 +1742,34 @@ def verfall_pruefen(live_renditen: pd.Series, backtest_renditen: pd.Series,
       2. Rollender Sharpe ueber 'fenster' Tage unter 0 -> 'beobachten'.
       3. Drawdown groesser als max_dd_grenze (z. B. schlechteste 1 % aus Monte-Carlo) -> 'abschalten'.
 
-    Hat die Vorlage (backtest_renditen) selbst keinen positiven Mittelwert, ist das Ergebnis 'nicht_pruefbar':
-    Ohne versprochenen Vorteil laesst sich nicht messen, ob einer verloren ging. Frueher hiess das sofort
-    'abschalten'. Das sagte aber nichts ueber die neuen Renditen und loeste im Abendlauf den Notaus aus.
+    Hat die Vorlage (backtest_renditen) selbst keinen positiven Mittelwert, entfaellt nur Signal 1 (CUSUM):
+    Ohne versprochenen Vorteil laesst sich nicht messen, ob einer verloren ging. Signal 2 und 3 haengen nicht
+    an der Vorlage und gelten weiter. Schlaegt keines von beiden an, ist das Ergebnis 'nicht_pruefbar'.
+    Frueher hiess eine solche Vorlage sofort 'abschalten'. Das sagte aber nichts ueber die neuen Renditen und
+    loeste im Abendlauf den Notaus aus.
     """
     mu, sigma = backtest_renditen.mean(), backtest_renditen.std()
     r = live_renditen.dropna()
     gruende = []
     status = "ok"
-    if not (mu > 0 and sigma > 0):                       # auch: leere Vorlage (dann sind beide Werte NaN)
-        return VerfallErgebnis("nicht_pruefbar", ["Die Vorlage hat im Vergleichszeitraum keinen positiven "
-                                                  "Mittelwert. Ob ein Vorteil verloren ging, laesst sich so "
-                                                  "nicht messen"],
-                               pd.Series(dtype=float), pd.Series(dtype=float), float("nan"), float("nan"))
-    k = mu / sigma / 2              # halber Weg zwischen "Vorteil wie im Backtest" und "kein Vorteil"
-    h = _cusum_schwelle(k, fehlalarm_jahre * TAGE_PRO_JAHR)
-    x = 2 * k * h
-    erkennung = (math.exp(-x) + x - 1) / (2 * k * k)    # mittlere Tage bis Alarm, wenn Vorteil = 0
-
-    z = (mu - r) / sigma - k
-    s, werte = 0.0, []
-    for v in z.values:
-        s = max(0.0, s + v)
-        werte.append(s)
-    cusum = pd.Series(werte, index=r.index)
+    pruefbar = bool(mu > 0 and sigma > 0)                # nein auch bei leerer Vorlage (dann sind beide NaN)
     rollend = r.rolling(fenster).mean() / r.rolling(fenster).std() * math.sqrt(TAGE_PRO_JAHR)
+    if pruefbar:
+        k = mu / sigma / 2          # halber Weg zwischen "Vorteil wie im Backtest" und "kein Vorteil"
+        h = _cusum_schwelle(k, fehlalarm_jahre * TAGE_PRO_JAHR)
+        x = 2 * k * h
+        erkennung = (math.exp(-x) + x - 1) / (2 * k * k)    # mittlere Tage bis Alarm, wenn Vorteil = 0
+        z = (mu - r) / sigma - k
+        summe, werte = 0.0, []
+        for wert in z.values:
+            summe = max(0.0, summe + wert)
+            werte.append(summe)
+        cusum = pd.Series(werte, index=r.index)
+    else:
+        status, h, erkennung = "nicht_pruefbar", float("nan"), float("nan")
+        cusum = pd.Series(dtype=float)
+        gruende.append("Die Vorlage hat im Vergleichszeitraum keinen positiven Mittelwert. Ob ein Vorteil "
+                       "verloren ging, laesst sich so nicht messen")
 
     if len(cusum) and cusum.iloc[-1] > h:
         status = "abschalten"
@@ -1776,7 +1779,7 @@ def verfall_pruefen(live_renditen: pd.Series, backtest_renditen: pd.Series,
         status = "beobachten"
         gruende.append(f"CUSUM {cusum.iloc[-1]:.1f} ueber halber Schwelle {h / 2:.1f}")
     if len(rollend.dropna()) and rollend.iloc[-1] < 0:
-        if status == "ok":
+        if status in ("ok", "nicht_pruefbar"):
             status = "beobachten"
         gruende.append(f"Sharpe der letzten {fenster} Tage: {rollend.iloc[-1]:.2f}")
     if max_dd_grenze is not None and len(r):

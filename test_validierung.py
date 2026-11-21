@@ -1620,6 +1620,24 @@ class TestVerfall(unittest.TestCase):         # 20
         v.verfall_an_risiko_melden(v.verfall_pruefen(live, self.backtest), rm)
         self.assertTrue(rm.ist_notaus())
 
+    def test_ohne_vorteil_der_vorlage_gelten_drawdown_grenze_und_rollender_sharpe_weiter(self):
+        """Fund der Gegenpruefung zu Etappe 3: 'nicht pruefbar' schaltete auch die Drawdown-Grenze und den
+        rollenden Sharpe ab. Beide haengen nicht an der Vorlage. Nur der CUSUM braucht einen Vorteil."""
+        rng = np.random.default_rng(3)
+        idx = pd.bdate_range("2024-01-01", periods=300)
+        vorlage = pd.Series(rng.normal(0, 0.01, 300), index=idx)
+        vorlage = vorlage - vorlage.mean() - 0.0002                       # Mittelwert sicher unter 0
+        absturz = pd.Series(rng.normal(-0.01, 0.01, 200), index=pd.bdate_range("2025-03-03", periods=200))
+        e = v.verfall_pruefen(absturz, vorlage, max_dd_grenze=0.25)
+        self.assertEqual(e.status, "abschalten")
+        self.assertTrue(any(g.startswith("Aktueller Drawdown") for g in e.gruende))
+        self.assertTrue(any("keinen positiven Mittelwert" in g for g in e.gruende))
+        e = v.verfall_pruefen(absturz, vorlage)                            # ohne Grenze: der rollende Sharpe
+        self.assertEqual(e.status, "beobachten")
+        self.assertTrue(any(g.startswith("Sharpe der letzten 126 Tage") for g in e.gruende))
+        ruhig = pd.Series(rng.normal(0.001, 0.005, 200), index=absturz.index)
+        self.assertEqual(v.verfall_pruefen(ruhig, vorlage, max_dd_grenze=0.25).status, "nicht_pruefbar")
+
     def test_vorlage_ohne_vorteil_ist_nicht_pruefbar_und_loest_keinen_notaus_aus(self):
         """Fund der Bestandsaufnahme vom 21.11.2026: Hatte die Vorlage keinen positiven Mittelwert, hiess das
         Ergebnis sofort 'abschalten', egal wie die neuen Renditen aussahen. Im Abendlauf schrieb das NOTAUS.txt.

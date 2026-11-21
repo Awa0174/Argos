@@ -817,7 +817,9 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
 def verfall_check(equity: pd.Series, kerzen: dict, risiko: RisikoManager) -> dict:
     """20: Laeuft Paper schlechter als der Backtest auf denselben MT5-Daten?
     Rueckgabe: status und text fuer das Auftragsbuch. Ein Fehler in der Rechnung bricht den Abendlauf nicht
-    ab: Er steht als status "fehler" im Ergebnis, und der Lauf schreibt danach sein Ende wie immer."""
+    ab: Er steht als status "fehler" im Ergebnis, und der Lauf schreibt danach sein Ende wie immer.
+    Laesst sich nach einem echten Alarm NOTAUS.txt nicht schreiben, bleibt der Status "abschalten": Der Notaus
+    gilt dann in diesem Lauf, ist aber nicht gespeichert. Das steht im Text und im Abendbericht."""
     try:
         r = equity.pct_change().dropna()
         if len(r) < 60 or not kerzen:
@@ -826,13 +828,20 @@ def verfall_check(equity: pd.Series, kerzen: dict, risiko: RisikoManager) -> dic
         daten = {s: k[["Open", "High", "Low", "Close"]] for s, k in kerzen.items()}
         bt = v.simuliere(daten, v.sma_strategie(daten, {"sma": SMA_TAGE})).renditen.iloc[SMA_TAGE:]
         ergebnis = v.verfall_pruefen(r, bt)
-        print(f"\n20: {ergebnis}")
-        v.verfall_an_risiko_melden(ergebnis, risiko)
-        return {"status": ergebnis.status, "text": "; ".join(ergebnis.gruende) or "keine Auffaelligkeit",
-                "paper_tage": len(r), "vorlage_tage": len(bt)}
     except Exception as e:                                   # noqa: BLE001
         print(f"\n20: Verfalls-Check heute nicht moeglich ({type(e).__name__}: {e}). Der Lauf geht weiter.")
         return {"status": "fehler", "text": f"{type(e).__name__}: {e}"}
+    print(f"\n20: {ergebnis}")
+    eintrag = {"status": ergebnis.status, "text": "; ".join(ergebnis.gruende) or "keine Auffaelligkeit",
+               "paper_tage": len(r), "vorlage_tage": len(bt)}
+    try:                                     # getrennt von der Rechnung: Der Check hat gerechnet, was er fand, gilt
+        v.verfall_an_risiko_melden(ergebnis, risiko)
+    except Exception as e:                                   # noqa: BLE001 - z. B. NOTAUS.txt gesperrt
+        hinweis = (f"NOTAUS.txt liess sich nicht schreiben ({type(e).__name__}: {e}). Der Notaus gilt nur in "
+                   "diesem Lauf und ist morgen nicht mehr da. Bitte NOTAUS.txt selbst anlegen")
+        print(f"  ACHTUNG: {hinweis}.")
+        eintrag.update(text=f"{eintrag['text']}; {hinweis}", notaus_nicht_gespeichert=True)
+    return eintrag
 
 
 def orderfehler_zuruecksetzen() -> None:
