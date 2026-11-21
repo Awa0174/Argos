@@ -7,7 +7,7 @@ nachtraeglich (jede Dividende verschiebt die bereinigte Historie), der Code aend
 Deshalb schreibt  python regeln_pruefen.py  zu jedem Lauf einen Laufzettel:
 
   - Kennung und Zeit des Laufs, die Einstellungen (Kosten, Holdout-Anteil, Zufallszahl, Befehlszeile)
-  - Fingerabdruck der Programmdateien und die Fassungen von Python, pandas und numpy
+  - Fingerabdruck jeder Programmdatei des Projekts (ohne Tests) und die Fassungen von Python und den Paketen
   - je Regel und Markt: Zeilen, erster und letzter Tag und ein Fingerabdruck der Kurstabelle
   - am Ende: je Regel die gewaehlte Variante, die Punkte und der Sharpe der Testjahre
 
@@ -30,6 +30,7 @@ import argparse
 import gzip
 import hashlib
 import io
+import platform
 import re
 from pathlib import Path
 
@@ -42,7 +43,10 @@ DATEI = "laufzettel.jsonl"
 DATEI_DEMO = "laufzettel_demo.jsonl"     # Laeufe mit kuenstlichen Kursen: eigene Datei, wie bei der Freigabe-Liste
 ARCHIV = "kurse_archiv"
 START, ENDE = "LAUFZETTEL", "ERGEBNIS"   # die zwei Eintraege je Lauf: vor dem Rechnen und danach
-CODE_DATEIEN = ("regeln_pruefen.py", "regeln.py", "validierung.py", "laufzettel.py")
+# Der Fingerabdruck des Codes umfasst JEDE .py-Datei des Projekts, denn die Strategien der Regeln stehen in
+# vielen Modulen (trendkorb.py, signale.py, alternativ/, modelle/ ...). Ausgenommen: Tests und diese Ordner.
+OHNE_ORDNER = {".venv", "venv", "__pycache__", ".git", ARCHIV}
+PAKETE = ("pandas", "numpy", "scipy", "scikit-learn", "yfinance")     # Fassungen stehen im Zettel
 
 
 class ArchivFehler(ValueError):
@@ -107,22 +111,45 @@ def einfrieren(daten: dict, archiv: Path | None) -> dict[str, dict]:
         if archiv is not None:
             ziel = Path(archiv) / datei_name(name, eintrag["abdruck"])
             try:
-                if not ziel.exists():
-                    ziel.parent.mkdir(parents=True, exist_ok=True)
-                    zwischen = ziel.with_suffix(".teil")
-                    zwischen.write_bytes(gzip.compress(tabelle_als_text(tabelle), mtime=0))
-                    zwischen.replace(ziel)           # nie eine halbe Datei unter dem endgueltigen Namen
+                neu_geschrieben = not ziel.exists()
+                if neu_geschrieben:
+                    _ablegen(ziel, tabelle)
                 eintrag["datei"] = ziel.name
-                # Probe: Kommt beim Zurueckholen genau dieselbe Tabelle heraus? Sonst waere die Nachrechnung
-                # mit eingefrorenen Kursen eine andere Rechnung (z. B. bei Zeiten mit Zeitzone im Index).
-                zurueck = auftauen(name, eintrag, archiv)
-                if (abdruck(zurueck) != eintrag["abdruck"] or not zurueck.index.equals(tabelle.index)
-                        or _arten(zurueck) != eintrag["arten"] or str(zurueck.index.dtype) != eintrag["index_art"]):
-                    eintrag["nicht_abgelegt"] = "kommt beim Zurueckholen nicht genau gleich heraus"
+                grund = _probe(name, eintrag, archiv, tabelle)
+                if grund and not neu_geschrieben:
+                    # Die Datei war schon da, ist aber beschaedigt (z. B. halb kopiert). Der richtige Inhalt
+                    # liegt im Speicher: Unter diesem Namen darf nur genau diese Tabelle liegen.
+                    _ablegen(ziel, tabelle)
+                    grund = _probe(name, eintrag, archiv, tabelle)
+                    if not grund:
+                        eintrag["ersetzt"] = "beschaedigte Datei im Archiv neu geschrieben"
+                if grund:
+                    eintrag["nicht_abgelegt"] = grund
             except (OSError, ValueError) as fehler:
                 eintrag["nicht_abgelegt"] = f"{type(fehler).__name__}: {fehler}"
         ergebnis[name] = eintrag
     return ergebnis
+
+
+def _ablegen(ziel: Path, tabelle: pd.DataFrame | pd.Series) -> None:
+    """Die Tabelle gepackt unter ihrem endgueltigen Namen ablegen, nie als halbe Datei unter diesem Namen."""
+    ziel.parent.mkdir(parents=True, exist_ok=True)
+    zwischen = ziel.with_suffix(".teil")
+    zwischen.write_bytes(gzip.compress(tabelle_als_text(tabelle), mtime=0))
+    zwischen.replace(ziel)
+
+
+def _probe(name: str, eintrag: dict, archiv: Path, tabelle: pd.DataFrame | pd.Series) -> str | None:
+    """Kommt beim Zurueckholen genau dieselbe Tabelle heraus? Sonst waere die Nachrechnung mit eingefrorenen
+    Kursen eine andere Rechnung (z. B. bei Zeiten mit Zeitzone im Index). Rueckgabe: None oder der Grund."""
+    try:
+        zurueck = auftauen(name, eintrag, archiv)
+    except ArchivFehler as fehler:
+        return str(fehler)
+    if (abdruck(zurueck) != eintrag["abdruck"] or not zurueck.index.equals(tabelle.index)
+            or _arten(zurueck) != eintrag["arten"] or str(zurueck.index.dtype) != eintrag["index_art"]):
+        return "kommt beim Zurueckholen nicht genau gleich heraus"
+    return None
 
 
 def auftauen(name: str, eintrag: dict, archiv: Path) -> pd.DataFrame | pd.Series:
@@ -158,14 +185,55 @@ def auftauen(name: str, eintrag: dict, archiv: Path) -> pd.DataFrame | pd.Series
     return tabelle
 
 
+# ---- Code und Umgebung -------------------------------------------------------------
+def code_dateien(ordner: Path | None = None) -> list[Path]:
+    """Alle Programmdateien des Projekts, deren Inhalt ein Ergebnis beeinflussen kann (ohne Tests)."""
+    ordner = Path(ordner or ORDNER)
+    return sorted(p for p in ordner.rglob("*.py") if not p.name.startswith("test_")
+                  and not OHNE_ORDNER.intersection(p.relative_to(ordner).parts[:-1]))
+
+
+def code_abdruck(ordner: Path | None = None) -> dict[str, str]:
+    """Pfad im Projekt -> Fingerabdruck (SHA-256, 12 Zeichen) jeder Programmdatei."""
+    ordner = Path(ordner or ORDNER)
+    abdruck_je = {}
+    for datei in code_dateien(ordner):
+        try:
+            abdruck_je[datei.relative_to(ordner).as_posix()] = hashlib.sha256(datei.read_bytes()).hexdigest()[:12]
+        except OSError:
+            abdruck_je[datei.relative_to(ordner).as_posix()] = "nicht lesbar"
+    return abdruck_je
+
+
+def umgebung() -> dict[str, str]:
+    """Python und die Fassungen der Pakete, mit denen gerechnet wurde. Gelesen wird nur die Fassungsnummer,
+    das Paket wird dafuer nicht geladen. Fehlt ein Paket, steht 'fehlt' da."""
+    from importlib import metadata
+    werte = {"python": platform.python_version()}
+    for paket in PAKETE:
+        try:
+            werte[paket] = metadata.version(paket)
+        except metadata.PackageNotFoundError:
+            werte[paket] = "fehlt"
+    return werte
+
+
+def code_vergleich(damals: dict[str, str], heute: dict[str, str]) -> list[str]:
+    """Welche Programmdateien sind seit damals geaendert, neu oder weg? Rueckgabe: kurze Saetze."""
+    geaendert = sorted(d for d in damals if d in heute and heute[d] != damals[d])
+    neu_da = sorted(d for d in heute if d not in damals)
+    weg = sorted(d for d in damals if d not in heute)
+    return ([f"geaendert: {', '.join(geaendert)}"] if geaendert else []) + \
+        ([f"neu: {', '.join(neu_da)}"] if neu_da else []) + ([f"weg: {', '.join(weg)}"] if weg else [])
+
+
 # ---- Der Zettel --------------------------------------------------------------------
 def neu(datei: Path | None, **felder) -> ab.Auftragsbuch:
     """Einen Laufzettel beginnen: Kennung vergeben und den ersten Eintrag schreiben (vor dem Rechnen).
     Die Datei ist wie das Auftragsbuch gebaut: eine Zeile je Eintrag, es wird nur angehaengt.
     Rueckgabe: das Buch. Mit  buch.schreibe(ENDE, ...)  kommt am Schluss das Ergebnis dazu."""
     buch = ab.Auftragsbuch(datei, ab.lauf_id_neu(vorsatz="P"))
-    buch.schreibe(START, code=ab.code_fingerabdruck(ORDNER / d for d in CODE_DATEIEN), umgebung=ab.umgebung(),
-                  **felder)
+    buch.schreibe(START, code=code_abdruck(), umgebung=umgebung(), **felder)
     return buch
 
 

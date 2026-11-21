@@ -417,7 +417,7 @@ Seit dem 21.11.2026 (Fahrplan, Punkt 5). Ein Ergebnis lässt sich nur nachprüfe
 
 Deshalb schreibt jeder `python regeln_pruefen.py` einen **Laufzettel** in `laufzettel.jsonl` (bei `--demo` in `laufzettel_demo.jsonl`). Er hat eine Kennung wie `P261121-210000-a1b2` (P wie Prüflauf, dann Datum und Uhrzeit in UTC) und zwei Einträge:
 
-- **vor dem Rechnen:** Einstellungen (Kosten, Holdout-Anteil, Zahl der Zufallsläufe, Startwert der Stichproben), ein Fingerabdruck der Programmdateien, die Fassungen von Python, pandas und numpy, und je Regel und Markt: Zahl der Zeilen, erster und letzter Tag und ein Fingerabdruck der Kurstabelle. Ein Fingerabdruck ist eine kurze Prüfsumme. Ändert sich eine einzige Zahl, ist er ein anderer.
+- **vor dem Rechnen:** Einstellungen (Kosten, Holdout-Anteil, Zahl der Zufallsläufe, Startwert der Stichproben), ein Fingerabdruck jeder Programmdatei des Projekts (ohne Tests, denn die Strategien stehen in vielen Dateien), die Fassungen von Python, pandas, numpy, scipy, scikit-learn und yfinance, und je Regel und Markt: Zahl der Zeilen, erster und letzter Tag und ein Fingerabdruck der Kurstabelle. Ein Fingerabdruck ist eine kurze Prüfsumme. Ändert sich eine einzige Zahl, ist er ein anderer.
 - **nach dem Rechnen:** je Regel die gewählte Variante, die Punkte, das Urteil und die Kennzahlen.
 
 Fehlt der zweite Eintrag, ist der Lauf abgebrochen. Die Kennung steht auch in `regeln_freigabe.json` und im Abendbericht („Freigabe-Liste vom ... (Laufzettel P...)“). So siehst du jeden Abend, aus welchem Prüflauf die Regeln stammen, nach denen gehandelt wird.
@@ -428,7 +428,7 @@ Befehle:
 
 - `python laufzettel.py` zeigt die letzten Läufe.
 - `python laufzettel.py --pruefen P261121-...` sieht nach, ob die eingefrorenen Kurse dieses Laufs noch unverändert da sind.
-- `python regeln_pruefen.py --kurse-von P261121-...` rechnet diesen Lauf noch einmal, mit den eingefrorenen Kursen, derselben Zahl von Zufallsläufen und demselben Startwert. Das ist **nur zum Anschauen** wie ein Teil-Lauf: Freigabe-Liste, Versuchsbuch, Stand von Prüfung 5 und Tresor bleiben unverändert. Der Bericht kommt nach `regeln_bericht_nachrechnung.txt`. Er sagt, ob jede Regel dieselbe Variante und dieselben Kennzahlen liefert wie damals, und ob sich seitdem Code oder Pakete geändert haben.
+- `python regeln_pruefen.py --kurse-von P261121-...` rechnet diesen Lauf noch einmal, mit den eingefrorenen Kursen, derselben Zahl von Zufallsläufen und demselben Startwert. Das ist **nur zum Anschauen** wie ein Teil-Lauf: Freigabe-Liste, Versuchsbuch, Stand von Prüfung 5 und Tresor bleiben unverändert. Der Bericht kommt nach `regeln_bericht_nachrechnung.txt`. Er sagt für jede Regel des Laufs von damals, ob sie dieselbe Variante und dieselben Kennzahlen liefert. Eine Regel, die es heute nicht mehr gibt oder deren Kurse im Archiv fehlen, steht unter „Nicht nachgerechnet“. Dazu steht da, welche Programmdateien und Pakete sich seitdem geändert haben. „Damit nachgerechnet“ steht nur, wenn alles gleich ist.
 
 Ehrlich dazu:
 

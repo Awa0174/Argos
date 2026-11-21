@@ -149,6 +149,20 @@ class TestArchiv(unittest.TestCase):
         eintrag = lz.einfrieren({"SPY": a}, self.archiv)["SPY"]
         self.assertIn("nicht_abgelegt", eintrag)
 
+    def test_beschaedigte_datei_im_archiv_wird_beim_naechsten_einfrieren_ersetzt(self):
+        """Fund der Gegenpruefung zu Etappe 3: Eine halb kopierte Datei blieb fuer immer liegen, und jede spaetere
+        Ablage derselben Tabelle galt als nicht eingefroren, obwohl der richtige Inhalt im Speicher lag."""
+        a = kurse(seed=4)
+        eintrag = lz.einfrieren({"SPY": a}, self.archiv)["SPY"]
+        datei = self.archiv / eintrag["datei"]
+        gut = datei.read_bytes()
+        datei.write_bytes(gut[: len(gut) // 3])
+        wieder = lz.einfrieren({"SPY": a}, self.archiv)["SPY"]
+        self.assertNotIn("nicht_abgelegt", wieder)
+        self.assertEqual(wieder["ersetzt"], "beschaedigte Datei im Archiv neu geschrieben")
+        self.assertEqual(datei.read_bytes(), gut)
+        pd.testing.assert_frame_equal(lz.auftauen("SPY", wieder, self.archiv), a, check_exact=True, check_freq=False)
+
     def test_veraenderte_fehlende_oder_kaputte_datei_faellt_auf(self):
         a = kurse()
         eintrag = lz.einfrieren({"SPY": a}, self.archiv)["SPY"]
@@ -188,11 +202,33 @@ class TestZettel(unittest.TestCase):
         self.assertRegex(kennung, r"^P\d{6}-\d{6}-[0-9a-f]{4}$")            # P wie Prueflauf, nicht L wie Abendlauf
         lauf = lz.lese(self.datei)[kennung]
         start = lauf["start"]
-        self.assertEqual(sorted(start["code"]), sorted(lz.CODE_DATEIEN))
+        self.assertEqual(start["code"], lz.code_abdruck())
+        for datei in ("regeln_pruefen.py", "regeln.py", "validierung.py", "laufzettel.py", "trendkorb.py",
+                      "alternativ/basis.py", "modelle/regel.py"):
+            self.assertIn(datei, start["code"])                           # auch die Module der Strategien
+        self.assertFalse([d for d in start["code"] if Path(d).name.startswith("test_")])
         self.assertNotIn("nicht lesbar", start["code"].values())
-        self.assertEqual(sorted(start["umgebung"]), ["numpy", "pandas", "python"])
+        self.assertEqual(sorted(start["umgebung"]), sorted(["python", *lz.PAKETE]))
         self.assertEqual((start["seed"], start["zufall"], start["nr"]), (2516, 200, 1))
         self.assertEqual(lauf["ende"]["regeln"]["Regel A"]["params"], {"sma": 200})
+
+    def test_code_abdruck_sieht_jede_programmdatei_und_nennt_aenderungen(self):
+        """Fund der Gegenpruefung zu Etappe 3: Der Fingerabdruck umfasste nur vier Dateien. Eine Aenderung an
+        der Strategie in trendkorb.py oder in alternativ/ blieb beim Nachrechnen unerkannt."""
+        projekt = self.d / "projekt"
+        dateien = {"a.py": "x = 1", "unter/b.py": "y = 2", "test_a.py": "t = 1", ".venv/lib/c.py": "z = 3",
+                   "__pycache__/d.py": "w = 4", "kurse_archiv/e.py": "v = 5"}
+        for datei, text in dateien.items():
+            (projekt / datei).parent.mkdir(parents=True, exist_ok=True)
+            (projekt / datei).write_text(text, encoding="utf-8")
+        damals = lz.code_abdruck(projekt)
+        self.assertEqual(sorted(damals), ["a.py", "unter/b.py"])
+        (projekt / "unter/b.py").write_text("y = 3", encoding="utf-8")
+        (projekt / "neu.py").write_text("n = 1", encoding="utf-8")
+        (projekt / "a.py").unlink()
+        self.assertEqual(lz.code_vergleich(damals, lz.code_abdruck(projekt)),
+                         ["geaendert: unter/b.py", "neu: neu.py", "weg: a.py"])
+        self.assertEqual(lz.code_vergleich(damals, damals), [])
 
     def test_abgebrochener_lauf_hat_einen_anfang_aber_kein_ergebnis(self):
         """Der erste Eintrag steht VOR dem Rechnen auf der Platte. Bricht der Lauf ab, bleibt er sichtbar."""

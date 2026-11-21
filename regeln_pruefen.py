@@ -862,6 +862,10 @@ def laufzettel_beginnen(args, regeln: list, seed: int, teil_lauf: bool):
                         einstellungen={"holdout_anteil": HOLDOUT_ANTEIL, "min_punkte": MIN_PUNKTE,
                                        "lern_jahre": LERN_JAHRE, "holdout_gleichlauf": HOLDOUT_GLEICHLAUF},
                         regeln=je_regel)
+        if zettel.nicht_geschrieben:                 # sonst stuende eine Kennung in der Liste, die es nicht gibt
+            sag(f"HINWEIS: Der Laufzettel liess sich nicht schreiben ({zettel.nicht_geschrieben[0]}). Fuer diesen "
+                "Lauf gibt es keinen. Die Pruefung laeuft trotzdem.")
+            return None
         ohne = sorted({name for r in je_regel.values() for name, e in r["daten"].items() if e.get("nicht_abgelegt")})
         sag(f"Laufzettel {zettel.lauf_id}: Code, Einstellungen und der Stand von {len(gemessen)} Tabellen sind "
             f"festgehalten ({lz.DATEI_DEMO if args.demo else lz.DATEI})."
@@ -869,8 +873,6 @@ def laufzettel_beginnen(args, regeln: list, seed: int, teil_lauf: bool):
         if ohne and not args.demo:
             sag(f"HINWEIS: Nicht eingefroren: {', '.join(ohne)}. Dieser Lauf laesst sich fuer die Regeln mit diesen "
                 "Tabellen nicht nachrechnen.")
-        if zettel.nicht_geschrieben:
-            sag(f"HINWEIS: Der Laufzettel liess sich nicht schreiben ({zettel.nicht_geschrieben[0]}).")
         return zettel
     except Exception as ex:                          # noqa: BLE001 - der Zettel darf die Pruefung nie stoppen
         sag(f"HINWEIS: Kein Laufzettel fuer diesen Lauf ({type(ex).__name__}: {ex}). Die Pruefung laeuft trotzdem.")
@@ -904,16 +906,16 @@ def vorlage_lesen(kennung: str) -> dict:
     return laeufe[kennung]
 
 
-def kurse_einsetzen(regeln: list, vorlage: dict, kennung: str) -> tuple[list, list[str]]:
+def kurse_einsetzen(regeln: list, vorlage: dict, kennung: str) -> tuple[list, dict[str, str]]:
     """--kurse-von: die eingefrorenen Tabellen eines frueheren Laufs in die Regeln von heute einsetzen.
-    Rueckgabe: (Regeln mit den Tabellen von damals, Saetze zu den Regeln, die sich nicht nachrechnen lassen)."""
+    Rueckgabe: (Regeln mit den Tabellen von damals, Regelname -> Grund, warum sie sich nicht nachrechnen laesst)."""
     archiv = rg.ORDNER / lz.ARCHIV
     damals_alle = vorlage["start"].get("regeln") or {}
-    bleiben, weg, geholt = [], [], {}
+    bleiben, weg, geholt = [], {}, {}
     for r in regeln:
         damals = damals_alle.get(r.name)
         if damals is None:
-            weg.append(f"{r.name}: stand nicht im Lauf {kennung}")
+            weg[r.name] = f"stand nicht im Lauf {kennung}"
             continue
         try:
             daten = {}
@@ -927,22 +929,29 @@ def kurse_einsetzen(regeln: list, vorlage: dict, kennung: str) -> tuple[list, li
                     geholt[(name, eintrag["abdruck"])] = lz.auftauen(name, eintrag, archiv)
                 daten[name] = geholt[(name, eintrag["abdruck"])]
         except lz.ArchivFehler as ex:
-            weg.append(f"{r.name}: {ex}")
+            weg[r.name] = str(ex)
             continue
         bleiben.append(dataclasses.replace(r, daten=daten))
     return bleiben, weg
 
 
-def nachrechnung_vergleichen(vorlage: dict, ergebnisse: dict, kennung: str) -> list[str]:
+def nachrechnung_vergleichen(vorlage: dict, ergebnisse: dict, kennung: str,
+                             nicht_eingesetzt: dict[str, str] | None = None) -> list[str]:
     """Kommt bei der Nachrechnung dasselbe heraus wie im Lauf von damals? Verglichen werden je Regel die
-    gewaehlte Variante und die Kennzahlen, die nur an Kursen, Code und Zufallszahl haengen (FESTE_WERTE)."""
+    gewaehlte Variante und die Kennzahlen, die nur an Kursen, Code und Zufallszahl haengen (FESTE_WERTE).
+    Gezaehlt wird gegen ALLE Regeln des Laufs von damals: Eine Regel, die heute fehlt oder deren Kurse sich nicht
+    zurueckholen liessen (nicht_eingesetzt: Name -> Grund), ist nicht nachgerechnet und steht mit Grund da."""
     start, ende = vorlage["start"], vorlage["ende"]
     if ende is None:
         return [f"  Der Lauf {kennung} hat kein Ergebnis geschrieben (abgebrochen?). Es gibt nichts zu vergleichen."]
-    gleich, anders = [], []
-    for n, e in ergebnisse.items():
-        d = (ende.get("regeln") or {}).get(n)
-        if d is None:
+    nicht_eingesetzt = nicht_eingesetzt or {}
+    damals_alle = ende.get("regeln") or {}
+    gleich, anders, fehlt = [], [], []
+    for n, d in damals_alle.items():
+        e = ergebnisse.get(n)
+        if e is None:
+            grund = nicht_eingesetzt.get(n, "heute nicht geladen (umbenannt, entfernt oder Quelle aus)")
+            fehlt.append(f"    {n}: {grund}")
             continue
         unterschiede = []
         if json.dumps(e.get("params"), sort_keys=True, default=str) != json.dumps(d.get("params"), sort_keys=True,
@@ -952,28 +961,32 @@ def nachrechnung_vergleichen(vorlage: dict, ergebnisse: dict, kennung: str) -> l
         unterschiede += [f"{k} damals {damals_w.get(k)}, heute {heute_w.get(k)}" for k in FESTE_WERTE
                          if heute_w.get(k) != damals_w.get(k)]
         if unterschiede:
-            zusatz = (start.get("regeln") or {}).get(n, {})
-            grund = (" (die Regel nutzt Zusatzdaten, die nicht eingefroren sind)"
-                     if zusatz.get("zusatz") or zusatz.get("merkmal_vorab_gebaut") else "")
+            zettel = (start.get("regeln") or {}).get(n, {})
+            ohne_eis = zettel.get("merkmal_vorab_gebaut") or any(t.get("nicht_abgelegt")
+                                                                 for t in (zettel.get("daten") or {}).values())
+            grund = " (die Regel nutzt Daten, die nicht eingefroren sind)" if ohne_eis else ""
             anders.append(f"    {n}{grund}: " + "; ".join(unterschiede[:4])
                           + (f"; und {len(unterschiede) - 4} weitere" if len(unterschiede) > 4 else ""))
         else:
             gleich.append(n)
-    zeilen = [f"  NACHRECHNUNG von Lauf {kennung}: {len(gleich)} von {len(gleich) + len(anders)} Regeln liefern "
+    zeilen = [f"  NACHRECHNUNG von Lauf {kennung}: {len(gleich)} von {len(damals_alle)} Regeln des Laufs liefern "
               "dieselbe Variante und dieselben Kennzahlen wie damals."]
     if anders:
         zeilen += ["  Abweichend:"] + anders
-    code_heute = lz.ab.code_fingerabdruck(lz.ORDNER / d for d in lz.CODE_DATEIEN)
-    geaendert = sorted(d for d, a in (start.get("code") or {}).items() if code_heute.get(d) != a)
-    umgebung = lz.ab.umgebung()
-    pakete = sorted(f"{k} {w} statt {umgebung.get(k)}" for k, w in (start.get("umgebung") or {}).items()
-                    if umgebung.get(k) != w)
-    if geaendert:
-        zeilen.append(f"  Der Code ist seit damals geaendert: {', '.join(geaendert)}.")
+    if fehlt:
+        zeilen += ["  Nicht nachgerechnet:"] + fehlt
+    code = lz.code_vergleich(start.get("code") or {}, lz.code_abdruck())
+    umgebung = lz.umgebung()
+    pakete = sorted(f"{k} {w} statt {umgebung.get(k, 'fehlt')}" for k, w in (start.get("umgebung") or {}).items()
+                    if umgebung.get(k, "fehlt") != w)
+    if code:
+        zeilen.append(f"  Der Code ist seit damals anders ({'; '.join(code)}).")
     if pakete:
         zeilen.append(f"  Die Umgebung ist eine andere als damals: {', '.join(pakete)}.")
-    if not anders and not geaendert and not pakete:
+    if not anders and not fehlt and not code and not pakete:
         zeilen.append("  Kurse, Code und Umgebung sind dieselben. Das Ergebnis ist damit nachgerechnet.")
+    elif not anders and not fehlt:
+        zeilen.append("  Alle Regeln liefern dasselbe, obwohl sich Code oder Umgebung geaendert haben.")
     zeilen.append("  Pruefung 5 und die Punkte zaehlen hier nicht mit: Sie haengen am Versuchsbuch, das seit damals "
                   "gewachsen sein kann.")
     return zeilen
@@ -1019,6 +1032,7 @@ def main(argv=None):
     for zeile in warnung:
         sag(zeile)
     vorlage = vorlage_lesen(args.kurse_von) if nachrechnung else None
+    fehlen: dict[str, str] = {}
     kaputt = tresor_unlesbar(rg.ORDNER / (TRESOR_DEMO if args.demo else TRESOR))
     if kaputt:                                       # vor dem Rechnen, nicht erst nach vielen Minuten
         raise SystemExit("Abbruch, es wurde nichts geprueft und nichts gespeichert: " + tresor_unlesbar_text(
@@ -1033,11 +1047,12 @@ def main(argv=None):
         args.zufall = int(vorlage["start"].get("zufall", args.zufall))
         sag(f"NACHRECHNUNG: {len(regeln)} Regeln rechnen mit den eingefrorenen Kursen von Lauf {args.kurse_von} "
             f"({str(vorlage['start'].get('zeit', ''))[:10]}). Freigabe-Liste und Versuchsbuch bleiben unveraendert.")
-        for zeile in fehlen:
-            sag(f"  nicht nachrechenbar: {zeile}")
+        for name, grund in fehlen.items():
+            sag(f"  nicht nachrechenbar: {name}: {grund}")
         if not regeln:
             raise SystemExit(f"Abbruch, es wurde nichts geprueft: Keine Regel von heute laesst sich mit den Kursen "
-                             f"von Lauf {args.kurse_von} nachrechnen.\n" + "\n".join(f"  {z}" for z in fehlen))
+                             f"von Lauf {args.kurse_von} nachrechnen.\n"
+                             + "\n".join(f"  {name}: {grund}" for name, grund in fehlen.items()))
 
     # Demo-Laeufe rechnen mit einem Buch im Speicher: kuenstliche Versuche gehoeren nicht ins echte Buch
     try:
@@ -1250,7 +1265,7 @@ def main(argv=None):
     frei = [n for n, e in ergebnisse.items() if e["freigegeben"]]
     if nachrechnung:
         sag("")
-        for zeile in nachrechnung_vergleichen(vorlage, ergebnisse, args.kurse_von):
+        for zeile in nachrechnung_vergleichen(vorlage, ergebnisse, args.kurse_von, fehlen):
             sag(zeile)
         sag("  Nur zum Anschauen. Freigaben vergibt und entzieht nur der Gesamt-Lauf:  python regeln_pruefen.py")
     elif teil_lauf:

@@ -2906,7 +2906,7 @@ class TestLaufzettel(unittest.TestCase):
         self.assertEqual(nach["regeln"][self.NAME]["params"], damals["regeln"][self.NAME]["params"])
         self.assertEqual(self.dateien(), vorher)     # Freigabe-Liste, Versuchsbuch, Stand und Tresor unveraendert
         text = "\n".join(rp.bericht)
-        self.assertIn(f"NACHRECHNUNG von Lauf {kennung}: 1 von 1 Regeln liefern dieselbe Variante", text)
+        self.assertIn(f"NACHRECHNUNG von Lauf {kennung}: 1 von 1 Regeln des Laufs liefern dieselbe Variante", text)
         self.assertIn("Kurse, Code und Umgebung sind dieselben. Das Ergebnis ist damit nachgerechnet.", text)
         self.assertTrue((self.d / "regeln_bericht_nachrechnung.txt").exists())
         self.assertNotIn("TEIL-LAUF", text)
@@ -2925,9 +2925,9 @@ class TestLaufzettel(unittest.TestCase):
         (self.d / lz.DATEI).write_text(json.dumps(start) + "\n" + json.dumps(ende) + "\n", encoding="utf-8")
         self.lauf("--kurse-von", kennung)
         text = "\n".join(rp.bericht)
-        self.assertIn("0 von 1 Regeln liefern dieselbe Variante", text)
+        self.assertIn("0 von 1 Regeln des Laufs liefern dieselbe Variante", text)
         self.assertIn(f"{self.NAME}: sharpe_oos damals 9.99, heute", text)
-        self.assertIn("Der Code ist seit damals geaendert: regeln.py.", text)
+        self.assertIn("Der Code ist seit damals anders (geaendert: regeln.py).", text)
         self.assertNotIn("Das Ergebnis ist damit nachgerechnet", text)
 
     def test_unbekannte_kennung_bricht_ab_bevor_etwas_geladen_wird(self):
@@ -2947,7 +2947,8 @@ class TestLaufzettel(unittest.TestCase):
         self.lauf("--kurse-von", kennung)
         text = "\n".join(rp.bericht)
         self.assertIn("nicht nachrechenbar: Neue Regel: stand nicht im Lauf", text)
-        self.assertIn("1 von 1 Regeln liefern dieselbe Variante", text)
+        self.assertNotIn("Neue Regel   [", text)                          # sie wurde nicht gerechnet
+        self.assertIn("1 von 1 Regeln des Laufs liefern dieselbe Variante", text)
         for datei in (self.d / lz.ARCHIV).iterdir():
             datei.unlink()
         with self.assertRaises(SystemExit) as abbruch:
@@ -2955,6 +2956,37 @@ class TestLaufzettel(unittest.TestCase):
         self.assertIn("Keine Regel von heute laesst sich mit den Kursen", str(abbruch.exception))
         self.assertIn(f"{self.NAME}: GLD_", str(abbruch.exception))
         self.assertIn("fehlt im Ordner kurse_archiv", str(abbruch.exception))
+
+    def test_nachgerechnet_heisst_nur_es_wenn_jede_regel_des_laufs_verglichen_wurde(self):
+        """Fund der Gegenpruefung zu Etappe 3: Fehlte eine Regel des alten Laufs heute oder liess sich ihr Archiv
+        nicht zurueckholen, zaehlte sie nicht mit. Der Bericht sagte dann '1 von 1 ... damit nachgerechnet'."""
+        zweite = self.regel(7, name="Zweite Regel")
+        self.regeln_setzen(4, zweite)
+        kennung = self.lauf("--zufall", "10")["laufzettel"]
+        start = self.zettel()[kennung]["start"]
+        (self.d / lz.ARCHIV / start["regeln"]["Zweite Regel"]["daten"]["GLD"]["datei"]).unlink()
+        self.lauf("--kurse-von", kennung)
+        text = "\n".join(rp.bericht)
+        self.assertIn("1 von 2 Regeln des Laufs liefern dieselbe Variante", text)
+        self.assertIn("  Nicht nachgerechnet:\n    Zweite Regel: GLD_", text)
+        self.assertNotIn("Das Ergebnis ist damit nachgerechnet", text)
+        self.regeln_setzen(4)                        # die zweite Regel gibt es heute gar nicht mehr
+        self.lauf("--kurse-von", kennung)
+        text = "\n".join(rp.bericht)
+        self.assertIn("1 von 2 Regeln des Laufs", text)
+        self.assertIn("    Zweite Regel: heute nicht geladen (umbenannt, entfernt oder Quelle aus)", text)
+        self.assertNotIn("Das Ergebnis ist damit nachgerechnet", text)
+
+    def test_zettel_der_sich_nicht_schreiben_laesst_steht_nirgends(self):
+        """Fund der Gegenpruefung zu Etappe 3: Liess sich laufzettel.jsonl nicht schreiben, stand die Kennung
+        trotzdem in der Freigabe-Liste und jeden Abend im Abendbericht, und --kurse-von fand sie nicht."""
+        (self.d / lz.DATEI).mkdir()
+        inhalt = self.lauf("--zufall", "10")
+        self.assertIsNone(inhalt["laufzettel"])
+        self.assertIsNone(json.loads((self.d / "f.json").read_text(encoding="utf-8"))["laufzettel"])
+        text = "\n".join(rp.bericht)
+        self.assertIn("HINWEIS: Der Laufzettel liess sich nicht schreiben", text)
+        self.assertNotIn("sind festgehalten", text)
 
     def test_demo_und_teil_lauf(self):
         """Kuenstliche Kurse kommen in eine eigene Datei und werden nicht eingefroren. Auch ein Teil-Lauf hat
