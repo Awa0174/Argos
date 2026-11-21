@@ -4,6 +4,7 @@ Start:  python -m unittest test_validierung.py -v
 Wichtig: Hier wird auch geprueft, dass die Pruefungen ECHTE Fehler finden
 (z. B. eine Strategie, die absichtlich in die Zukunft schaut).
 """
+import csv
 import datetime as dt
 import functools
 import importlib
@@ -23,8 +24,8 @@ import numpy as np
 import pandas as pd
 
 import validierung as v
-from vorhersagen import VorhersageGedaechtnis
 import vorhersagen as vh
+from vorhersagen import VorhersageGedaechtnis
 
 
 def kurse(tage=1500, drift=0.0003, vola=0.01, seed=1, ticker=("A", "B")):
@@ -1766,6 +1767,73 @@ class TestVorhersagen(unittest.TestCase):     # 18
         kurse["SPY"].loc[pd.Timestamp("2027-01-15")] = 99.0
         self.assertEqual(self.g.auswerten(kurse), 1)
         self.assertEqual(sorted(self.g.ausgaenge()["treffer"]), ["1", "1"])
+
+    def test_abgeschnittener_umlaut_macht_nur_seine_zeile_kaputt(self):
+        """Fund der Gegenpruefung zu Etappe 3: Brach das Schreiben mitten in einem Umlaut ab, liess sich die
+        ganze Datei nicht mehr lesen (UnicodeDecodeError), auch kein neuer Eintrag ging mehr."""
+        erste = self.speichere(+1)
+        ganz = self.g.datei.read_bytes()
+        self.g.speichern("SMA200", "SPY", "2026-11-17", 100.0, "2026-12-17", 1, jetzt=self.jetzt,
+                         kommentar="Ruecksetzer \u00fcber 200")
+        roh = self.g.datei.read_bytes()
+        schnitt = roh.index("\u00fc".encode("utf-8")) + 1                 # zwischen den zwei Bytes des Umlauts
+        self.g.datei.write_bytes(roh[:schnitt])
+        self.assertEqual(list(self.g.alle()["id"]), [erste])
+        self.assertEqual(len(self.g.pruefe_integritaet()), 1)
+        neue = self.speichere(+1, ziel="2027-01-15")
+        self.assertEqual(list(self.g.alle()["id"]), [erste, neue])
+        self.assertTrue(self.g.datei.read_bytes().startswith(ganz))         # nichts Altes veraendert
+
+    def test_bom_am_anfang_ist_kein_fehler(self):
+        """Fund der Gegenpruefung zu Etappe 3: Speichert Excel oder ein Editor die Datei mit BOM, galt die
+        Kopfzeile als kaputt, und der naechste Eintrag schrieb eine zweite Kopfzeile mitten in die Datei."""
+        self.speichere(+1)
+        kurse = {"SPY": pd.Series([100.0, 105.0], index=pd.to_datetime(["2026-11-17", "2026-12-17"]))}
+        self.g.auswerten(kurse)
+        for datei in (self.g.datei, self.g.ausgang_datei):
+            datei.write_bytes(b"\xef\xbb\xbf" + datei.read_bytes())
+        self.assertEqual(self.g.pruefe_integritaet(), [])
+        self.assertEqual(self.g.statistik()["ausgewertet"], 1)
+        self.speichere(-1, ziel="2027-01-15")
+        self.assertEqual(self.g.datei.read_text(encoding="utf-8-sig").count("erstellt_utc"), 1)
+        self.assertEqual((len(self.g.alle()), self.g.pruefe_integritaet()), (2, []))
+
+    def test_aeltere_datei_mit_zeilenende_im_feld_liest_wie_vorher(self):
+        """Aeltere Fassungen ersetzten im Kommentar nur \\n. Ein \\r blieb im Feld (in Anfuehrungszeichen).
+        Das darf die Zeile nicht teilen, und die Kette muss halten."""
+        zeile = {"id": "V00001", "erstellt_utc": "2026-11-17T20:00:00", "strategie": "SMA200", "version": "1",
+                 "ticker": "SPY", "basis_datum": "2026-11-17", "basis_kurs": "100", "ziel_datum": "2026-12-17",
+                 "richtung": "1", "wahrscheinlichkeit": "", "kommentar": "Stop eng\r nach Fed", "vorher_hash": "start"}
+        zeile["hash"] = vh._hash(zeile)
+        with open(self.g.datei, "w", encoding="utf-8", newline="") as f:  # so schrieb die alte Fassung
+            w = csv.DictWriter(f, fieldnames=vh.FELDER, delimiter=";")
+            w.writeheader()
+            w.writerow(zeile)
+        self.assertIn(b'"Stop eng\r nach Fed"', self.g.datei.read_bytes())
+        self.assertEqual(self.g.alle()["kommentar"].tolist(), ["Stop eng\r nach Fed"])
+        self.speichere(+1, ziel="2027-01-15")
+        self.assertEqual((len(self.g.alle()), self.g.pruefe_integritaet()), (2, []))
+        # Neue Eintraege ersetzen alle Zeichen, die eine Zeile trennen koennten, in jedem Textfeld
+        nummer = self.g.speichern("SMA\n200", "SPY\x0c", "2026-11-17", 100.0, "2027-01-15", 1, jetzt=self.jetzt,
+                                  kommentar="Seite 1\x0cSeite 2\u2028Ende")
+        self.assertEqual(self.g.alle().set_index("id").loc[nummer, ["strategie", "ticker", "kommentar"]].tolist(),
+                         ["SMA 200", "SPY ", "Seite 1 Seite 2 Ende"])
+        self.assertEqual(self.g.pruefe_integritaet(), [])
+
+    def test_nummer_einer_halben_zeile_wird_nie_neu_vergeben(self):
+        """Fund der Gegenpruefung zu Etappe 3: Die neue Nummer war 'Zahl der ganzen Zeilen + 1'. Zaehlte eine
+        Zeile nicht mehr, bekam die naechste Vorhersage ihre Nummer und erbte ihren Ausgang."""
+        self.speichere(+1)
+        ganz = self.g.datei.read_bytes()
+        self.speichere(+1)
+        kurse = {"SPY": pd.Series([100.0, 105.0], index=pd.to_datetime(["2026-11-17", "2026-12-17"]))}
+        self.assertEqual(self.g.auswerten(kurse), 2)                        # V00002 hat schon einen Ausgang
+        self.g.datei.write_bytes(self.g.datei.read_bytes()[:-6])            # ihr Pruefwert ist abgeschnitten
+        self.assertEqual(list(self.g.alle()["id"]), ["V00001"])
+        neue = self.g.speichern("SMA200", "SPY", "2026-11-17", 105.0, "2027-01-15", 1, jetzt=self.jetzt)
+        self.assertEqual(neue, "V00003")
+        s = self.g.statistik()
+        self.assertEqual((s["ausgewertet"], s["offen"]), (1, 1))
 
     def test_kommentar_mit_anfuehrungszeichen_und_zeilenumbruch(self):
         self.g.speichern("SMA200", "SPY", "2026-11-17", 100.0, "2026-12-17", 1, jetzt=self.jetzt,

@@ -58,24 +58,66 @@ def _vollstaendig(werte: list[str], felder: list[str]) -> bool:
     return werte[-1] in ("0", "1")
 
 
+def _zerlegen(roh: bytes) -> list[str] | None:
+    """Eine Zeile (ohne Zeilenende) in ihre Felder zerlegen. None: Sie ist kein gueltiger Text (zum Beispiel
+    mitten in einem Umlaut abgeschnitten)."""
+    try:
+        return next(csv.reader([roh.decode("utf-8")], delimiter=";"), [])
+    except (UnicodeDecodeError, csv.Error):
+        return None
+
+
 def _lesen(datei: Path, felder: list[str]) -> tuple[pd.DataFrame, list[str], bool]:
     """Die Datei Zeile fuer Zeile lesen. Rueckgabe: (die ganzen Zeilen als Tabelle mit Text-Spalten,
     die halben oder kaputten Zeilen mit Nummer, gibt es eine Kopfzeile?). Eine fehlende oder leere Datei
-    ergibt eine leere Tabelle. Kaputte Zeilen werden uebersprungen, nicht repariert."""
+    ergibt eine leere Tabelle. Kaputte Zeilen werden uebersprungen, nicht repariert.
+    Gelesen wird als Bytes und getrennt nur am Zeilenende (\n): So macht ein abgeschnittenes Zeichen nur seine
+    eigene Zeile kaputt, und ein \r in einem Feld (aeltere Dateien) trennt nichts. Ein BOM am Anfang (Excel,
+    Editor) wird uebersprungen."""
     if not datei.exists():
         return pd.DataFrame(columns=felder), [], False
-    zeilen, kaputt, kopf = [], [], False
-    for nummer, text in enumerate(datei.read_text(encoding="utf-8").splitlines(), start=1):
-        if not text.strip():
+    roh = datei.read_bytes()
+    if roh.startswith(b"\xef\xbb\xbf"):
+        roh = roh[3:]
+    stuecke = [z[:-1] if z.endswith(b"\r") else z for z in roh.split(b"\n")]
+    zeilen, kaputt, kopf, i = [], [], False, 0
+    while i < len(stuecke):
+        nummer, stueck = i + 1, stuecke[i]
+        i += 1
+        if not stueck.strip():
             continue
-        werte = next(csv.reader([text], delimiter=";"), [])
+        werte = _zerlegen(stueck)
+        if werte is not None and werte != felder and not _vollstaendig(werte, felder) \
+                and stueck.count(b'"') % 2 == 1 and i < len(stuecke):
+            # Ein Feld in Anfuehrungszeichen ueber zwei Zeilen (aeltere Dateien): nur wenn es zusammen eine
+            # ganze Zeile ergibt. Sonst bleibt es eine kaputte Zeile, und die naechste wird fuer sich gelesen.
+            zusammen = _zerlegen(stueck + b"\n" + stuecke[i])
+            if zusammen is not None and _vollstaendig(zusammen, felder):
+                werte, i = zusammen, i + 1
         if werte == felder:
             kopf = True
-        elif _vollstaendig(werte, felder):
+        elif werte is not None and _vollstaendig(werte, felder):
             zeilen.append(werte)
         else:
-            kaputt.append(f"Zeile {nummer} ({text[:60]})")
+            kaputt.append(f"Zeile {nummer} ({stueck[:60].decode('utf-8', errors='replace')})")
     return pd.DataFrame(zeilen, columns=felder), kaputt, kopf
+
+
+def _hoechste_nummer(*dateien: Path) -> int:
+    """Die hoechste Vorhersage-Nummer (V00012 -> 12), die in irgendeiner Zeile steht, auch in einer kaputten.
+    Die naechste Vorhersage bekommt die Nummer danach. So erbt eine neue Vorhersage nie die Nummer einer
+    halben Zeile, deren Ausgang vielleicht schon eingetragen ist."""
+    hoechste = 0
+    for datei in dateien:
+        if datei.exists():
+            for treffer in re.finditer(rb"(?m)^(?:\xef\xbb\xbf)?V(\d{1,9})", datei.read_bytes()):
+                hoechste = max(hoechste, int(treffer.group(1)))
+    return hoechste
+
+
+def _sauber(text: str) -> str:
+    """Zeichen, die eine Zeile trennen oder das Feld verlaengern koennten, durch harmlose ersetzen."""
+    return re.sub(r"[\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]", " ", str(text)).replace(";", ",").replace('"', "'")
 
 
 def _anhaengen(datei: Path, felder: list[str], zeilen: list[dict]) -> None:
@@ -134,14 +176,15 @@ class VorhersageGedaechtnis:
 
         bisher = self.alle()
         vorher = bisher["hash"].iloc[-1] if len(bisher) else "start"
+        nummer = max(len(bisher), _hoechste_nummer(self.datei, self.ausgang_datei)) + 1
         zeile = {
-            "id": f"V{len(bisher) + 1:05d}",
+            "id": f"V{nummer:05d}",
             "erstellt_utc": jetzt.strftime("%Y-%m-%dT%H:%M:%S"),
-            "strategie": strategie, "version": version, "ticker": ticker,
+            "strategie": _sauber(strategie), "version": _sauber(version), "ticker": _sauber(ticker),
             "basis_datum": basis.isoformat(), "basis_kurs": f"{float(basis_kurs):.6g}",
             "ziel_datum": ziel.isoformat(), "richtung": str(int(richtung)),
             "wahrscheinlichkeit": "" if wahrscheinlichkeit is None else f"{wahrscheinlichkeit:.4f}",
-            "kommentar": kommentar.replace(";", ",").replace("\n", " ").replace("\r", " ").replace('"', "'"),
+            "kommentar": _sauber(kommentar),
             "vorher_hash": vorher,
         }
         zeile["hash"] = _hash(zeile)
@@ -192,18 +235,21 @@ class VorhersageGedaechtnis:
     def statistik(self, strategie: str | None = None) -> dict:
         """Wie gut sind die Vorhersagen wirklich?
         Trefferquote, p-Wert gegen Muenzwurf (50 %) und Brier-Score (Genauigkeit der Wahrscheinlichkeiten)."""
-        v = self.alle().merge(self.ausgaenge(), on="id")
+        alle, ausgaenge = self.alle(), self.ausgaenge()
+        v = alle.merge(ausgaenge.drop_duplicates("id"), on="id")
         if strategie:
             v = v[v["strategie"] == strategie]
+            alle = alle[alle["strategie"] == strategie]
+        offen = int((~alle["id"].isin(ausgaenge["id"])).sum())
         n = len(v)
         if n == 0:
-            return {"ausgewertet": 0, "offen": len(self.alle()) - len(self.ausgaenge())}
+            return {"ausgewertet": 0, "offen": offen}
         treffer = int(v["treffer"].astype(int).sum())
         # Exakter Binomialtest einseitig: P(mindestens so viele Treffer | reiner Zufall 50 %)
         p = sum(math.comb(n, k) for k in range(treffer, n + 1)) / 2 ** n
         ergebnis = {
             "ausgewertet": n,
-            "offen": len(self.alle()) - len(self.ausgaenge()),
+            "offen": offen,
             "Trefferquote": treffer / n,
             "p-Wert gegen Muenzwurf": p,
             "mittlere Rendite in Vorhersage-Richtung": float(
