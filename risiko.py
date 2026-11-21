@@ -234,6 +234,7 @@ class RisikoManager:
         self.notaus_aktiv = False
         self.notaus_grund = ""
         self.fehler_in_folge = 0
+        self.orderfehler_in_folge = 0     # gescheiterte Orders in Folge (der Abendlauf merkt sie sich ueber Laeufe)
         self.protokoll: list[str] = []    # alles, was die Risiko-Schicht tut
 
     def _log(self, text: str):
@@ -275,6 +276,34 @@ class RisikoManager:
 
     def erfolg_melden(self):
         self.fehler_in_folge = 0
+
+    def orderfehler_melden(self, grund: str):
+        """Eine Order ist gescheitert: abgelehnt, ohne eindeutige Antwort, oder der Broker zeigt danach etwas
+        anderes als gemeldet. Diese Serie zaehlt getrennt von den uebrigen technischen Fehlern. Sie endet nur
+        durch eine ausgefuehrte und beim Broker bestaetigte Order (ordererfolg_melden), NICHT durch einen
+        gueltigen Kurs. Der Abendlauf merkt sie sich ueber das Ende eines Laufs hinaus (paper_zustand.json).
+
+        Nach max_fehler_in_folge solchen Fehlern gilt die Kaufsperre: Es wird nichts Neues gekauft. Schliessen
+        und Stops setzen bleibt erlaubt, denn das macht das Risiko kleiner. Der Notaus (NOTAUS.txt) wird dadurch
+        NICHT ausgeloest: Er wuerde auch das Setzen eines fehlenden Stops verbieten."""
+        self.orderfehler_in_folge += 1
+        self._log(f"Orderfehler {self.orderfehler_in_folge}/{self.e.max_fehler_in_folge}: {grund}")
+        if self.orderfehler_in_folge == self.e.max_fehler_in_folge:
+            self._log(f"KAUFSPERRE: {self.orderfehler_in_folge} Orderfehler in Folge. Es wird nichts Neues gekauft, "
+                      "bis eine Order wieder ausgefuehrt und bestaetigt ist oder die Sperre von Hand aufgehoben wird.")
+
+    def ordererfolg_melden(self):
+        """Eine Order ist ausgefuehrt UND beim Broker bestaetigt: Die Serie der Orderfehler endet."""
+        if self.orderfehler_in_folge:
+            self._log(f"Orderfehler-Serie beendet nach {self.orderfehler_in_folge} in Folge: Eine Order ist "
+                      "ausgefuehrt und beim Broker bestaetigt." + (" Die Kaufsperre ist aufgehoben."
+                                                                    if self.kaufsperre else ""))
+        self.orderfehler_in_folge = 0
+
+    @property
+    def kaufsperre(self) -> bool:
+        """True nach max_fehler_in_folge gescheiterten Orders in Folge: kein neuer Kauf."""
+        return self.orderfehler_in_folge >= self.e.max_fehler_in_folge
 
     def pruefe_kurs(self, ticker: str, kurs: float, letzter_kurs: float | None = None) -> bool:
         """Plausibilitaetscheck fuer Kursdaten. False = Daten nicht benutzen."""
@@ -439,12 +468,15 @@ class RisikoManager:
         dann kann die Ausfuehrung nie schlechter werden."""
         return order.erwarteter_kurs * (1 + order.richtung * self.e.max_slippage)
 
-    def pruefe_fill(self, order: Order, ausfuehrungskurs: float) -> bool:
+    def pruefe_fill(self, order: Order, ausfuehrungskurs: float, orderfehler: bool = False) -> bool:
         """Nach der Ausfuehrung: lag der Kurs trotzdem ausserhalb? Dann stimmt technisch
-        etwas nicht (falscher Ordertyp, Broker-Fehler) -> zaehlt als Fehler."""
+        etwas nicht (falscher Ordertyp, Broker-Fehler) -> zaehlt als Fehler.
+        orderfehler=True (Abendlauf): Der Fehler zaehlt in der Serie der Orderfehler, die ein gueltiger Kurs
+        nicht beendet."""
         abweichung = order.richtung * (ausfuehrungskurs / order.erwarteter_kurs - 1)
         if abweichung > self.e.max_slippage + 1e-9:
-            self.fehler_melden(f"{order.ticker}: Slippage {abweichung:.2%} trotz Limit")
+            melden = self.orderfehler_melden if orderfehler else self.fehler_melden
+            melden(f"{order.ticker}: Slippage {abweichung:.2%} trotz Limit")
             return False
         return True
 
@@ -464,6 +496,10 @@ class RisikoManager:
         # Schliessen/Verkleinern ist immer erlaubt
         if not order.oeffnet:
             return Entscheidung(True, order.menge or 0.0, ["Risiko abbauen ist immer erlaubt"])
+
+        # Kaufsperre nach einer Serie gescheiterter Orders (nur der Abendlauf zaehlt sie)
+        if self.kaufsperre:
+            return self._ablehnen(order, datum, f"Kaufsperre: {self.orderfehler_in_folge} Orderfehler in Folge")
 
         if order.stop is None:
             return self._ablehnen(order, datum, "Keine Stop-Angabe - ohne Stop kein Einstieg")

@@ -167,6 +167,35 @@ class TestRisiko(unittest.TestCase):
             self.assertTrue(datei.exists())                        # bleibt auch nach Neustart bestehen
             self.assertTrue(RisikoManager(notaus_datei=datei).ist_notaus())
 
+    def test_10_orderfehler_serie_sperrt_nur_kaeufe(self):
+        """Eine Serie gescheiterter Orders endet nicht durch einen gueltigen Kurs, sondern nur durch eine
+        bestaetigte Order. Nach drei in Folge gilt die Kaufsperre, NICHT der Notaus: Schliessen bleibt erlaubt."""
+        with tempfile.TemporaryDirectory() as ordner:
+            datei = Path(ordner) / "NOTAUS.txt"
+            rm = RisikoManager(notaus_datei=datei)
+            rm.update(HEUTE, 10_000)
+            for nummer in (1, 2):
+                rm.orderfehler_melden("SPY: KAUF, Order abgelehnt, Code 10018")
+                rm.erfolg_melden()                                  # ein gueltiger Kurs dazwischen
+                self.assertEqual(rm.orderfehler_in_folge, nummer)
+                self.assertFalse(rm.kaufsperre)
+                self.assertTrue(rm.pruefe_order(kauf(), HEUTE, {}, 10_000).erlaubt)
+            rm.orderfehler_melden("SPY: KAUF, keine Antwort")
+            self.assertTrue(rm.kaufsperre)
+            e = rm.pruefe_order(kauf(), HEUTE, {}, 10_000)
+            self.assertFalse(e.erlaubt)
+            self.assertIn("Kaufsperre: 3 Orderfehler in Folge", e.gruende[0])
+            self.assertTrue(rm.pruefe_order(Order("SPY", -1, 100, oeffnet=False), HEUTE, {}, 10_000).erlaubt)
+            self.assertFalse(rm.ist_notaus())                       # kein Notaus, die Datei entsteht nicht
+            self.assertFalse(datei.exists())
+            self.assertTrue(any(z.startswith("Orderfehler 3/3: ") for z in rm.protokoll))
+            self.assertEqual(sum("KAUFSPERRE" in z for z in rm.protokoll), 1)
+            rm.orderfehler_melden("SPY: KAUF, Order abgelehnt")     # der vierte meldet die Sperre nicht noch einmal
+            self.assertEqual(sum("KAUFSPERRE" in z for z in rm.protokoll), 1)
+            rm.ordererfolg_melden()                                 # ausgefuehrt und beim Broker bestaetigt
+            self.assertEqual(rm.orderfehler_in_folge, 0)
+            self.assertTrue(rm.pruefe_order(kauf(), HEUTE, {}, 10_000).erlaubt)
+
     def test_ohne_stop_kein_einstieg(self):
         self.assertFalse(self.rm.pruefe_order(Order("SPY", 1, 100), HEUTE, {}, 10_000).erlaubt)
 
