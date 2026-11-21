@@ -15,6 +15,10 @@ ehrlichste Test, den es gibt - aber nur, wenn man lange genug wartet. Ein paar W
 Bei einem Vierteljahr liegt die Unsicherheit des Sharpe bei etwa plus/minus 4. Erst nach einem
 Jahr und mehr wird die Zahl langsam brauchbar. Das Programm schreibt die Unsicherheit immer dazu.
 
+Eine Stimme zaehlt fruehestens ab dem Tag, an dem der Lauf sie geschrieben hat (Spalte lauf), nicht
+schon ab dem Tag ihrer Daten (Spalte datum). Sonst wirkte ein verspaeteter oder nachgeholter Lauf
+rueckwirkend: Die Auswertung haette an Tagen gehandelt, an denen es die Stimme noch gar nicht gab.
+
 Dieses Programm entscheidet nichts und aendert keine Freigabe. Es zeigt nur.
 """
 from __future__ import annotations
@@ -34,6 +38,7 @@ KOSTEN = v.KostenModell()
 MIN_TAGE_FUER_AUSSAGE = 252      # darunter steht immer "zu kurz" dabei
 MAX_LUECKE_TAGE = 10             # laenger ohne neuen Eintrag: als Luecke melden
 MAX_GEWICHT = 3.0                # groesser ist kein Zielgewicht: Dann hat ein anderes Programm die Zahl veraendert
+MAX_VERSPAETUNG_TAGE = 3         # Lauf mehr Tage nach dem Datum der Stimme (laenger als ein Wochenende): melden
 PFLICHT_SPALTEN = ["lauf", "regel", "ziel", "freigegeben", "gewicht", "datum"]
 
 
@@ -41,11 +46,29 @@ class StimmenFehler(ValueError):
     """Die Stimmen-Datei ist so veraendert, dass sie sich nicht auswerten laesst (Text auf Deutsch)."""
 
 
+def wirksam_ab(datum: pd.Series, lauf: pd.Series) -> pd.Series:
+    """Ab welchem Tag eine Stimme zaehlt: ab dem Tag ihrer Daten (datum), fruehestens aber ab dem Tag, an dem
+    der Lauf sie geschrieben hat (lauf). Die Stimme steht in der Auswertung an diesem Tag und wird, wie jede
+    Entscheidung, zur naechsten Eroeffnung gehandelt.
+
+    Fund der Bestandsaufnahme vom 21.11.2026: Vorher zaehlte nur 'datum'. Schrieb ein Lauf vom Freitag eine
+    Stimme mit den Daten vom Dienstag, handelte die Auswertung schon ab Mittwoch danach, also zwei Tage bevor
+    es die Stimme gab. Derselbe Fehler steckte in jedem Lauf, der die laufende Tageskerze noch nicht hatte.
+
+    Bewusst vorsichtig: Laeuft das Programm an einem Tag ohne Handel (Wochenende), zaehlt die Stimme erst ab
+    dem naechsten Handelstag und wird einen Tag spaeter gehandelt, als es moeglich gewesen waere. Genauer geht
+    es erst mit einem Boersenkalender je Markt. Ohne lesbare Uhrzeit in 'lauf' bleibt es beim Datum."""
+    datum = pd.to_datetime(datum)
+    lauf_tag = pd.to_datetime(lauf, errors="coerce").dt.normalize()
+    return datum.where(lauf_tag.isna() | (lauf_tag <= datum), lauf_tag)
+
+
 def stimmen_lesen(datei: Path | None = None) -> pd.DataFrame:
     """regeln_stimmen.csv lesen (und, falls vorhanden, die Nachbardatei ..._nachtrag.csv).
 
-    Zeilen ohne Gewicht (die Regel hatte an dem Abend einen Fehler) fallen weg. Gab es fuer denselben
-    Tag mehrere Laeufe, zaehlt der letzte; bei gleicher Uhrzeit die Zeile, die weiter hinten steht.
+    Zeilen ohne Gewicht (die Regel hatte an dem Abend einen Fehler) fallen weg. Jede Stimme bekommt die Spalte
+    'wirksam' (siehe wirksam_ab). Gab es fuer denselben Tag mehrere Laeufe, zaehlt der letzte; bei gleicher
+    Uhrzeit die Zeile, die weiter hinten steht.
     Zeilen, die sich nicht lesen lassen, werden NICHT geraten, sondern weggelassen und gezaehlt: Die
     Meldungen dazu stehen in  .attrs["hinweise"]  und kommen in den Bericht."""
     datei = Path(datei) if datei is not None else STIMMEN_DATEI      # erst beim Aufruf nachsehen, nicht beim Import
@@ -104,17 +127,30 @@ def stimmen_lesen(datei: Path | None = None) -> pd.DataFrame:
         "lauf": lauf, "regel": text("regel"), "ziel": text("ziel"),
         "freigegeben": pd.to_numeric(text("freigegeben"), errors="coerce").fillna(0).astype(int),
         "uebung": pd.to_numeric(text("uebung"), errors="coerce").fillna(0).astype(int),   # aeltere Datei: leer
-        "gewicht": gewicht, "datum": datum})[~unlesbar]
+        "gewicht": gewicht, "datum": datum, "wirksam": wirksam_ab(datum, lauf)})[~unlesbar]
+    spaet = aus[(aus["wirksam"] - aus["datum"]).dt.days > MAX_VERSPAETUNG_TAGE]
+    if len(spaet):
+        b = spaet.iloc[0]
+        hinweise.append(
+            f"{len(spaet)} Stimme(n) wurden mehr als {MAX_VERSPAETUNG_TAGE} Tage nach dem Datum ihrer Daten "
+            f"geschrieben (Beispiel: Regel {b['regel']}, Daten vom {b['datum']:%d.%m.%Y}, Lauf am "
+            f"{b['wirksam']:%d.%m.%Y}). Die Daten der Regel waren an dem Abend alt, oder der Lauf wurde nachgeholt. "
+            "Diese Stimmen zaehlen ab dem Tag des Laufs, nicht rueckwirkend.")
     # Der letzte Lauf zaehlt. Stabil sortieren: Bei gleicher Uhrzeit bleibt die Reihenfolge der Datei.
     aus = aus.sort_values("lauf", kind="stable", na_position="first")
-    aus = aus.drop_duplicates(["regel", "ziel", "datum"], keep="last").reset_index(drop=True)
+    aus = aus.drop_duplicates(["regel", "ziel", "wirksam"], keep="last").reset_index(drop=True)
     aus.attrs["hinweise"] = hinweise
     return aus
 
 
 def gewichte_je_regel(stimmen: pd.DataFrame) -> dict[str, pd.DataFrame]:
-    """Regel -> Tabelle (Zeilen = Entscheidungstage, Spalten = Maerkte) mit den mitgeschriebenen Gewichten."""
-    return {regel: teil.pivot(index="datum", columns="ziel", values="gewicht").sort_index()
+    """Regel -> Tabelle (Zeilen = Tage, ab denen die Stimme zaehlt, Spalten = Maerkte) mit den Gewichten.
+    Fehlt die Spalte 'wirksam' (Tabelle nicht aus stimmen_lesen), wird sie hier aus lauf und datum gebildet."""
+    if "wirksam" not in stimmen.columns:
+        stimmen = stimmen.assign(wirksam=wirksam_ab(stimmen["datum"], stimmen["lauf"]) if "lauf" in stimmen.columns
+                                 else pd.to_datetime(stimmen["datum"]))
+        stimmen = stimmen.drop_duplicates(["regel", "ziel", "wirksam"], keep="last")
+    return {regel: teil.pivot(index="wirksam", columns="ziel", values="gewicht").sort_index()
             for regel, teil in stimmen.groupby("regel")}
 
 

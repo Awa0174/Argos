@@ -243,6 +243,85 @@ class TestVerstummteRegeln(unittest.TestCase):
         self.assertEqual(ohne["ohne gemeinsamen Kurs"], 0)
 
 
+class TestWirksamAbDemLauf(unittest.TestCase):
+    """Fund der Bestandsaufnahme vom 21.11.2026: Im Schatten zaehlte nur das Datum der Stimme. Ein Lauf, der
+    spaeter schrieb, als das Datum sagt, wirkte rueckwirkend: Die Auswertung handelte an Tagen, an denen es
+    die Stimme noch nicht gab. Jetzt zaehlt eine Stimme fruehestens ab dem Tag ihres Laufs."""
+
+    def setUp(self):
+        self.kurse = kurse(["GLD"])
+        self.tage = self.kurse["GLD"].index
+        self.ordner = tempfile.TemporaryDirectory()
+        self.addCleanup(self.ordner.cleanup)
+        self.datei = Path(self.ordner.name) / "regeln_stimmen.csv"
+
+    def _rendite(self, zeilen):
+        return sa.auswerten(stimmen(zeilen), self.kurse).iloc[0]["Rendite"]
+
+    def _spaet(self, tag_daten: int, tag_lauf: int):
+        """Bis Tag 39 nicht investiert. Dann eine Stimme 'investiert' mit Daten vom Tag tag_daten, geschrieben
+        am Abend von Tag tag_lauf. Danach schreibt die Regel jeden Abend puenktlich weiter."""
+        t = self.tage
+        return ([(f"{t[i]:%Y-%m-%d} 22:00", "Spaet", "GLD", 0, 0.0, t[i]) for i in range(40)]
+                + [(f"{t[tag_lauf]:%Y-%m-%d} 22:00", "Spaet", "GLD", 0, 1.0, t[tag_daten])]
+                + [(f"{t[i]:%Y-%m-%d} 22:00", "Spaet", "GLD", 0, 1.0, t[i]) for i in range(tag_lauf + 1, len(t) - 1)])
+
+    def test_verspaeteter_lauf_wirkt_nicht_rueckwirkend(self):
+        c = self.kurse["GLD"]["Close"]
+        puenktlich = self._rendite(self._spaet(40, 40))
+        spaet = self._rendite(self._spaet(40, 43))               # Daten vom Tag 40, geschrieben am Tag 43
+        self.assertAlmostEqual(puenktlich, c.iloc[-1] / c.iloc[40] - 1, delta=0.003)
+        # Die spaete Stimme verdient erst ab der Eroeffnung von Tag 44 (= Schluss von Tag 43)
+        self.assertAlmostEqual(spaet, c.iloc[-1] / c.iloc[43] - 1, delta=0.003)
+        self.assertLess(spaet, puenktlich - 0.005)               # frueher waren beide gleich
+        # Sie ist genau so gut wie eine Stimme, deren Daten auch vom Tag 43 sind
+        self.assertEqual(spaet, self._rendite(self._spaet(43, 43)))
+
+    def test_lauf_ohne_die_laufende_tageskerze_zaehlt_ab_dem_tag_des_laufs(self):
+        """Der haeufige Fall: Der Lauf hat am Abend nur die Kerze von gestern. Vorher wurde schon zur
+        Eroeffnung von heute gehandelt, also Stunden bevor die Stimme geschrieben war."""
+        c = self.kurse["GLD"]["Close"]
+        gestern = self._rendite(self._spaet(39, 40))
+        self.assertAlmostEqual(gestern, c.iloc[-1] / c.iloc[40] - 1, delta=0.003)
+        self.assertEqual(gestern, self._rendite(self._spaet(40, 40)))
+
+    def test_datum_nach_dem_lauf_und_lauf_ohne_uhrzeit_bleiben_beim_datum(self):
+        datum = pd.Series(pd.to_datetime(["2026-03-10", "2026-03-10", "2026-03-10"]))
+        lauf = pd.Series(["2026-03-09 22:00:00", "", "2026-03-13 08:00:00"])
+        self.assertEqual(sa.wirksam_ab(datum, lauf).dt.strftime("%Y-%m-%d").tolist(),
+                         ["2026-03-10", "2026-03-10", "2026-03-13"])
+
+    def test_alte_daten_an_mehreren_abenden_ueberschreiben_sich_nicht_rueckwirkend(self):
+        """Dieselben alten Daten (Datum 01.09.), aber die Regel sagt am 07.09. etwas anderes als am 01.09.
+        Vorher blieb nur die letzte Stimme uebrig und galt ab dem 01.09. Jetzt gilt jede ab ihrem Lauf."""
+        t = pd.bdate_range("2026-09-01", periods=10)
+        schreibe(self.datei, [zeile(t[0], gewicht="0.0", lauf="2026-09-01 22:15:00"),
+                              zeile(t[0], gewicht="1.0", lauf="2026-09-07 22:15:00")])
+        gelesen = sa.stimmen_lesen(self.datei)
+        self.assertEqual(gelesen["gewicht"].tolist(), [0.0, 1.0])
+        self.assertEqual(gelesen["wirksam"].dt.strftime("%Y-%m-%d").tolist(), ["2026-09-01", "2026-09-07"])
+        hinweis, = gelesen.attrs["hinweise"]
+        self.assertIn("1 Stimme(n) wurden mehr als 3 Tage nach dem Datum ihrer Daten geschrieben", hinweis)
+        self.assertIn("Daten vom 01.09.2026, Lauf am 07.09.2026", hinweis)
+        self.assertIn("nicht rueckwirkend", hinweis)
+        g = sa.gewichte_je_regel(gelesen)["A"]["GLD"]
+        self.assertEqual(g.to_dict(), {pd.Timestamp("2026-09-01"): 0.0, pd.Timestamp("2026-09-07"): 1.0})
+
+    def test_lauf_am_wochenende_zaehlt_ab_montag_und_ist_damit_einen_tag_zu_vorsichtig(self):
+        """Bewusst so: Ohne Boersenkalender weiss die Auswertung nicht, dass am Samstag kein Handel war.
+        Die Stimme steht am Samstag, gilt ab der Zeile vom Montag und wird am Dienstag gehandelt."""
+        t, c = self.tage, self.kurse["GLD"]["Close"]
+        freitag = next(i for i in range(40, 50) if t[i].dayofweek == 4)
+        samstag = t[freitag] + pd.Timedelta(days=1)
+        zeilen = ([(f"{t[i]:%Y-%m-%d} 22:00", "WE", "GLD", 0, 0.0, t[i]) for i in range(freitag)]
+                  + [(f"{samstag:%Y-%m-%d} 10:00", "WE", "GLD", 0, 1.0, t[freitag])]
+                  + [(f"{t[i]:%Y-%m-%d} 22:00", "WE", "GLD", 0, 1.0, t[i]) for i in range(freitag + 2, len(t) - 1)])
+        e = sa.auswerten(stimmen(zeilen), self.kurse).iloc[0]
+        self.assertAlmostEqual(e["Rendite"], c.iloc[-1] / c.iloc[freitag + 1] - 1, delta=0.003)
+        self.assertLess(e["Rendite"], c.iloc[-1] / c.iloc[freitag] - 1 - 0.003)      # nicht schon ab Montag frueh
+        self.assertIn("1 Entscheidung(en) an Tagen ohne Kurs aller Maerkte", e["Hinweis"])
+
+
 class TestDateiLesen(unittest.TestCase):
     """Funde der zweiten Gegenpruefung rund um regeln_stimmen.csv: in Excel gespeichert (mittel), zwei
     Laeufe in derselben Minute, Namen wie NA oder None, halbe Zeilen (alle niedrig bis mittel)."""
