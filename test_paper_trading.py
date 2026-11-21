@@ -383,6 +383,18 @@ class TestPaperTrading(unittest.TestCase):
             rg.QUELLEN.clear()
             rg.QUELLEN.update(alt[1])
 
+    def test_kopf_nennt_den_laufzettel_der_freigabe(self):
+        """Welcher Prueflauf hat die Regeln freigegeben, nach denen heute gehandelt wird? Die Kennung steht im
+        Kopf jedes Abendlaufs. Aeltere Listen ohne Laufzettel gehen weiter."""
+        liste = {"geprueft_am": "2026-11-20T22:00", "kuenstlich": False, "laufzettel": "P261120-210000-abcd",
+                 "regeln": {"A": {"freigegeben": True, "params": {"sma": 200}}, "B": {"freigegeben": False}}}
+        with mock.patch.object(rg, "freigabe_laden", return_value=liste):
+            stand = pt.freigabe_stand()
+        self.assertEqual((stand["laufzettel"], stand["freigegeben"]), ("P261120-210000-abcd", ["A"]))
+        del liste["laufzettel"]
+        with mock.patch.object(rg, "freigabe_laden", return_value=liste):
+            self.assertIsNone(pt.freigabe_stand()["laufzettel"])
+
     def test_verfallene_freigabe_stimmt_abends_nicht_mehr_mit(self):
         """Der Abendlauf laesst eine Freigabe selbst verfallen, auch wenn kein Gesamt-Lauf mehr laeuft."""
         import contextlib, io

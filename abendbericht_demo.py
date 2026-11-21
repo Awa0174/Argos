@@ -76,7 +76,7 @@ def main(ziel: Path | None = None, zeigen: bool = True) -> str:
             pt.ORDNER, pt.ZUSTAND = Path(ordner), Path(ordner) / "paper_zustand.json"
             pt.SYMBOLE, pt.KUENSTLICH, pt.MAX_KERZEN_ALTER_TAGE = {"US500": "Aktien USA"}, True, 10
             pt.freigabe_stand = lambda: {"geprueft_am": "2026-11-01T12:00", "kuenstlich": False, "freigegeben": [REGEL],
-                                         "einstellungen": {REGEL: {}}}
+                                         "einstellungen": {REGEL: {}}, "laufzettel": "P261101-110000-d3m0"}
             ab.Auftragsbuch = VorfuehrBuch
             positionen, geschaefte = [], []
             for nummer, (tag, investiert, stoerung, titel) in enumerate(ABENDE, start=1):

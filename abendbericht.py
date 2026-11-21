@@ -294,6 +294,7 @@ def als_text(b: dict) -> str:
     else:
         namen = freigabe.get("freigegeben") or []
         z.append(f"Freigabe-Liste vom {str(freigabe.get('geprueft_am', '?')).replace('T', ' ')}"
+                 + (f" (Laufzettel {freigabe['laufzettel']})" if freigabe.get("laufzettel") else "")
                  + (" (aus einem --demo-Lauf, wird ignoriert)" if freigabe.get("kuenstlich") else "")
                  + f": {len(namen)} Regel(n) freigegeben" + (f" ({', '.join(namen)})" if namen else ""))
     heute = b.get("regeln_heute")

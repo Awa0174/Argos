@@ -322,8 +322,9 @@ def endzustand() -> dict | None:
 
 # ---- Auftragsbuch und Abendbericht ------------------------------------------------
 def freigabe_stand() -> dict:
-    """Fuer den Kopf des Laufs: Von wann ist die Freigabe-Liste, und welche Regeln gibt sie mit welchen
-    Einstellungen frei? Ob eine Freigabe heute noch gilt, entscheidet regel_entscheidungen."""
+    """Fuer den Kopf des Laufs: Von wann ist die Freigabe-Liste, aus welchem Prueflauf (Laufzettel, siehe
+    laufzettel.py), und welche Regeln gibt sie mit welchen Einstellungen frei? Ob eine Freigabe heute noch
+    gilt, entscheidet regel_entscheidungen."""
     try:
         freigabe = rg.freigabe_laden()
     except ValueError as fehler:
@@ -333,7 +334,7 @@ def freigabe_stand() -> dict:
     frei = {name: r.get("params") for name, r in sorted(freigabe.get("regeln", {}).items())
             if isinstance(r, dict) and r.get("freigegeben")}
     return {"geprueft_am": freigabe.get("geprueft_am"), "kuenstlich": bool(freigabe.get("kuenstlich")),
-            "freigegeben": list(frei), "einstellungen": frei}
+            "laufzettel": freigabe.get("laufzettel"), "freigegeben": list(frei), "einstellungen": frei}
 
 
 def lauf_kopf(buch: ab.Auftragsbuch, modus: str, heute: dt.date, konto, risiko: RisikoManager) -> None:

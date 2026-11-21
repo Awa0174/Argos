@@ -411,6 +411,32 @@ Ehrlich dazu: Auch diese Prüfung ist unsicher. Der Holdout ist meist nur etwa v
 
 Nach einer durchgefallenen Schlussprüfung bitte **nicht** an der Regel drehen und noch einmal schauen. Dann wäre der Holdout nur noch eine weitere Stellschraube. Ehrlich ist ab da nur noch neue Zeit, siehe Abschnitt davor.
 
+## Laufzettel: Womit hat ein Prüflauf gerechnet?
+
+Seit dem 21.11.2026 (Fahrplan, Punkt 5). Ein Ergebnis lässt sich nur nachprüfen, wenn feststeht, womit es entstanden ist. Yahoo ändert alte Kurse nachträglich: Jede Dividende verschiebt die bereinigte Historie. Auch der Code und die Pakete ändern sich. Ohne Aufzeichnung kann man später nicht sagen, ob ein anderes Ergebnis an den Daten, am Code oder an der Regel liegt.
+
+Deshalb schreibt jeder `python regeln_pruefen.py` einen **Laufzettel** in `laufzettel.jsonl` (bei `--demo` in `laufzettel_demo.jsonl`). Er hat eine Kennung wie `P261121-210000-a1b2` (P wie Prüflauf, dann Datum und Uhrzeit in UTC) und zwei Einträge:
+
+- **vor dem Rechnen:** Einstellungen (Kosten, Holdout-Anteil, Zahl der Zufallsläufe, Startwert der Stichproben), ein Fingerabdruck der Programmdateien, die Fassungen von Python, pandas und numpy, und je Regel und Markt: Zahl der Zeilen, erster und letzter Tag und ein Fingerabdruck der Kurstabelle. Ein Fingerabdruck ist eine kurze Prüfsumme. Ändert sich eine einzige Zahl, ist er ein anderer.
+- **nach dem Rechnen:** je Regel die gewählte Variante, die Punkte, das Urteil und die Kennzahlen.
+
+Fehlt der zweite Eintrag, ist der Lauf abgebrochen. Die Kennung steht auch in `regeln_freigabe.json` und im Abendbericht („Freigabe-Liste vom ... (Laufzettel P...)“). So siehst du jeden Abend, aus welchem Prüflauf die Regeln stammen, nach denen gehandelt wird.
+
+Bei echten Daten legt der Lauf die Kurstabellen selbst in den Ordner `kurse_archiv` (eingefrorene Kurse). Jede Fassung einer Tabelle liegt dort nur einmal. Eine Tabelle mit 5000 Tagen braucht gepackt etwa 200 KB. Weil jeden Tag eine Kerze dazukommt, legt fast jeder Lauf neue Fassungen ab, bei allen Regeln zusammen grob einige MB je Lauf. Laufzettel und Archiv bleiben auf deinem Rechner (`.gitignore`). Im Archiv stehen auch die Kurse der Holdout-Jahre, so wie sie heruntergeladen wurden. Ausgewertet wird davon nichts: Die Nachrechnung öffnet den Holdout nicht.
+
+Befehle:
+
+- `python laufzettel.py` zeigt die letzten Läufe.
+- `python laufzettel.py --pruefen P261121-...` sieht nach, ob die eingefrorenen Kurse dieses Laufs noch unverändert da sind.
+- `python regeln_pruefen.py --kurse-von P261121-...` rechnet diesen Lauf noch einmal, mit den eingefrorenen Kursen, derselben Zahl von Zufallsläufen und demselben Startwert. Das ist **nur zum Anschauen** wie ein Teil-Lauf: Freigabe-Liste, Versuchsbuch, Stand von Prüfung 5 und Tresor bleiben unverändert. Der Bericht kommt nach `regeln_bericht_nachrechnung.txt`. Er sagt, ob jede Regel dieselbe Variante und dieselben Kennzahlen liefert wie damals, und ob sich seitdem Code oder Pakete geändert haben.
+
+Ehrlich dazu:
+
+- Prüfung 5 und die Punkte werden beim Nachrechnen nicht verglichen. Sie hängen am Versuchsbuch, und das ist seit damals gewachsen.
+- Nicht eingefroren wird, was schon vor der Prüfung fertig gebaut in einer Regel steckt: der Makro-Score und der Konflikt-Index. Diese Regeln lassen sich nur so weit nachrechnen, wie ihre Quelle heute noch dasselbe liefert. Im Bericht steht das bei jeder Abweichung dabei.
+- Eine Regel, die es damals noch nicht gab, wird beim Nachrechnen genannt und ausgelassen.
+- Ein Fehler beim Schreiben des Laufzettels stoppt die Prüfung nie. Dann fehlt der Zettel für diesen Lauf, und der Bericht sagt es.
+
 ## Wichtig
 
 - „Freigegeben“ heißt **nicht** „macht Gewinn“. Es heißt nur: Die Regel hat die Prüfung bestanden und darf mit Spielgeld zeigen, was sie kann.
@@ -429,7 +455,7 @@ Die alte Version liegt als `paper_trading_mt5_vorher.py` im Ordner. Umbenennen g
 
 ## Tests
 
-`python -m unittest test_regeln.py test_trendkorb.py test_kombination.py test_schatten.py test_paper_trading.py -v`
+`python -m unittest test_regeln.py test_laufzettel.py test_trendkorb.py test_kombination.py test_schatten.py test_paper_trading.py -v`
 
 Die Modell-Regel hat eigene Tests, sie dauern etwa eine Minute: `python -m unittest modelle.test_regel -v`
 

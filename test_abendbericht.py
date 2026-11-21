@@ -71,6 +71,8 @@ class TestAbendbericht(unittest.TestCase):
         self.assertIn("Tag 02.11.2026", kopf)
         self.assertIn('Risiko-Schicht: Fassung "' + pt.RISIKO_FASSUNG + '"', kopf)
         self.assertIn("Heute entschieden haben: Vorfuehr-Regel (kuenstlich).", kopf)
+        # Aus welchem Prueflauf die Freigabe stammt: Mit dieser Kennung laesst er sich nachrechnen
+        self.assertIn("Freigabe-Liste vom 2026-11-01 12:00 (Laufzettel P261101-110000-d3m0): 1 Regel(n)", kopf)
         self.assertIn("Datenstand: letzte Tageskerze 01.11.2026", kopf)
         for datei in pt.CODE_DATEIEN:
             self.assertIn(datei, kopf)

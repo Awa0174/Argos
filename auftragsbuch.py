@@ -68,10 +68,11 @@ OHNE_ANTWORT_TEXT = "Senden gescheitert, siehe Risiko-Zeilen"
 
 
 # ---- Kennungen ----------------------------------------------------------------
-def lauf_id_neu(jetzt: dt.datetime | None = None) -> str:
-    """Lauf-ID: Zeit des Starts (UTC) und vier zufaellige Zeichen, z. B. L261121-213005-a1b2."""
+def lauf_id_neu(jetzt: dt.datetime | None = None, vorsatz: str = "L") -> str:
+    """Lauf-ID: Zeit des Starts (UTC) und vier zufaellige Zeichen, z. B. L261121-213005-a1b2.
+    vorsatz: L = Abendlauf, P = Prueflauf (laufzettel.py)."""
     jetzt = jetzt or dt.datetime.now(dt.timezone.utc)
-    return f"L{jetzt:%y%m%d-%H%M%S}-{os.urandom(2).hex()}"
+    return f"{vorsatz}{jetzt:%y%m%d-%H%M%S}-{os.urandom(2).hex()}"
 
 
 def code_fingerabdruck(dateien) -> dict[str, str]:

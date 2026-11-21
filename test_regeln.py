@@ -3,7 +3,10 @@ Tests fuer die Regel-Zentrale (regeln.py) und die Pruefung (regeln_pruefen.py), 
 Start:  python -m unittest test_regeln.py -v
 """
 import contextlib
+import dataclasses
+import io
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +15,7 @@ from unittest import mock
 import numpy as np
 import pandas as pd
 
+import laufzettel as lz
 import regeln as rg
 import regeln_pruefen as rp
 import validierung as v
@@ -2693,8 +2697,8 @@ class TestHoldoutTuer(unittest.TestCase):
         rp.main(["--zufall", "10"])
         self.assertNotIn("noch keinen Gesamt-Lauf", "\n".join(rp.bericht))
         # Mit kuenstlichen Kursen gibt es kein Gedaechtnis auf der Platte und deshalb auch keine Warnung
-        for datei in self.d.iterdir():
-            datei.unlink()
+        for datei in self.d.iterdir():               # alles weg, auch der Ordner mit den eingefrorenen Kursen
+            shutil.rmtree(datei) if datei.is_dir() else datei.unlink()
         rp.main(["--demo", "--zufall", "10"])
         self.assertNotIn("noch keinen Gesamt-Lauf", "\n".join(rp.bericht))
         self.assertTrue(rp.gedaechtnis_fehlt())                  # die Demo-Liste ist nicht die echte
@@ -2817,6 +2821,157 @@ class TestAlteHoldoutTueren(unittest.TestCase):
                 with self.assertRaises(SystemExit) as ex:
                     haupt(*argumente)
                 self.assertIn("nur noch ueber EINE Tuer", str(ex.exception))
+
+
+class TestLaufzettel(unittest.TestCase):
+    """Fahrplan vom 21.11.2026, Punkt 5: Jeder Prueflauf haelt fest, womit er gerechnet hat, und friert die Kurse
+    ein. Mit --kurse-von laesst er sich spaeter genau nachrechnen, auch wenn Yahoo die alten Kurse inzwischen
+    geaendert hat. Die Nachrechnung ist nur zum Anschauen: Sie aendert keine Datei der Pruefung."""
+    NAME = "SMA 200 (GLD)"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+        self.alt = rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO, rg.sammeln
+        rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO = self.d, self.d / "f.json", self.d / "f_demo.json"
+        self.geladen = []
+        self.regeln_setzen(seed=4)
+
+    def tearDown(self):
+        rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO, rg.sammeln = self.alt
+        self.tmp.cleanup()
+
+    def regel(self, seed, name=None, tage=3000):
+        kurse = demo_daten(["GLD"], "2005-01-03", tage=tage, seed=seed)
+        return rg.Regel(name or self.NAME, "Grundregel", "GLD", v.sma_strategie, [{"sma": 150}, {"sma": 200}],
+                        {"sma": 200}, kurse)
+
+    def regeln_setzen(self, seed, *weitere):
+        regeln = [self.regel(seed), *weitere]
+
+        def sammeln(demo=False, nur=None):
+            self.geladen.append(nur)
+            return list(regeln), []
+        rg.sammeln = sammeln
+
+    def lauf(self, *argv):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return rp.main([*argv])
+
+    def zettel(self, datei=None):
+        return lz.lese(self.d / (datei or lz.DATEI))
+
+    def dateien(self):
+        """Inhalt aller Dateien der Pruefung (ohne Laufzettel, Archiv und Berichte): Was eine Nachrechnung nie
+        veraendern darf."""
+        return {p.name: p.read_bytes() for p in self.d.iterdir() if p.is_file()
+                and not p.name.startswith(("laufzettel", "regeln_bericht"))}
+
+    def test_gesamt_lauf_schreibt_den_zettel_und_friert_die_kurse_ein(self):
+        inhalt = self.lauf("--zufall", "10")
+        kennung = inhalt["laufzettel"]
+        self.assertRegex(kennung, r"^P\d{6}-\d{6}-[0-9a-f]{4}$")
+        lauf = self.zettel()[kennung]
+        start, ende = lauf["start"], lauf["ende"]
+        self.assertEqual((start["art_des_laufs"], start["kuenstlich"], start["zufall"]), ("Gesamt-Lauf", False, 10))
+        self.assertEqual(start["kosten"], dataclasses.asdict(rp.KOSTEN))
+        daten = start["regeln"][self.NAME]["daten"]["GLD"]
+        self.assertEqual((daten["zeilen"], daten["von"]), (3000, "2005-01-03"))
+        self.assertEqual(daten["abdruck"], lz.abdruck(rg.sammeln()[0][0].daten["GLD"]))
+        self.assertTrue((self.d / lz.ARCHIV / daten["datei"]).exists())
+        self.assertEqual(lz.pruefen(start, self.d / lz.ARCHIV), [])
+        self.assertEqual(ende["regeln"][self.NAME]["werte"], inhalt["regeln"][self.NAME]["werte"])
+        self.assertEqual(ende["regeln"][self.NAME]["params"], inhalt["regeln"][self.NAME]["params"])
+        self.assertEqual(json.loads((self.d / "f.json").read_text(encoding="utf-8"))["laufzettel"], kennung)
+        self.assertIn(f"Laufzettel {kennung}: Code, Einstellungen", "\n".join(rp.bericht))
+        # Ein zweiter Lauf mit denselben Kursen legt nichts doppelt ab
+        self.lauf("--zufall", "10")
+        self.assertEqual(len(self.zettel()), 2)
+        self.assertEqual(len(list((self.d / lz.ARCHIV).iterdir())), 1)
+
+    def test_nachrechnung_liefert_die_zahlen_von_damals_und_aendert_keine_datei(self):
+        damals = self.lauf("--zufall", "10")
+        kennung = damals["laufzettel"]
+        self.regeln_setzen(seed=5)                   # Yahoo liefert heute andere Kurse fuer dieselbe Zeit
+        heute = self.lauf("--zufall", "10")
+        self.assertNotEqual(heute["regeln"][self.NAME]["werte"]["sharpe_oos"],
+                            damals["regeln"][self.NAME]["werte"]["sharpe_oos"])      # Vorbedingung des Tests
+        (self.d / rp.TRESOR).write_text("[]", encoding="utf-8")
+        vorher, geladen = self.dateien(), len(self.geladen)
+        # Mit einer anderen Zahl von Zufallslaeufen aufgerufen: Die Nachrechnung nimmt die von damals
+        nach = self.lauf("--kurse-von", kennung, "--zufall", "20")
+        self.assertEqual(len(self.geladen), geladen + 1)
+        for k in rp.FESTE_WERTE:
+            self.assertEqual(nach["regeln"][self.NAME]["werte"][k], damals["regeln"][self.NAME]["werte"][k], k)
+        self.assertEqual(nach["regeln"][self.NAME]["params"], damals["regeln"][self.NAME]["params"])
+        self.assertEqual(self.dateien(), vorher)     # Freigabe-Liste, Versuchsbuch, Stand und Tresor unveraendert
+        text = "\n".join(rp.bericht)
+        self.assertIn(f"NACHRECHNUNG von Lauf {kennung}: 1 von 1 Regeln liefern dieselbe Variante", text)
+        self.assertIn("Kurse, Code und Umgebung sind dieselben. Das Ergebnis ist damit nachgerechnet.", text)
+        self.assertTrue((self.d / "regeln_bericht_nachrechnung.txt").exists())
+        self.assertNotIn("TEIL-LAUF", text)
+        neu = self.zettel()[nach["laufzettel"]]["start"]
+        self.assertEqual((neu["art_des_laufs"], neu["kurse_von"], neu["zufall"]), ("Nachrechnung", kennung, 10))
+        self.assertEqual(neu["regeln"][self.NAME]["daten"]["GLD"]["abdruck"],
+                         self.zettel()[kennung]["start"]["regeln"][self.NAME]["daten"]["GLD"]["abdruck"])
+
+    def test_abweichung_und_geaenderter_code_stehen_im_bericht(self):
+        kennung = self.lauf("--zufall", "10")["laufzettel"]
+        zeilen = (self.d / lz.DATEI).read_text(encoding="utf-8").splitlines()
+        ende = json.loads(zeilen[-1])
+        ende["regeln"][self.NAME]["werte"]["sharpe_oos"] = 9.99            # so stand es damals angeblich
+        start = json.loads(zeilen[0])
+        start["code"]["regeln.py"] = "000000000000"
+        (self.d / lz.DATEI).write_text(json.dumps(start) + "\n" + json.dumps(ende) + "\n", encoding="utf-8")
+        self.lauf("--kurse-von", kennung)
+        text = "\n".join(rp.bericht)
+        self.assertIn("0 von 1 Regeln liefern dieselbe Variante", text)
+        self.assertIn(f"{self.NAME}: sharpe_oos damals 9.99, heute", text)
+        self.assertIn("Der Code ist seit damals geaendert: regeln.py.", text)
+        self.assertNotIn("Das Ergebnis ist damit nachgerechnet", text)
+
+    def test_unbekannte_kennung_bricht_ab_bevor_etwas_geladen_wird(self):
+        with self.assertRaises(SystemExit) as abbruch:
+            self.lauf("--kurse-von", "P000000-000000-0000")
+        self.assertIn("Den Laufzettel P000000-000000-0000 gibt es nicht", str(abbruch.exception))
+        self.assertEqual(self.geladen, [])
+        self.assertFalse((self.d / rp.VERSUCHSBUCH).exists())
+        for falsch in (["--demo"], ["--nur", "Grundregel"], ["--holdout", self.NAME], ["--vergessen", "x"]):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                self.lauf("--kurse-von", "P1", *falsch)
+        self.assertEqual(self.geladen, [])
+
+    def test_fehlende_kurse_und_neue_regeln_werden_genannt(self):
+        kennung = self.lauf("--zufall", "10")["laufzettel"]
+        self.regeln_setzen(4, self.regel(6, name="Neue Regel"))
+        self.lauf("--kurse-von", kennung)
+        text = "\n".join(rp.bericht)
+        self.assertIn("nicht nachrechenbar: Neue Regel: stand nicht im Lauf", text)
+        self.assertIn("1 von 1 Regeln liefern dieselbe Variante", text)
+        for datei in (self.d / lz.ARCHIV).iterdir():
+            datei.unlink()
+        with self.assertRaises(SystemExit) as abbruch:
+            self.lauf("--kurse-von", kennung)
+        self.assertIn("Keine Regel von heute laesst sich mit den Kursen", str(abbruch.exception))
+        self.assertIn(f"{self.NAME}: GLD_", str(abbruch.exception))
+        self.assertIn("fehlt im Ordner kurse_archiv", str(abbruch.exception))
+
+    def test_demo_und_teil_lauf(self):
+        """Kuenstliche Kurse kommen in eine eigene Datei und werden nicht eingefroren. Auch ein Teil-Lauf hat
+        einen Zettel."""
+        self.lauf("--demo", "--zufall", "10")
+        self.assertEqual([z["start"]["art_des_laufs"] for z in self.zettel(lz.DATEI_DEMO).values()], ["kuenstlich"])
+        self.assertFalse((self.d / lz.DATEI).exists())
+        self.assertFalse((self.d / lz.ARCHIV).exists())
+        self.lauf("--zufall", "10", "--nur", "Grundregel")
+        self.assertEqual([z["start"]["art_des_laufs"] for z in self.zettel().values()], ["Teil-Lauf"])
+
+    def test_ein_fehler_im_zettel_stoppt_die_pruefung_nicht(self):
+        with mock.patch.object(lz, "neu", side_effect=OSError("Platte voll")):
+            inhalt = self.lauf("--zufall", "10")
+        self.assertIsNone(inhalt["laufzettel"])
+        self.assertIn("Kein Laufzettel fuer diesen Lauf (OSError: Platte voll)", "\n".join(rp.bericht))
+        self.assertIn(self.NAME, json.loads((self.d / "f.json").read_text(encoding="utf-8"))["regeln"])
 
 
 if __name__ == "__main__":

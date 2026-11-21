@@ -88,6 +88,8 @@ Wenn du nur einzelne Dateien mitnimmst, dann **vor dem ersten Lauf** mindestens 
 
 Für das Paper Trading kommen dazu: `paper_zustand.json`, `paper_protokoll.csv`, `paper_konto.csv`, `regeln_stimmen.csv`, `vorhersagen.csv`, `paper_auftraege.jsonl` und `abendberichte.jsonl`. Ohne sie fehlt nur der bisherige Verlauf.
 
+Wer alte Prüfläufe später nachrechnen will, nimmt `laufzettel.jsonl` und den Ordner `kurse_archiv` mit. Ohne sie geht nichts kaputt, nur lassen sich die Läufe vom alten Rechner nicht mehr genau nachrechnen.
+
 **Wichtig, falls es sie gibt:** `NOTAUS.txt`. Diese Datei ist der Notaus. Solange sie im Ordner liegt, sendet das Paper Trading nichts an den Broker: kein Kauf, kein Verkauf, kein Stop. Du kannst sie selbst angelegt haben, oder das Programm hat sie nach drei technischen Fehlern in Folge geschrieben. Eine Serie von Orderfehlern schreibt keine `NOTAUS.txt`: Sie sperrt nur neue Käufe und steht in `paper_zustand.json`. Bleibt sie auf dem alten Rechner zurück, ist der Notaus auf dem neuen Rechner aufgehoben, ohne dass du das entschieden hast. Nimm sie also mit und lösche sie erst, wenn du den Grund kennst.
 
 Deine Schlüssel stehen in `schluessel.env`. Diese Datei bitte nur mit dem USB-Stick übertragen, nie per E-Mail oder Chat.
