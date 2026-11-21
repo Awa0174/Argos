@@ -1211,6 +1211,7 @@ def main(argv=None):
     tresor_luecke = [n for n in tresor_luecke if n not in nachgebaut]
     blicke = holdout_blicke(tresor)
     aufgehoben = []                  # (Regel, Quelle): geerbte Sperren, die diesmal nicht mehr gelten
+    aufgehoben_eigen = []            # dasselbe fuer Regeln mit eigenem bestandenem Blick
     andere_fassung = []              # (Regel, Vergleich): Holdout bestanden, aber nicht mit der heutigen Variante
     for n, e in ergebnisse.items():
         alt_h = alt.get("regeln", {}).get(n, {}).get("holdout")
@@ -1259,7 +1260,7 @@ def main(argv=None):
                                                              HOLDOUT_GLEICHLAUF):
                     geerbt = alt_geerbt
                 elif alt_geerbt:
-                    aufgehoben.append((n, alt_geerbt["wie"]))
+                    aufgehoben_eigen.append((n, alt_geerbt["wie"]))
             holdout_eintragen(e, h, fassung, geerbt)
     behalten = [n for n in behalten if ergebnisse[n]["freigegeben"]]
 
@@ -1310,6 +1311,12 @@ def main(argv=None):
         sag("  Die Regel waehlt inzwischen eine Variante, die auf den Entwicklungsdaten nicht mehr so laeuft wie die "
             "Regel,")
         sag("  die im Holdout durchgefallen ist. Einen eigenen Blick in den Holdout hatte sie nie.")
+    if aufgehoben_eigen:
+        sag("\n  HINWEIS: Geerbte Sperre aufgehoben: "
+            + ", ".join(f'{n} (war gesperrt als "{quelle}")' for n, quelle in aufgehoben_eigen) + ".")
+        sag("  Die Regel waehlt wieder eine Variante, die nicht mehr so laeuft wie die durchgefallene Regel. Ihr "
+            "eigener Blick in den")
+        sag("  Holdout (bestanden) bleibt, wie er war. Einen zweiten Blick bekommt sie nicht.")
     if andere_fassung:
         anders = [n for n, f in andere_fassung if f.get("urteil") == "anders"]
         unklar = [n for n, f in andere_fassung if f.get("urteil") != "anders"]

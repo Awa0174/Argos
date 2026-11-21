@@ -2734,7 +2734,10 @@ class TestHoldoutTuer(unittest.TestCase):
         self.assertTrue(e["freigegeben"])
         self.assertNotIn("holdout_geerbt", e)
         self.assertTrue(e["urteil"].endswith(" | Holdout bestanden"))
-        self.assertIn(f'Geerbte Sperre aufgehoben: {x} (war gesperrt als "{self.NAME}")', "\n".join(rp.bericht))
+        text = "\n".join(rp.bericht)
+        self.assertIn(f'Geerbte Sperre aufgehoben: {x} (war gesperrt als "{self.NAME}")', text)
+        self.assertIn("Holdout (bestanden) bleibt, wie er war. Einen zweiten Blick bekommt sie nicht.", text)
+        self.assertNotIn("Einen eigenen Blick in den Holdout hatte sie nie", text)   # sie hatte ja einen
         # Lauf 3: wieder kurz=0, dann laesst sich der Tresor nicht lesen: Die Sperre haelt
         self.gesamt_lauf(regel([{"kurz": 0}]))
         (self.d / rp.TRESOR).unlink()
@@ -2765,6 +2768,15 @@ class TestHoldoutTuer(unittest.TestCase):
         e = {"urteil": "5/5 -> FREIGEGEBEN fuer Paper Trading"}
         rp.holdout_eintragen(e, {"bestanden": True}, {"urteil": "anders", "gleichlauf": 0.947})
         self.assertTrue(e["urteil"].endswith(f"{rp.FASSUNG_ANDERS} (Gleichlauf 0.947)"))
+        # Knapp unter der Grenze wird abgerundet, gerundet stuende dort die Grenze selbst (0,950)
+        self.freigabe(sharpe_test=0.6)
+        self.assertTrue(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")["bestanden"])
+        regel = rg.Regel(self.NAME, "Grundregel", "GLD", v.sma_strategie, [{"sma": 200}], {"sma": 200}, self.kurse)
+        spuren = rp.spuren_der_varianten(regel, v.teile_holdout(self.kurse, rp.HOLDOUT_ANTEIL)[0])
+        for g, gezeigt in ((0.9496, 0.949), (0.947, 0.947), (0.95, 0.95)):
+            with mock.patch.object(v, "gleichlauf", return_value=g):
+                f = rg.gepruefte_fassung(self.d / rp.TRESOR, self.NAME, spuren, {"sma": 200}, 0.95)
+            self.assertEqual(f, {"urteil": "anders" if g < 0.95 else "gleich", "gleichlauf": gezeigt})
 
     WARNUNG = "ACHTUNG: In diesem Ordner gab es noch keinen Gesamt-Lauf (die Freigabe-Liste f.json fehlt)."
 

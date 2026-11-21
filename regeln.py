@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -813,7 +814,10 @@ def gepruefte_fassung(tresor: Path, name: str, spuren, params: dict | None, schw
     g = v.gleichlauf(gewaehlt, geprueft)
     if g is None or (g >= schwelle and eintrag.get("nachgebaut")):
         return unklar
-    return {"urteil": "gleich" if g >= schwelle else "anders", "gleichlauf": round(float(g), 3)}
+    if g >= schwelle:
+        return {"urteil": "gleich", "gleichlauf": round(float(g), 3)}
+    # abgerundet: Gerundet stuende bei 0,9496 die Grenze 0,950 da, obwohl die Spur darunter liegt
+    return {"urteil": "anders", "gleichlauf": math.floor(round(float(g) * 1000, 6)) / 1000}
 
 
 def blicke_ohne_tresor(freigabe: dict, tresor: Path) -> list[str]:
