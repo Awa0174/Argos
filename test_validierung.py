@@ -1820,11 +1820,56 @@ class TestVorhersagen(unittest.TestCase):     # 18
                          ["SMA 200", "SPY ", "Seite 1 Seite 2 Ende"])
         self.assertEqual(self.g.pruefe_integritaet(), [])
 
+    def alte_zeilen(self, *strategien):
+        """Zeilen so, wie die Fassung vor Etappe 3 sie schrieb: strategie unbereinigt, in Anfuehrungszeichen,
+        wenn noetig. Rueckgabe: die Bytes der Datei."""
+        vorher = "start"
+        with open(self.g.datei, "w", encoding="utf-8", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=vh.FELDER, delimiter=";")
+            w.writeheader()
+            for nr, strategie in enumerate(strategien, start=1):
+                zeile = {"id": f"V{nr:05d}", "erstellt_utc": "2026-11-17T20:00:00", "strategie": strategie,
+                         "version": "1", "ticker": "SPY", "basis_datum": "2026-11-17", "basis_kurs": "100",
+                         "ziel_datum": "2026-12-17", "richtung": "1", "wahrscheinlichkeit": "", "kommentar": "",
+                         "vorher_hash": vorher}
+                zeile["hash"] = vorher = vh._hash(zeile)
+                w.writerow(zeile)
+        return self.g.datei.read_bytes()
+
+    def test_aeltere_zeilen_mit_crlf_oder_mehreren_zeilenenden_im_feld_lesen_wie_vorher(self):
+        """Fund der Pruefung der Reparaturen vom 21.11.2026: Ein \r\n im Feld kam ohne \r zurueck (falscher
+        Hinweis 'nachtraeglich veraendert'), und zwei Zeilenenden in einem Feld zerlegten die Zeile."""
+        self.alte_zeilen("SMA\r\n200", "a\nb\nc", "SMA\n\n200", "SMA200")
+        self.assertEqual(self.g.alle()["strategie"].tolist(), ["SMA\r\n200", "a\nb\nc", "SMA\n\n200", "SMA200"])
+        self.assertEqual(self.g.pruefe_integritaet(), [])
+
+    def test_halbe_zeile_schluckt_nie_die_naechste_ganze(self):
+        """Fund der Pruefung der Reparaturen vom 21.11.2026: Eine halbe Zeile, abgeschnitten in einem Feld mit
+        Anfuehrungszeichen, wurde mit der naechsten ganzen Zeile zusammengesetzt, wenn auch die eines hatte."""
+        roh = self.alte_zeilen("SMA200", 'Regel "Gold"', 'Regel "Silber"')
+        zeilen = roh.split(b"\r\n")
+        halb = zeilen[2][:zeilen[2].index(b"Gold")]                       # mitten im Feld abgeschnitten
+        self.g.datei.write_bytes(b"\r\n".join([zeilen[0], zeilen[1], halb, zeilen[3], b""]))
+        alle = self.g.alle()
+        self.assertEqual(alle["id"].tolist(), ["V00001", "V00003"])
+        self.assertEqual(alle["strategie"].tolist(), ["SMA200", 'Regel "Silber"'])
+        fehler = self.g.pruefe_integritaet()
+        self.assertTrue(any(f.startswith("Zeile 3") for f in fehler), fehler)
+
+    def test_eine_riesige_nummer_wird_nicht_immer_wieder_vergeben(self):
+        """Fund der Pruefung der Reparaturen vom 21.11.2026: Gelesen wurden hoechstens neun Ziffern. Nach einer
+        Zeile V999999999 bekam jede neue Vorhersage dieselbe Nummer V1000000000."""
+        self.speichere(+1)
+        with open(self.g.ausgang_datei, "a", encoding="utf-8") as f:
+            f.write("V999999999;2026-12-17T20:00:00;105;0.05;1\n")
+        erste = self.g.speichern("SMA200", "SPY", "2026-11-17", 100.0, "2027-01-15", 1, jetzt=self.jetzt)
+        zweite = self.g.speichern("SMA200", "SPY", "2026-11-17", 100.0, "2027-01-16", 1, jetzt=self.jetzt)
+        self.assertEqual((erste, zweite), ("V1000000000", "V1000000001"))
+
     def test_nummer_einer_halben_zeile_wird_nie_neu_vergeben(self):
         """Fund der Gegenpruefung zu Etappe 3: Die neue Nummer war 'Zahl der ganzen Zeilen + 1'. Zaehlte eine
         Zeile nicht mehr, bekam die naechste Vorhersage ihre Nummer und erbte ihren Ausgang."""
         self.speichere(+1)
-        ganz = self.g.datei.read_bytes()
         self.speichere(+1)
         kurse = {"SPY": pd.Series([100.0, 105.0], index=pd.to_datetime(["2026-11-17", "2026-12-17"]))}
         self.assertEqual(self.g.auswerten(kurse), 2)                        # V00002 hat schon einen Ausgang

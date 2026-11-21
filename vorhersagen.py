@@ -67,6 +67,14 @@ def _zerlegen(roh: bytes) -> list[str] | None:
         return None
 
 
+MAX_ZEILEN_IM_FELD = 20                              # so viele Zeilenenden darf ein Feld aelterer Dateien haben
+_ZEILENANFANG = re.compile(rb"(?:V\d+|id);")          # so beginnt eine Zeile (oder die Kopfzeile)
+
+
+def _ohne_cr(z: bytes) -> bytes:
+    return z[:-1] if z.endswith(b"\r") else z
+
+
 def _lesen(datei: Path, felder: list[str]) -> tuple[pd.DataFrame, list[str], bool]:
     """Die Datei Zeile fuer Zeile lesen. Rueckgabe: (die ganzen Zeilen als Tabelle mit Text-Spalten,
     die halben oder kaputten Zeilen mit Nummer, gibt es eine Kopfzeile?). Eine fehlende oder leere Datei
@@ -79,7 +87,8 @@ def _lesen(datei: Path, felder: list[str]) -> tuple[pd.DataFrame, list[str], boo
     roh = datei.read_bytes()
     if roh.startswith(b"\xef\xbb\xbf"):
         roh = roh[3:]
-    stuecke = [z[:-1] if z.endswith(b"\r") else z for z in roh.split(b"\n")]
+    roh_stuecke = roh.split(b"\n")                  # mit einem \r am Ende, falls die Zeile eins hatte
+    stuecke = [_ohne_cr(z) for z in roh_stuecke]
     zeilen, kaputt, kopf, i = [], [], False, 0
     while i < len(stuecke):
         nummer, stueck = i + 1, stuecke[i]
@@ -88,12 +97,19 @@ def _lesen(datei: Path, felder: list[str]) -> tuple[pd.DataFrame, list[str], boo
             continue
         werte = _zerlegen(stueck)
         if werte is not None and werte != felder and not _vollstaendig(werte, felder) \
-                and stueck.count(b'"') % 2 == 1 and i < len(stuecke):
-            # Ein Feld in Anfuehrungszeichen ueber zwei Zeilen (aeltere Dateien): nur wenn es zusammen eine
-            # ganze Zeile ergibt. Sonst bleibt es eine kaputte Zeile, und die naechste wird fuer sich gelesen.
-            zusammen = _zerlegen(stueck + b"\n" + stuecke[i])
-            if zusammen is not None and _vollstaendig(zusammen, felder):
-                werte, i = zusammen, i + 1
+                and stueck.count(b'"') % 2 == 1:
+            # Ein Feld in Anfuehrungszeichen ueber mehrere Zeilen (aeltere Dateien): Die Stuecke werden so
+            # zusammengesetzt, wie sie in der Datei stehen (auch mit \r\n im Feld), bis die Anfuehrungszeichen
+            # aufgehen. Uebernommen wird das nur, wenn es eine ganze Zeile ergibt. Ein Stueck, das wie der Anfang
+            # einer neuen Zeile aussieht, wird nie angehaengt: Sonst schluckte eine halbe Zeile die naechste ganze.
+            zusammen, j = roh_stuecke[i - 1], i
+            while j < len(stuecke) and j - i < MAX_ZEILEN_IM_FELD and not _ZEILENANFANG.match(stuecke[j]):
+                zusammen, j = zusammen + b"\n" + roh_stuecke[j], j + 1
+                if zusammen.count(b'"') % 2 == 0:
+                    ganz = _zerlegen(_ohne_cr(zusammen))
+                    if ganz is not None and _vollstaendig(ganz, felder):
+                        werte, i = ganz, j
+                    break
         if werte == felder:
             kopf = True
         elif werte is not None and _vollstaendig(werte, felder):
@@ -110,7 +126,7 @@ def _hoechste_nummer(*dateien: Path) -> int:
     hoechste = 0
     for datei in dateien:
         if datei.exists():
-            for treffer in re.finditer(rb"(?m)^(?:\xef\xbb\xbf)?V(\d{1,9})", datei.read_bytes()):
+            for treffer in re.finditer(rb"(?m)^(?:\xef\xbb\xbf)?V(\d+)", datei.read_bytes()):
                 hoechste = max(hoechste, int(treffer.group(1)))
     return hoechste
 
