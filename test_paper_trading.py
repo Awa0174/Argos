@@ -1116,6 +1116,8 @@ class TestPaperTrading(unittest.TestCase):
         self.assertTrue(pruefung["notaus_nicht_gespeichert"])
         self.assertIn("NOTAUS.txt liess sich nicht schreiben", pruefung["text"])
         self.assertIn("ACHTUNG: NOTAUS.txt liess sich nicht schreiben", text)
+        # Der Ordner bleibt liegen und stoppt auch den naechsten Lauf: Das sagt der Hinweis (Pruefung der Reparaturen)
+        self.assertIn("Was unter dem Namen schon liegt, bleibt und stoppt auch die naechsten Laeufe", pruefung["text"])
         self.assertNotIn("Verfalls-Check heute nicht moeglich", text)
         self.assertTrue(self._buch()[-1]["notaus"])                          # in diesem Lauf gilt er
         bericht = (pt.ORDNER / "abendbericht.txt").read_text(encoding="utf-8")
@@ -1144,7 +1146,7 @@ class TestPaperTrading(unittest.TestCase):
             _, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
         pruefung, = self._pruefung()
         self.assertTrue(pruefung["notaus_nicht_gespeichert"])
-        self.assertIn("Die Datei von vorher bleibt liegen und stoppt auch die naechsten Laeufe", pruefung["text"])
+        self.assertIn("Was unter dem Namen schon liegt, bleibt und stoppt auch die naechsten Laeufe", pruefung["text"])
         self.assertNotIn("Bitte NOTAUS.txt selbst anlegen", pruefung["text"])
         self.assertEqual(notaus.read_text(encoding="utf-8"), "von Hand\n")
 

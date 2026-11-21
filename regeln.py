@@ -816,8 +816,10 @@ def gepruefte_fassung(tresor: Path, name: str, spuren, params: dict | None, schw
         return unklar
     if g >= schwelle:
         return {"urteil": "gleich", "gleichlauf": round(float(g), 3)}
-    # abgerundet: Gerundet stuende bei 0,9496 die Grenze 0,950 da, obwohl die Spur darunter liegt
-    return {"urteil": "anders", "gleichlauf": math.floor(round(float(g) * 1000, 6)) / 1000}
+    # abgerundet: Gerundet stuende bei 0,9496 die Grenze 0,950 da, obwohl die Spur darunter liegt. Hoechstens
+    # eine Stelle unter der Grenze, auch wenn g nur um einen Rechenfehler darunter liegt
+    gezeigt = min(math.floor(round(float(g) * 1000, 6)), math.ceil(round(schwelle * 1000, 6)) - 1)
+    return {"urteil": "anders", "gleichlauf": gezeigt / 1000}
 
 
 def blicke_ohne_tresor(freigabe: dict, tresor: Path) -> list[str]:

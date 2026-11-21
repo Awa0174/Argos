@@ -825,7 +825,8 @@ def verfall_check(equity: pd.Series, kerzen: dict, risiko: RisikoManager) -> dic
     Rueckgabe: status und text fuer das Auftragsbuch. Ein Fehler in der Rechnung bricht den Abendlauf nicht
     ab: Er steht als status "fehler" im Ergebnis, und der Lauf schreibt danach sein Ende wie immer.
     Laesst sich nach einem echten Alarm NOTAUS.txt nicht schreiben, bleibt der Status "abschalten": Der Notaus
-    gilt dann in diesem Lauf, ist aber nicht gespeichert. Das steht im Text und im Abendbericht."""
+    gilt dann in diesem Lauf, ist aber nicht gespeichert. Lag unter dem Namen schon etwas (alte gesperrte Datei,
+    Ordner), bleibt das liegen und stoppt weiter. Beides steht im Text und im Abendbericht."""
     try:
         r = equity.pct_change().dropna()
         if len(r) < 60 or not kerzen:
@@ -844,9 +845,10 @@ def verfall_check(equity: pd.Series, kerzen: dict, risiko: RisikoManager) -> dic
         v.verfall_an_risiko_melden(ergebnis, risiko)
     except Exception as e:                                   # noqa: BLE001 - z. B. NOTAUS.txt gesperrt
         datei = getattr(risiko, "notaus_datei", None)
-        if datei is not None and Path(datei).is_file():      # eine aeltere Datei bleibt liegen und gilt weiter
-            hinweis = (f"NOTAUS.txt liess sich nicht schreiben ({type(e).__name__}: {e}). Die Datei von vorher "
-                       "bleibt liegen und stoppt auch die naechsten Laeufe, nur der neue Grund steht nicht darin")
+        # Dieselbe Frage wie beim Start jedes Laufs (RisikoManager): Liegt dort etwas, stoppt es weiter
+        if datei is not None and Path(datei).exists():
+            hinweis = (f"NOTAUS.txt liess sich nicht schreiben ({type(e).__name__}: {e}). Was unter dem Namen "
+                       "schon liegt, bleibt und stoppt auch die naechsten Laeufe, nur der neue Grund steht nicht darin")
         else:
             hinweis = (f"NOTAUS.txt liess sich nicht schreiben ({type(e).__name__}: {e}). Der Notaus gilt nur in "
                        "diesem Lauf und ist morgen nicht mehr da. Bitte NOTAUS.txt selbst anlegen")

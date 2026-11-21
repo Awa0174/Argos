@@ -2773,7 +2773,7 @@ class TestHoldoutTuer(unittest.TestCase):
         self.assertTrue(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")["bestanden"])
         regel = rg.Regel(self.NAME, "Grundregel", "GLD", v.sma_strategie, [{"sma": 200}], {"sma": 200}, self.kurse)
         spuren = rp.spuren_der_varianten(regel, v.teile_holdout(self.kurse, rp.HOLDOUT_ANTEIL)[0])
-        for g, gezeigt in ((0.9496, 0.949), (0.947, 0.947), (0.95, 0.95)):
+        for g, gezeigt in ((0.9496, 0.949), (0.947, 0.947), (0.95, 0.95), (0.9499999998, 0.949), (-0.3456, -0.346)):
             with mock.patch.object(v, "gleichlauf", return_value=g):
                 f = rg.gepruefte_fassung(self.d / rp.TRESOR, self.NAME, spuren, {"sma": 200}, 0.95)
             self.assertEqual(f, {"urteil": "anders" if g < 0.95 else "gleich", "gleichlauf": gezeigt})
