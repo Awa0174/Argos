@@ -64,6 +64,9 @@ mitten im Kauf mit Wiederanlauf, eigener Verkauf, der erst später wirkt, Trocke
 Orderfehlern, zwei eigene Positionen im selben Symbol, eigene Position in einem fremden Symbol, halbe letzte Zeile
 im Auftragsbuch, keine Kontodaten im Auftragsbuch, Probeorder.
 
+**Entschieden (Awa, 21.11.2026):** Drei Orderfehler in Folge lösen die Kaufsperre aus, keinen Notaus. Schließen
+und Stops bleiben möglich.
+
 **Offen:**
 - Kein Lauf gegen ein echtes MT5. Die Probeorder auf dem Demokonto zeigt, ob Antwort, Abgleich und Kosten so
   ankommen, wie der nachgebaute Broker annimmt.
@@ -73,4 +76,3 @@ im Auftragsbuch, keine Kontodaten im Auftragsbuch, Probeorder.
   Teilausführung überhaupt vorkommen kann.
 - Der Schlusskurs des Signals steht im Auftragsbuch je Symbol, die Auswertung „Bewegung vor dem Einstieg“ fehlt
   noch (Verbesserung 6).
-- Was drei Orderfehler in Folge auslösen sollen, entscheidet Awa (eingebaut ist die Kaufsperre).
