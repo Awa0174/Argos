@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import numpy as np
 import pandas as pd
 
 import regeln as rg
@@ -154,6 +155,113 @@ class TestStimmen(unittest.TestCase):
     def test_alte_daten_werden_erkannt(self):
         z = rg.stimmen_heute([self.regel], {}, heute=self.heute + pd.Timedelta(days=30))[0]
         self.assertIn("veraltet", z["fehler"])
+
+    def selten(self, daten, params):
+        """Entscheidet nur an jedem 15. Handelstag neu, dazwischen Luecken: Die letzte Entscheidung gilt weiter."""
+        g = v.sma_strategie({"GLD": daten["GLD"]}, {"sma": 200})
+        return g.where(pd.Series(range(len(g)), index=g.index) % 15 == 0)
+
+    def test_regel_mit_langen_pausen_gilt_abends_nicht_als_veraltet(self):
+        """Fund der dritten Gegenpruefung: Im Backtest gilt eine Luecke als "die letzte Entscheidung bleibt".
+        Der Abendlauf nahm aber den Tag der letzten ENTSCHEIDUNG als Stand der Daten: Eine Regel, die seltener
+        als alle fuenf Tage entscheidet, haette er an den meisten Abenden als veraltet behandelt."""
+        kurse = self.regel.daten
+        regel = rg.Regel("Selten (GLD)", "Grundregel", "GLD", self.selten, [{}], {}, kurse)
+        roh = self.selten(kurse, {})
+        self.assertTrue(pd.isna(roh["GLD"].iloc[-1]))                    # Vorbedingung: heute keine neue Entscheidung
+        letzte = roh["GLD"].dropna()
+        self.assertGreater((self.heute - letzte.index[-1]).days, rg.MAX_DATEN_ALTER_TAGE)
+        z = rg.stimmen_heute([regel], {}, heute=self.heute)[0]
+        self.assertEqual(z["fehler"], "")
+        self.assertEqual(z["gewicht"], float(letzte.iloc[-1]))           # die letzte Entscheidung gilt weiter ...
+        self.assertEqual(z["gewicht"], float(v.gewichte_fuellen(roh)["GLD"].iloc[-1]))   # ... wie im Backtest
+        self.assertEqual(z["datum"], self.heute)                         # Stand der Daten, nicht Tag der Entscheidung
+        # Sind die KURSE alt, ist die Stimme veraltet - egal, wann die Regel zuletzt entschieden hat
+        z = rg.stimmen_heute([regel], {}, heute=self.heute + pd.Timedelta(days=30))[0]
+        self.assertIn("Daten veraltet", z["fehler"])
+
+    def test_regel_die_noch_nie_entschieden_hat_stimmt_nicht_ab(self):
+        nie = rg.Regel("Nie (GLD)", "Grundregel", "GLD", lambda d, q: v.sma_strategie(d, {"sma": 200}) * np.nan,
+                       [{}], {}, self.regel.daten)
+        z = rg.stimmen_heute([nie], {}, heute=self.heute)[0]
+        self.assertIsNone(z["gewicht"])
+        self.assertIn("noch nie etwas entschieden", z["fehler"])
+
+    def test_markt_ohne_frischen_kurs_ist_veraltet_auch_wenn_der_kalender_weiterlaeuft(self):
+        """Zwei Maerkte auf einem gemeinsamen Kalender: Fuer den einen kommen seit Wochen keine Kurse mehr.
+        Seine Zeile ist veraltet, die des anderen nicht."""
+        kurse = demo_daten(["GLD", "SPY"], "2015-01-01", tage=800, seed=2)
+        kurse["SPY"] = kurse["SPY"].iloc[:-20]
+        heute = kurse["GLD"].index[-1]
+
+        def beide(daten, params):
+            return pd.DataFrame({m: 0.5 for m in ("GLD", "SPY")}, index=daten["GLD"].index)
+        korb = rg.Regel("Zwei", "Trend-Korb", "GLD", beide, [{}], {}, kurse, ziele=("GLD", "SPY"), voll=0.5)
+        gld, spy = rg.stimmen_heute([korb], {}, heute=heute)
+        self.assertEqual((gld["fehler"], gld["datum"]), ("", heute))
+        self.assertIn("Daten veraltet", spy["fehler"])
+        self.assertEqual(spy["datum"], kurse["SPY"].index[-1])
+
+    def test_stehengebliebener_hilfskurs_heisst_keine_stimme(self):
+        """Ein Kurs, den die Regel nur liest (hier der Dollar fuer ein Gold-Signal), bekommt keine neuen Tage
+        mehr. Frueher fiel das nur auf, wenn die Regel daraufhin zufaellig Luecken ausgab."""
+        kurse = demo_daten(["GLD", "DX-Y.NYB"], "2015-01-01", tage=800, seed=2)
+        heute = kurse["GLD"].index[-1]
+
+        def gold_mit_dollar(daten, params):
+            dollar = daten["DX-Y.NYB"]["Close"].reindex(daten["GLD"].index).ffill()     # friert still ein
+            return pd.DataFrame({"GLD": (dollar < dollar.rolling(50).mean()).astype(float)})
+        frisch = rg.Regel("Gold-Dollar", "Gold-Signale", "GLD", gold_mit_dollar, [{}], {}, kurse)
+        self.assertEqual(rg.stimmen_heute([frisch], {}, heute=heute)[0]["fehler"], "")
+        alt = dict(kurse)
+        alt["DX-Y.NYB"] = kurse["DX-Y.NYB"].iloc[:-15]
+        z = rg.stimmen_heute([rg.Regel("Gold-Dollar", "Gold-Signale", "GLD", gold_mit_dollar, [{}], {}, alt)],
+                             {}, heute=heute)[0]
+        self.assertIsNone(z["gewicht"])
+        self.assertIn("Daten veraltet (DX-Y.NYB: letzter Wert", z["fehler"])
+        # Luecken am Ende der Tabelle zaehlen nicht als Kurs (so sieht ein eingefrorener Wert nach lade_daten aus)
+        luecke = dict(kurse)
+        luecke["DX-Y.NYB"] = kurse["DX-Y.NYB"].copy()
+        luecke["DX-Y.NYB"].iloc[-15:] = np.nan
+        z = rg.stimmen_heute([rg.Regel("Gold-Dollar", "Gold-Signale", "GLD", gold_mit_dollar, [{}], {}, luecke)],
+                             {}, heute=heute)[0]
+        self.assertIn("Daten veraltet (DX-Y.NYB: am Ende fehlen Kurse (letzter Wert", z["fehler"])
+
+    def test_aufgefuellter_nachbarkurs_mit_luecke_am_ende_gibt_keine_stimme(self):
+        """Fund der kleinen Gegenpruefung: Der Lader der Gold-Signale fuellt einen fehlenden Nachbarkurs drei
+        Handelstage lang mit dem letzten bekannten Wert, danach steht 'kein Wert'. Fehlten dem Dollar die
+        letzten fuenf Handelstage, sah der letzte GEFUELLTE Tag frisch aus, das Signal 30 rechnete aus 'kein
+        Wert' ein festes 'raus', und der Abendlauf haette eine offene Gold-Position verkauft."""
+        import signale as sg
+        daten = sg.demo_daten(tage=1400, seed=3)
+        heute = daten[sg.GOLD].index[-1]
+        strategie, _gitter, standard, _ohne = sg.katalog()["30 Cross-Asset"]
+        frisch = rg.Regel("30 Cross-Asset", "Gold-Signale", sg.GOLD, strategie, [standard], standard, daten)
+        z = rg.stimmen_heute([frisch], {}, heute=heute)[0]
+        self.assertEqual((z["fehler"], z["gewicht"]), ("", 1.0))                 # Vorbedingung: mit allen Kursen "rein"
+        # Dem Dollar fehlen die letzten fuenf Handelstage. Der Lader macht daraus: drei Tage aufgefuellt, zwei leer.
+        gold = daten[sg.GOLD]
+        luecke = dict(daten)
+        luecke[sg.DOLLAR] = daten[sg.DOLLAR].iloc[:-5].reindex(gold.index).ffill(limit=3)    # wie signale.lade_daten
+        self.assertEqual(int(luecke[sg.DOLLAR]["Close"].isna().sum()), 2)
+        gefuellt = rg.letzter_kurs(luecke, sg.DOLLAR)
+        self.assertLessEqual((heute - gefuellt).days, rg.MAX_DATEN_ALTER_TAGE)   # sieht nach dem Alter frisch aus
+        self.assertEqual(float(strategie(luecke, standard)[sg.GOLD].iloc[-1]), 0.0)          # das stille "raus"
+        regel = rg.Regel("30 Cross-Asset", "Gold-Signale", sg.GOLD, strategie, [standard], standard, luecke)
+        z = rg.stimmen_heute([regel], {}, heute=heute)[0]
+        self.assertIsNone(z["gewicht"])                          # keine Stimme: fuer den Abendlauf "unklar"
+        self.assertEqual(z["fehler"], f"Daten veraltet ({sg.DOLLAR}: am Ende fehlen Kurse (letzter Wert "
+                                      f"{gefuellt.date()}, Tabelle bis {heute.date()}))")
+        liste = {"regeln": {"30 Cross-Asset": {"freigegeben": True, "ziel": sg.GOLD, "mt5": "XAUUSD",
+                                               "handelbar": True, "params": standard}}}
+        z = rg.stimmen_heute([regel], liste, heute=heute)[0]
+        e = rg.entscheiden([z], ["XAUUSD"], rg.erwartete_regeln(liste))["XAUUSD"]
+        self.assertIsNone(e.investiert)                          # unklar: nichts kaufen, nichts verkaufen
+        # Eine kurze Luecke, die der Lader ganz fuellt, bleibt erlaubt (hoechstens drei Handelstage alt)
+        kurz = dict(daten)
+        kurz[sg.DOLLAR] = daten[sg.DOLLAR].iloc[:-3].reindex(gold.index).ffill(limit=3)
+        self.assertEqual(rg.stimmen_heute([rg.Regel("30 Cross-Asset", "Gold-Signale", sg.GOLD, strategie,
+                                                    [standard], standard, kurz)], {}, heute=heute)[0]["fehler"], "")
 
     def test_protokoll(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1480,6 +1588,39 @@ class TestPruefen(unittest.TestCase):
         self.assertTrue(any("liest beim Rechnen die Datei" in z and "merkmal.csv" in z for z in rp.bericht),
                         rp.bericht[-6:])
 
+    def test_fertiges_merkmal_als_tabelle_in_daten_bekommt_einen_hinweis(self):
+        # Fund der kleinen Gegenpruefung (20.11.2026), ehrlich festgehalten: Liegt ein fertig gerechnetes Merkmal
+        # als eigene Tabelle in 'daten', schneidet der Check sie nur am Stichtag ab. Der Wert fuer den Tag bleibt
+        # derselbe, auch wenn er die Zukunft kennt. Erkennen kann das nur ein Bau-Check. Die Pruefung sagt
+        # deshalb wenigstens dazu, welche Tabellen sie nur gekuerzt hat.
+        kurse = demo_daten(["GLD"], "2005-01-03", tage=3000, seed=4)
+        close = kurse["GLD"]["Close"]
+        merkmal = pd.DataFrame({"wert": close.shift(-3) / close - 1})        # die Rendite der NAECHSTEN drei Tage
+
+        def strategie(daten, params):
+            index = daten["GLD"].index
+            return pd.DataFrame({"GLD": (daten["merkmal"]["wert"].reindex(index) > 0).astype(float)}, index=index)
+        r = rg.Regel("Merkmal in daten", "Test", "GLD", strategie, [{}], {}, {**kurse, "merkmal": merkmal},
+                     lookahead_stichproben=20)
+        self.assertEqual(rp.zusatz_tabellen(r), ["merkmal"])
+        self.assertEqual(v.pruefe_lookahead(r.strategie, r.daten, {}, stichproben=20), [])   # der Check sieht nichts
+        self.assertEqual(v.fertige_daten(r.strategie), [])                   # und der Melder schaut nicht in 'daten'
+        rp.bericht.clear()
+        e = rp.pruefe(r, v.Versuchsbuch(), 10)
+        self.assertIn("werte", e)                                            # die Regel wird ganz normal geprueft
+        self.assertTrue(any("Hinweis: Neben Kursen liest die Regel auch 'merkmal'" in z for z in rp.bericht),
+                        rp.bericht[:8])
+        self.assertTrue(any("sieht nur ein Bau-Check" in z for z in rp.bericht))
+        # Das einzige, woran so ein Fehler noch auffaellt: Das Ergebnis ist zu schoen, um wahr zu sein
+        self.assertGreater(e["werte"]["sharpe_oos"], rp.SHARPE_ZU_SCHOEN)
+        self.assertTrue(any("WARNUNG: Ein Sharpe von" in z and "zu schoen, um wahr zu sein" in z for z in rp.bericht))
+        # Eine Regel, die nur Kurse liest, bekommt den Hinweis nicht, und eine mit normalem Sharpe keine Warnung
+        grundregel = rg._grundregel(True)[0][0]
+        self.assertEqual(rp.zusatz_tabellen(grundregel), [])
+        rp.bericht.clear()
+        rp.pruefe(grundregel, v.Versuchsbuch(), 10)
+        self.assertFalse(any("Neben Kursen" in z or "zu schoen" in z for z in rp.bericht))
+
     def test_bau_check_findet_merkmal_das_die_zukunft_kennt(self):
         e = rp.pruefe(self._regel_mit_fertigem_merkmal(kennt_zukunft=True, mit_bau_check=True), v.Versuchsbuch(), 10)
         self.assertEqual(e["urteil"], "durchgefallen: Blick in die Zukunft")
@@ -1515,6 +1656,138 @@ class TestPruefen(unittest.TestCase):
             self.assertGreater(len(regel.bau_check()), 0)        # der Bau-Check findet es
         finally:
             mst_start.lade, ms.revisions_signal = alt, echt
+
+
+def mit_zweitem_filter(daten, params):
+    """Eine andere Idee als SMA 200: im langen Aufwaertstrend nur kaufen, wenn der Kurs unter seinen kurzen
+    Durchschnitt gefallen ist. Mit kurz=0 ist dieser zweite Filter aus, und es bleibt SMA 200 uebrig."""
+    trend = v.sma_strategie(daten, {"sma": 200})
+    if not params["kurz"]:
+        return trend * params.get("einsatz", 1.0)
+    return trend * (1.0 - v.sma_strategie(daten, {"sma": params["kurz"]}))
+
+
+class TestWetteVergleichen(unittest.TestCase):
+    """Was als dieselbe Wette gilt (regeln.wette_vergleichen), an Spuren aus Zufallszahlen."""
+    S = 0.95
+
+    def setUp(self):
+        zufall = np.random.default_rng(7)
+        tage = pd.bdate_range("2005-01-03", periods=1500)
+        self.roh = {k: pd.Series(zufall.normal(0, 0.01, len(tage)), index=tage) for k in "ABCDE"}
+        self.rauschen = pd.Series(zufall.normal(0, 0.0005, len(tage)), index=tage)
+
+    def spur(self, k, fast=False):
+        """Die Spur der Reihe k. fast=True: dieselbe Wette mit etwas Rauschen (Gleichlauf ueber 0,99)."""
+        return v.wochen_spur(self.roh[k] + (self.rauschen if fast else 0.0))
+
+    def eintrag(self, geprueft, familie, **mehr):
+        return {"strategie": "Alt", "params": {"x": geprueft},
+                "spuren": {json.dumps({"x": k}): self.spur(k) for k in familie}, **mehr}
+
+    def urteil(self, gewaehlt, familie, eintrag):
+        spuren = {json.dumps({"y": k}): self.spur(k, fast=True) for k in familie}
+        return rg.wette_vergleichen(spuren, None if gewaehlt is None else {"y": gewaehlt}, eintrag, self.S)[0]
+
+    def test_gewaehlte_variante_wie_die_gepruefte(self):
+        alt = self.eintrag("A", "AC")
+        self.assertEqual(self.urteil("A", "AB", alt), "gleich")
+        urteil, g = rg.wette_vergleichen({json.dumps({"y": 1}): self.spur("A", fast=True)}, {"y": 1}, alt, self.S)
+        self.assertEqual(urteil, "gleich")
+        self.assertGreater(g, 0.99)
+
+    def test_einzelne_aehnliche_variante_macht_noch_keine_gleiche_wette(self):
+        alt = self.eintrag("C", "ACE")               # geprueft wurde C; A ist nur eine Variante im Gitter
+        self.assertEqual(self.urteil("B", "ABD", alt), "anders")     # gewaehlt ist etwas ganz anderes
+        self.assertEqual(self.urteil("A", "ABD", alt), "anders")     # gewaehlt wie eine NICHT gepruefte Variante
+        self.assertEqual(self.urteil("C", "ABC", alt), "gleich")     # gewaehlt wie die gepruefte
+
+    def test_dieselbe_familie_zaehlt_auch_mit_anderer_gewaehlter_variante(self):
+        alt = self.eintrag("C", "ACE")
+        self.assertEqual(self.urteil("A", "ACE", alt), "gleich")     # dieselbe Regel, neuer Name, andere Wahl
+        self.assertEqual(self.urteil("A", "A", alt), "gleich")       # ein Ausschnitt: nur noch eine Variante
+        self.assertEqual(self.urteil("E", "AE", alt), "gleich")
+        self.assertEqual(self.urteil("A", "ACEB", alt), "gleich")    # erweitert, aber eine alte Variante gewaehlt
+        self.assertEqual(self.urteil("B", "ACEB", alt), "anders")    # erweitert und die NEUE Variante gewaehlt
+
+    def test_unbekannte_variante_zaehlt_vorsichtshalber_wie_jede(self):
+        alt = self.eintrag("C", "ACE")
+        self.assertEqual(self.urteil(None, "ABD", alt), "anders")    # keine laeuft wie die gepruefte C
+        self.assertEqual(self.urteil(None, "CBD", alt), "gleich")    # eine laeuft wie C: koennte die gewaehlte sein
+        unsicher = self.eintrag("C", "ACE", variante_unsicher=True)  # nachgebaut, gepruefte Variante unbekannt
+        self.assertEqual(self.urteil("A", "ABD", unsicher), "gleich")
+        self.assertEqual(self.urteil("B", "ABD", unsicher), "anders")
+        nur_eine = {"strategie": "Alt", "params": {"x": "?"}, "spur": self.spur("A")}    # Eintrag mit EINER Spur
+        self.assertEqual(self.urteil("A", "AB", nur_eine), "gleich")
+        self.assertEqual(self.urteil("B", "AB", nur_eine), "anders")
+
+    def test_varianten_die_nie_etwas_tun_zaehlen_nicht(self):
+        nie = v.wochen_spur(self.roh["A"] * 0.0)
+        alt = self.eintrag("C", "AC")
+        alt["spuren"]['{"x": "nie"}'] = nie
+        spuren = {'{"y": "A"}': self.spur("A", fast=True), '{"y": "C"}': self.spur("C", fast=True), '{"y": 0}': nie}
+        self.assertEqual(rg.wette_vergleichen(spuren, {"y": "A"}, alt, self.S)[0], "gleich")     # dieselbe Familie
+        self.assertEqual(rg.wette_vergleichen({'{"y": 0}': nie}, {"y": 0}, alt, self.S), ("unklar", None))
+
+    def spaet(self, k, ab):
+        """Die Spur der Reihe k, wenn ihre Kurse erst ab dem Tag 'ab' da sind: dieselbe Wette, spaeter begonnen.
+        Ab Tag 900 bleiben 120 Wochen (vergleichbar), ab Tag 1100 nur 80 (zu wenig fuer einen Vergleich)."""
+        return v.wochen_spur((self.roh[k] + self.rauschen).iloc[ab:])
+
+    def test_spaetere_kurse_machen_aus_derselben_regel_keine_andere(self):
+        """Fund der kleinen Gegenpruefung (20.11.2026): Fingen die Kurse einer Regel spaeter an, hatten nur ihre
+        schnellen Varianten genug gemeinsame Wochen. Die langsamen zaehlten als 'haben keinen Partner', und
+        dieselbe Regel unter neuem Namen galt als 'anders', sobald sie eine andere Variante gewaehlt hatte."""
+        alt = self.eintrag("C", "ACE")               # geprueft wurde C
+        spuren = {'{"y": "A"}': self.spaet("A", 900), '{"y": "C"}': self.spaet("C", 1100),
+                  '{"y": "E"}': self.spaet("E", 1100)}
+        # Vorbedingungen: Die schnelle Variante A ist vergleichbar und laeuft wie A von damals, C und E nicht
+        self.assertGreater(v.gleichlauf(spuren['{"y": "A"}'], self.spur("A")), 0.99)
+        self.assertLess(v.gleichlauf(spuren['{"y": "A"}'], self.spur("C")), 0.5)
+        for k in "CE":
+            for damals in "ACE":
+                self.assertIsNone(v.gleichlauf(spuren[json.dumps({"y": k})], self.spur(damals)))
+        for gewaehlt in "ACE":                       # egal, welche Variante der Walk-Forward gerade waehlt
+            self.assertEqual(rg.wette_vergleichen(spuren, {"y": gewaehlt}, alt, self.S), ("unklar", None))
+        # Dasselbe von der anderen Seite: Der ERSTE Blick hatte die spaeten Kurse, die neue Regel hat alle
+        spaeter_blick = {"strategie": "Alt", "params": {"x": "A"},
+                         "spuren": {'{"x": "A"}': self.spaet("A", 900), '{"x": "C"}': self.spaet("C", 1100)}}
+        self.assertEqual(self.urteil("A", "AC", spaeter_blick), "gleich")    # gewaehlt wie die gepruefte
+        self.assertEqual(self.urteil("C", "AC", spaeter_blick), "unklar")    # die langsame gewaehlt
+        # Eine geerbte Sperre haelt, solange es unklar ist: Aufgehoben wird sie nur bei "anders"
+        ordner = tempfile.TemporaryDirectory()
+        self.addCleanup(ordner.cleanup)
+        tresor = Path(ordner.name) / "tresor.json"
+        tresor.write_text(json.dumps([{**alt, "ergebnis": {"tuer": rg.TUER, "bestanden": False}}]), encoding="utf-8")
+        self.assertTrue(rg.geerbte_sperre_haelt(tresor, "Alt", spuren, {"y": "A"}, self.S))
+
+    def test_eine_kurze_spur_im_alten_blick_sperrt_nicht_jede_andere_regel(self):
+        """Die Kehrseite: 'unklar' darf nicht schon deshalb gelten, weil IRGENDEIN Paar nicht vergleichbar ist.
+        Sonst hielte ein einziger Blick, in dessen Gitter eine Variante erst spaet etwas tut, die Tuer fuer
+        alle anderen Regeln desselben Marktes zu."""
+        alt = self.eintrag("A", "A")                 # geprueft wurde A ...
+        alt["spuren"]['{"x": "E"}'] = self.spaet("E", 1100)      # ... im Gitter steht noch E mit kurzer Spur
+        self.assertIsNone(v.gleichlauf(self.spur("B", fast=True), alt["spuren"]['{"x": "E"}']))    # Vorbedingung
+        # Eine wirklich andere Regel: Ihre gewaehlte Variante B ist mit der geprueften vergleichbar, laeuft
+        # anders, und kein Paar laeuft fast gleich. Dass sich B mit E nicht vergleichen laesst, zaehlt nicht
+        self.assertEqual(self.urteil("B", "BD", alt), "anders")
+        self.assertEqual(self.urteil("D", "BD", alt), "anders")
+        # Mit einem Anhaltspunkt (eine ihrer Varianten laeuft wie A von damals) laesst es sich nicht ausschliessen
+        self.assertEqual(self.urteil("B", "AB", alt), "unklar")
+        # Sind alle Paare vergleichbar, bleibt dieselbe Regel "anders" (eine einzelne aehnliche Variante)
+        self.assertEqual(self.urteil("B", "AB", self.eintrag("A", "AE")), "anders")
+        # Hat gerade die GEPRUEFTE Variante die kurze Spur, laesst sich ueber keine Regel etwas sagen
+        alt["params"] = {"x": "E"}
+        self.assertEqual(self.urteil("B", "BD", alt), "unklar")
+
+    def test_ohne_gemeinsame_zeit_ist_es_unklar(self):
+        spaet = pd.Series(0.01, index=pd.bdate_range("2012-01-02", periods=600)).mul(
+            np.random.default_rng(1).normal(0, 1, 600))
+        alt = self.eintrag("A", "AC")
+        self.assertEqual(rg.wette_vergleichen({"{}": v.wochen_spur(spaet)}, {}, alt, self.S), ("unklar", None))
+        self.assertEqual(rg.wette_vergleichen(None, None, alt, self.S), ("unklar", None))
+        self.assertEqual(rg.wette_vergleichen({"{}": self.spur("A")}, {}, {"strategie": "Alt"}, self.S),
+                         ("unklar", None))           # ein Eintrag ganz ohne Spuren
 
 
 class TestHoldoutTuer(unittest.TestCase):
@@ -1584,6 +1857,37 @@ class TestHoldoutTuer(unittest.TestCase):
         self.assertFalse(e["freigegeben"])
         self.assertIn("Holdout NICHT bestanden", e["urteil"])
         self.assertNotIn("FREIGEGEBEN", e["urteil"])
+
+    def test_uebungsregel_erfaehrt_dass_sie_nach_dem_durchfallen_weiter_uebt(self):
+        """Fund der dritten Gegenpruefung: Fuer die Uebungsregel stand an der Tuer "bleibt gesperrt", obwohl
+        sie nach einem Durchfallen weiter mit Spielgeld handelt (regeln.UEBUNGSREGELN)."""
+        self.freigabe(sharpe_test=1.4)                           # noetig 0,70: Die Regel faellt durch
+        vorher = []                                              # was VOR der Bestaetigung an der Tuer steht
+
+        def tippen(frage):
+            vorher.extend(rp.bericht)
+            return "OEFFNEN"
+        with mock.patch.object(rg, "UEBUNGSREGELN", {self.NAME}):
+            h = rp.holdout_oeffnen(self.NAME, eingabe=tippen)
+            danach = "\n".join(rp.bericht[len(vorher):])
+            self.assertFalse(h["bestanden"])
+            self.assertIn("Uebungsregel: Faellt sie durch", "\n".join(vorher))
+            self.assertIn("handelt deshalb weiter", "\n".join(vorher))
+            self.assertIn("als Uebung, nicht als gepruefte Regel", danach)
+            self.assertNotIn("bleibt gesperrt. Im Schattenbetrieb", danach)
+            self.assertFalse(self.gespeichert()["freigegeben"])              # die Freigabe ist trotzdem weg
+            # und die Regel-Zentrale sieht es genauso: keine gepruefte Regel mehr, nur noch Uebung
+            stimme = rg.stimmen_heute(rg.sammeln()[0], rg.freigabe_laden(self.d / "f.json"),
+                                      heute=self.kurse["GLD"].index[-1])[0]
+            self.assertEqual((stimme["geprueft"], stimme["uebung"], stimme["freigegeben"]), (False, True, True))
+
+    def test_gewoehnliche_regel_bekommt_keinen_uebungs_hinweis(self):
+        self.freigabe(sharpe_test=1.4)
+        self.assertNotIn(self.NAME, rg.UEBUNGSREGELN)
+        self.assertFalse(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")["bestanden"])
+        text = "\n".join(rp.bericht)
+        self.assertNotIn("Uebungsregel", text)
+        self.assertIn("verliert ihre Freigabe und bleibt gesperrt", text)
 
     def test_negativer_sharpe_faellt_immer_durch(self):
         self.regeln_setzen(seed=7)                               # hier ist der Sharpe im Holdout leicht negativ
@@ -1790,16 +2094,20 @@ class TestHoldoutTuer(unittest.TestCase):
             rp.MIN_PUNKTE = alt_min
         self.assertFalse(inhalt["regeln"][self.NAME]["freigegeben"])
 
-    def andere_regel(self, name, strategie=v.sma_strategie, params=None):
-        """Auf denselben Kursen eine Regel mit anderem Namen laden lassen und als freigegeben eintragen."""
+    def andere_regel(self, name, strategie=v.sma_strategie, params=None, kurse=None, ziel="GLD", gitter=None,
+                     sharpe_test=0.6):
+        """Eine Regel mit anderem Namen laden lassen und als freigegeben eintragen. Ohne weitere Angaben:
+        dieselben Kurse, derselbe Markt, genau eine Variante. Rueckgabe: die Regel."""
         params = params or {"sma": 200}
-        regel = rg.Regel(name, "Grundregel", "GLD", strategie, [params], params, self.kurse)
+        kurse = kurse if kurse is not None else self.kurse
+        regel = rg.Regel(name, "Grundregel", ziel, strategie, gitter or [params], params, kurse)
         rg.sammeln = lambda demo=False, nur=None: ([regel], [])
         inhalt = json.loads((self.d / "f.json").read_text(encoding="utf-8"))
-        inhalt["regeln"][name] = {"bereich": "Grundregel", "ziel": "GLD", "mt5": "XAUUSD", "freigegeben": True,
+        inhalt["regeln"][name] = {"bereich": "Grundregel", "ziel": ziel, "mt5": "XAUUSD", "freigegeben": True,
                                   "punkte": 5, "urteil": "5/5 -> FREIGEGEBEN fuer Paper Trading", "params": params,
-                                  "werte": {"sharpe_oos": 0.6}}
+                                  "werte": {"sharpe_oos": sharpe_test}}
         (self.d / "f.json").write_text(json.dumps(inhalt), encoding="utf-8")
+        return regel
 
     def test_dieselbe_regel_unter_anderem_namen_bekommt_keinen_zweiten_blick(self):
         """Fund der zweiten Gegenpruefung: Die Sperre 'nur einmal' hing nur am Namen. Dieselbe Funktion mit
@@ -1807,10 +2115,13 @@ class TestHoldoutTuer(unittest.TestCase):
         oeffnen = dict(eingabe=lambda frage: "OEFFNEN")
         self.freigabe(sharpe_test=1.4)
         self.assertFalse(rp.holdout_oeffnen(self.NAME, **oeffnen)["bestanden"])
-        spur = v.HoldoutTresor(self.d / rp.TRESOR).bisherige_blicke()[0]["spur"]
+        blick = v.HoldoutTresor(self.d / rp.TRESOR).bisherige_blicke()[0]
+        self.assertEqual(list(blick["spuren"]), ['{"sma": 200}'])    # je Variante der Regel eine Spur
+        spur = blick["spuren"]['{"sma": 200}']
         self.assertEqual(spur["ab"], "2005-01-07")               # der Tresor merkt sich, was die Regel tut
         self.assertGreater(len(spur["wochen"].split(",")), 400)
-        self.assertNotIn("spur", self.gespeichert()["holdout"])  # ... die Freigabe-Liste bleibt schlank
+        self.assertEqual(blick["maerkte"], ["GLD"])
+        self.assertNotIn("spuren", self.gespeichert()["holdout"])    # ... die Freigabe-Liste bleibt schlank
 
         self.andere_regel("SMA 200 (Gold)")
         self.assertIsNone(rp.holdout_oeffnen("SMA 200 (Gold)", **oeffnen))
@@ -1858,11 +2169,464 @@ class TestHoldoutTuer(unittest.TestCase):
         rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")
         tresor = self.d / rp.TRESOR
         eintraege = json.loads(tresor.read_text(encoding="utf-8"))
-        spur = eintraege[0].pop("spur")              # so sah ein Eintrag vor dem 20.11.2026 aus
+        spuren = eintraege[0].pop("spuren")          # so sah ein Eintrag vor dem 20.11.2026 aus
+        eintraege[0].pop("maerkte")
         tresor.write_text(json.dumps(eintraege), encoding="utf-8")
-        self.assertIsNone(rg.aehnlicher_blick(tresor, "SMA 200 (Gold)", spur, rp.HOLDOUT_GLEICHLAUF))
+        self.assertIsNone(rg.aehnlicher_blick(tresor, "SMA 200 (Gold)", spuren, rp.HOLDOUT_GLEICHLAUF))
         self.assertIsNone(rg.aehnlicher_blick(tresor, "SMA 200 (Gold)", None, rp.HOLDOUT_GLEICHLAUF))
         self.assertIn(self.NAME, rp.holdout_blicke(tresor))      # die Sperre ueber den Namen gilt weiter
+        # Ob eine andere Regel dieselbe Wette ist, laesst sich bei so einem Eintrag nicht sagen: Die Tuer bleibt zu
+        self.andere_regel("SMA 200 (Gold)")
+        self.assertIsNone(rp.holdout_oeffnen("SMA 200 (Gold)", eingabe=lambda frage: "OEFFNEN"))
+        self.assertIn("laesst sich nicht pruefen", " ".join(rp.bericht))
+        # Ein Eintrag aus den ersten Stunden des 20.11.2026 hat genau EINE Spur: Die zaehlt weiter
+        eintraege[0]["spur"] = spuren['{"sma": 200}']
+        tresor.write_text(json.dumps(eintraege), encoding="utf-8")
+        doppelt = rg.aehnlicher_blick(tresor, "SMA 200 (Gold)", spuren, rp.HOLDOUT_GLEICHLAUF)
+        self.assertEqual((doppelt[0]["strategie"], round(doppelt[1], 6)), (self.NAME, 1.0))
+
+    def drei_varianten(self):
+        """Die Regel so laden lassen, wie die Regel-Zentrale sie wirklich baut: mit drei Varianten im Gitter."""
+        gitter = v.parameter_gitter(sma=[150, 200, 250])
+        regel = rg.Regel(self.NAME, "Grundregel", "GLD", v.sma_strategie, gitter, {"sma": 200}, self.kurse)
+        rg.sammeln = lambda demo=False, nur=None: ([regel], [])
+        return regel
+
+    def gleichlauf_vorher(self, kurse_a, params_a, kurse_b, params_b):
+        """So verglich die Tuer bis zur dritten Gegenpruefung: EINE Spur je Regel, nach Kosten, mit Anlauf."""
+        def spur(kurse, params):
+            entw, _ = v.teile_holdout(kurse, rp.HOLDOUT_ANTEIL)
+            r = v.simuliere(entw, v.sma_strategie(entw, params), rp.KOSTEN).renditen
+            return (1 + r).resample("W-FRI").prod() - 1
+        a, b = spur(kurse_a, params_a), spur(kurse_b, params_b)
+        gemeinsam = a.index.intersection(b.index)
+        return float(a.loc[gemeinsam].corr(b.loc[gemeinsam]))
+
+    def test_andere_variante_derselben_regel_bekommt_keinen_zweiten_blick(self):
+        """Fund der dritten Gegenpruefung: Der Tresor merkte sich nur die Spur der Variante, die gerade
+        gewaehlt war. Waehlte der Walk-Forward spaeter eine andere (nach einem Jahr neuer Daten kommt das oft
+        vor), bekam dieselbe Regel unter einem neuen Namen einen zweiten Blick: SMA 150 und SMA 200 laufen
+        nicht gleich genug. Unter dem alten Namen waere sie gesperrt geblieben."""
+        oeffnen = dict(eingabe=lambda frage: "OEFFNEN")
+        self.drei_varianten()
+        self.freigabe(sharpe_test=1.4)
+        self.assertFalse(rp.holdout_oeffnen(self.NAME, **oeffnen)["bestanden"])
+        blick = v.HoldoutTresor(self.d / rp.TRESOR).bisherige_blicke()[0]
+        self.assertEqual(sorted(blick["spuren"]), ['{"sma": 150}', '{"sma": 200}', '{"sma": 250}'])
+        # Vorbedingung: Nach der alten Rechnung waere die Variante 150 eine andere Wette gewesen
+        self.assertLess(self.gleichlauf_vorher(self.kurse, {"sma": 200}, self.kurse, {"sma": 150}),
+                        rp.HOLDOUT_GLEICHLAUF)
+        kopie = "SMA 200 (Gold, Variante 150)"       # der Name passt zur Hypothese "SMA 200", gehandelt wird 150
+        self.andere_regel(kopie, params={"sma": 150})
+        self.assertIsNone(rp.holdout_oeffnen(kopie, **oeffnen))
+        text = " ".join(rp.bericht)
+        self.assertIn('fuer die Regel "SMA 200 (GLD)" geoeffnet (nicht bestanden)', text)
+        self.assertIn("fast genauso wie eine Variante von damals", text)
+        self.assertEqual(len(v.HoldoutTresor(self.d / rp.TRESOR).bisherige_blicke()), 1)
+        # Der Gesamt-Lauf vererbt die Sperre genauso: Sonst duerfte die umbenannte Regel weiter handeln
+        alt_min, rp.MIN_PUNKTE = rp.MIN_PUNKTE, 0
+        try:
+            e = rp.main(["--zufall", "10"])["regeln"][kopie]
+        finally:
+            rp.MIN_PUNKTE = alt_min
+        self.assertFalse(e["freigegeben"])
+        self.assertIn('Holdout NICHT bestanden (als "SMA 200 (GLD)"): gesperrt', e["urteil"])
+        self.assertEqual((e["holdout"]["wie"], e["holdout"]["gleichlauf"]), (self.NAME, 1.0))
+
+    def test_kleiner_einsatz_ist_dieselbe_wette(self):
+        """Fund der dritten Gegenpruefung: Dieselbe Regel mit einem Zweihundertstel des Einsatzes bekam einen
+        zweiten Blick. Die Spur stand in ganzen Basispunkten nach Kosten, und bei so kleinem Einsatz blieben
+        fast nur die festen Gebuehren uebrig."""
+        oeffnen = dict(eingabe=lambda frage: "OEFFNEN")
+        self.freigabe(sharpe_test=1.4)
+        self.assertFalse(rp.holdout_oeffnen(self.NAME, **oeffnen)["bestanden"])
+
+        def winzig(daten, params):
+            return v.sma_strategie(daten, params) * 0.005
+        self.andere_regel("SMA 200 winzig (GLD)", strategie=winzig)
+        self.assertIsNone(rp.holdout_oeffnen("SMA 200 winzig (GLD)", **oeffnen))
+        self.assertIn("Gleichlauf der Wochenrenditen 1.00", " ".join(rp.bericht))
+
+    def test_spaeter_beginnende_kurse_oeffnen_keinen_zweiten_blick(self):
+        """Fund der dritten Gegenpruefung: Dieselbe Regel mit denselben Parametern bekam einen zweiten Blick,
+        wenn ihre Kurse nur spaeter anfingen. Die 200 Tage Anlauf (noch kein Durchschnitt, also kein Handel)
+        zaehlten in der Spur mit und drueckten den Gleichlauf unter die Grenze. Fingen die Kurse so spaet an,
+        dass es keine zwei gemeinsamen Jahre mehr gab, ging die Tuer ohne Vergleich auf."""
+        oeffnen = dict(eingabe=lambda frage: "OEFFNEN")
+        self.freigabe(sharpe_test=1.4)
+        self.assertFalse(rp.holdout_oeffnen(self.NAME, **oeffnen)["bestanden"])
+        tresor = self.d / rp.TRESOR
+
+        # 1000 Handelstage spaeter: Es bleiben genug gemeinsame Wochen, und ab dem ersten Handel ist es dieselbe Spur
+        spaeter = {"GLD": self.kurse["GLD"].iloc[1000:]}
+        self.assertLess(self.gleichlauf_vorher(self.kurse, {"sma": 200}, spaeter, {"sma": 200}),
+                        rp.HOLDOUT_GLEICHLAUF)               # vorher: "andere Wette"
+        self.andere_regel("SMA 200 (Gold ab 2008)", kurse=spaeter)
+        self.assertIsNone(rp.holdout_oeffnen("SMA 200 (Gold ab 2008)", **oeffnen))
+        self.assertIn("Gleichlauf der Wochenrenditen 1.00", " ".join(rp.bericht))
+
+        # 1700 Handelstage spaeter: zu wenige gemeinsame Wochen fuer einen Vergleich. Derselbe Markt, und der
+        # Holdout ueberschneidet sich mit dem von damals: Im Zweifel bleibt er zu.
+        sehr_spaet = {"GLD": self.kurse["GLD"].iloc[1700:]}
+        regel = self.andere_regel("SMA 200 (Gold ab 2011)", kurse=sehr_spaet)
+        entw, start = v.teile_holdout(sehr_spaet, rp.HOLDOUT_ANTEIL)
+        self.assertGreaterEqual(int((sehr_spaet["GLD"].index >= start).sum()), rp.HOLDOUT_MIN_TAGE)
+        spuren = rp.spuren_der_varianten(regel, entw, {"sma": 200})
+        self.assertIsNone(rg.aehnlicher_blick(tresor, regel.name, spuren, rp.HOLDOUT_GLEICHLAUF))
+        self.assertIsNone(rp.holdout_oeffnen("SMA 200 (Gold ab 2011)", **oeffnen))
+        text = " ".join(rp.bericht)
+        self.assertIn("laesst sich nicht pruefen", text)
+        self.assertIn("Im Zweifel bleibt er zu", text)
+        self.assertEqual(len(v.HoldoutTresor(tresor).bisherige_blicke()), 1)
+
+        # Dieselben spaeten Kurse als ANDERER Markt: Da gibt es keinen frueheren Blick, der zaehlen koennte
+        silber = {"SLV": sehr_spaet["GLD"]}
+        self.andere_regel("SMA 200 (Silber)", kurse=silber, ziel="SLV")
+        self.assertIsNotNone(rp.holdout_oeffnen("SMA 200 (Silber)", **oeffnen))
+        self.assertEqual(v.HoldoutTresor(tresor).bisherige_blicke()[-1]["maerkte"], ["SLV"])
+
+    def test_spaetere_kurse_und_andere_variante_oeffnen_keinen_zweiten_blick(self):
+        """Fund der kleinen Gegenpruefung (20.11.2026): Dieselbe Regel mit ihren drei Varianten bekam unter
+        einem neuen Namen einen zweiten Blick, wenn ihre Kurse 1650 Tage spaeter anfingen und der Walk-Forward
+        die schnelle Variante gewaehlt hatte. Nur die schnelle war noch vergleichbar, die beiden langsamen
+        zaehlten als 'haben keinen Partner', und damit galt es nicht mehr als dieselbe Familie."""
+        oeffnen = dict(eingabe=lambda frage: "OEFFNEN")
+        self.drei_varianten()
+        self.freigabe(sharpe_test=1.4)
+        self.assertFalse(rp.holdout_oeffnen(self.NAME, **oeffnen)["bestanden"])
+        tresor = self.d / rp.TRESOR
+        blick = v.HoldoutTresor(tresor).bisherige_blicke()[0]
+        self.assertEqual(blick["params"], {"sma": 200})
+
+        gitter = v.parameter_gitter(sma=[150, 200, 250])
+        spaeter = {"GLD": self.kurse["GLD"].iloc[1650:]}
+        kopie = "SMA 200 (Gold ab 2011)"
+        regel = self.andere_regel(kopie, params={"sma": 150}, kurse=spaeter, gitter=gitter)
+        entw, start = v.teile_holdout(spaeter, rp.HOLDOUT_ANTEIL)
+        self.assertGreaterEqual(int((spaeter["GLD"].index >= start).sum()), rp.HOLDOUT_MIN_TAGE)
+        spuren = rp.spuren_der_varianten(regel, entw, {"sma": 150})
+        # Vorbedingungen: Die schnelle Variante ist vergleichbar und laeuft wie die 150 von damals, aber nicht
+        # wie die damals gepruefte 200. Die beiden langsamen lassen sich mit nichts vergleichen
+        self.assertGreaterEqual(v.gleichlauf(spuren['{"sma": 150}'], blick["spuren"]['{"sma": 150}']),
+                                rp.HOLDOUT_GLEICHLAUF)
+        self.assertLess(v.gleichlauf(spuren['{"sma": 150}'], blick["spuren"]['{"sma": 200}']), rp.HOLDOUT_GLEICHLAUF)
+        for langsam in ('{"sma": 200}', '{"sma": 250}'):
+            for damals in blick["spuren"].values():
+                self.assertIsNone(v.gleichlauf(spuren[langsam], damals))
+        for gewaehlt in (150, 200, 250):
+            self.assertEqual(rg.wette_vergleichen(spuren, {"sma": gewaehlt}, blick, rp.HOLDOUT_GLEICHLAUF)[0], "unklar")
+
+        self.assertIsNone(rp.holdout_oeffnen(kopie, **oeffnen))
+        text = " ".join(rp.bericht)
+        self.assertIn('fuer die Regel "SMA 200 (GLD)" geoeffnet (nicht bestanden)', text)
+        self.assertIn("laesst sich nicht pruefen", text)
+        self.assertIn("Im Zweifel bleibt er zu", text)
+        self.assertEqual(len(v.HoldoutTresor(tresor).bisherige_blicke()), 1)
+        # Ein Anfang nur 50 Tage frueher, und alle drei Varianten sind vergleichbar: dieselbe Wette, mit Zahl
+        etwas_frueher = {"GLD": self.kurse["GLD"].iloc[1600:]}
+        self.andere_regel("SMA 200 (Gold ab 2010)", params={"sma": 150}, kurse=etwas_frueher, gitter=gitter)
+        self.assertIsNone(rp.holdout_oeffnen("SMA 200 (Gold ab 2010)", **oeffnen))
+        self.assertIn("fast genauso wie eine Variante von damals", " ".join(rp.bericht))
+
+    def test_bestandener_blick_verdeckt_die_sperre_eines_durchgefallenen_nicht(self):
+        """Fund der kleinen Gegenpruefung (20.11.2026): Lief eine Regel wie ZWEI fruehere Blicke, zaehlte im
+        Gesamt-Lauf nur der aehnlichste. Hatte der bestanden, erbte die Regel die Sperre des durchgefallenen
+        nicht und durfte handeln, obwohl dieselbe Wette im Holdout schon einmal durchgefallen war."""
+        oeffnen = dict(eingabe=lambda frage: "OEFFNEN")
+        self.freigabe(sharpe_test=1.4)
+        tresor = self.d / rp.TRESOR
+        self.andere_regel("SMA 180 (GLD)", params={"sma": 180}, sharpe_test=5.0)     # verlangt viel: faellt durch
+        self.assertFalse(rp.holdout_oeffnen("SMA 180 (GLD)", **oeffnen)["bestanden"])
+        self.andere_regel("SMA 220 (GLD)", params={"sma": 220}, sharpe_test=0.01)    # verlangt wenig: besteht
+        self.assertTrue(rp.holdout_oeffnen("SMA 220 (GLD)", **oeffnen)["bestanden"])
+        # Die Regel SMA 200 laeuft wie beide, und der BESTANDENE Blick ist der aehnlichere
+        regel = rg.Regel(self.NAME, "Grundregel", "GLD", v.sma_strategie, [{"sma": 200}], {"sma": 200}, self.kurse)
+        entw, _ = v.teile_holdout(self.kurse, rp.HOLDOUT_ANTEIL)
+        spuren = rp.spuren_der_varianten(regel, entw, {"sma": 200})
+        je = {b["strategie"]: rg.wette_vergleichen(spuren, {"sma": 200}, b, rp.HOLDOUT_GLEICHLAUF)
+              for b in v.HoldoutTresor(tresor).bisherige_blicke()}
+        self.assertEqual({n: u for n, (u, _) in je.items()}, {"SMA 180 (GLD)": "gleich", "SMA 220 (GLD)": "gleich"})
+        self.assertGreater(je["SMA 220 (GLD)"][1], je["SMA 180 (GLD)"][1])
+        aehnlichster = rg.aehnlicher_blick(tresor, self.NAME, spuren, rp.HOLDOUT_GLEICHLAUF, {"sma": 200})
+        self.assertEqual(aehnlichster[0]["strategie"], "SMA 220 (GLD)")
+        gesperrt = rg.aehnlicher_blick(tresor, self.NAME, spuren, rp.HOLDOUT_GLEICHLAUF, {"sma": 200},
+                                       durchgefallen=True)
+        self.assertEqual(gesperrt[0]["strategie"], "SMA 180 (GLD)")
+        # Der Gesamt-Lauf sperrt sie als die durchgefallene
+        e = self.gesamt_lauf(regel)
+        self.assertFalse(e["freigegeben"])
+        self.assertIn('Holdout NICHT bestanden (als "SMA 180 (GLD)"): gesperrt', e["urteil"])
+        self.assertEqual((e["holdout"]["wie"], e["holdout"]["bestanden"]), ("SMA 180 (GLD)", False))
+        # Gibt es nur den bestandenen Blick, erbt sie nichts
+        blicke = [b for b in v.HoldoutTresor(tresor).bisherige_blicke() if b["strategie"] == "SMA 220 (GLD)"]
+        tresor.write_text(json.dumps(blicke), encoding="utf-8")
+        self.assertIsNone(rg.aehnlicher_blick(tresor, self.NAME, spuren, rp.HOLDOUT_GLEICHLAUF, {"sma": 200},
+                                              durchgefallen=True))
+
+    def test_unlesbarer_tresor_faellt_vor_dem_rechnen_auf(self):
+        """Fund der kleinen Gegenpruefung (20.11.2026): Eine leere oder halbe Tresor-Datei fiel im Gesamt-Lauf
+        erst ganz am Ende auf, mit einer Python-Fehlermeldung, und weder Liste noch Bericht wurden geschrieben.
+        An der Tuer gab es dieselbe Fehlermeldung statt eines Satzes."""
+        self.freigabe(sharpe_test=1.4)
+        tresor, liste = self.d / rp.TRESOR, (self.d / "f.json")
+        vorher = liste.read_text(encoding="utf-8")
+        for inhalt, grund in (("", "JSONDecodeError"), ('[{"zeit": "2026-11-20 12:00", "strat', "JSONDecodeError"),
+                              ("{}", "falscher Aufbau"), ("null", "falscher Aufbau"), ("[1, 2]", "falscher Aufbau"),
+                              (json.dumps([{"ergebnis": "kein Verzeichnis"}]), "AttributeError"),
+                              (json.dumps([{"ergebnis": {"tuer": rg.TUER}}]), "KeyError")):
+            tresor.write_text(inhalt, encoding="utf-8")
+            self.geladen.clear()
+            with self.assertRaises(SystemExit) as abbruch:
+                rp.main(["--zufall", "10"])
+            text = str(abbruch.exception)
+            self.assertIn("Abbruch, es wurde nichts geprueft und nichts gespeichert", text)
+            self.assertIn(f"{rp.TRESOR} laesst sich nicht lesen ({grund})", text)
+            self.assertIn("umbenennen (nicht loeschen)", text)
+            self.assertEqual(self.geladen, [])                   # es wurde gar nicht erst geladen und gerechnet
+            self.assertEqual(liste.read_text(encoding="utf-8"), vorher)
+            self.assertEqual(tresor.read_text(encoding="utf-8"), inhalt)     # die Datei bleibt, wie sie ist
+            gefragt = []
+            self.assertIsNone(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: gefragt.append(frage) or "OEFFNEN"))
+            text = " ".join(rp.bericht)
+            self.assertIn("Der Holdout bleibt ZU", text)
+            self.assertIn(f"laesst sich nicht lesen ({grund})", text)
+            self.assertEqual((gefragt, self.geladen), ([], []))
+        # Der Ausweg aus der Meldung stimmt: Datei umbenennen, Gesamt-Lauf starten - dann laeuft er durch
+        tresor.rename(self.d / "holdout_tresor_kaputt.json")
+        regel = rg.Regel(self.NAME, "Grundregel", "GLD", v.sma_strategie, [{"sma": 200}], {"sma": 200}, self.kurse)
+        self.assertIn("urteil", self.gesamt_lauf(regel))
+
+    def test_nicht_vergleichbar_zaehlt_nur_bei_gleichem_markt_und_ueberlappendem_holdout(self):
+        tresor = self.d / rp.TRESOR
+        zufall = np.random.default_rng(1)            # Spuren, die sich wirklich bewegen (sonst kein Gleichlauf)
+        spur = v.wochen_spur(pd.Series(zufall.normal(0, 0.01, 1500), index=pd.bdate_range("2005-01-03", periods=1500)))
+        kurz = v.wochen_spur(pd.Series(zufall.normal(0, 0.01, 1500), index=pd.bdate_range("2010-06-01", periods=1500)))
+        self.assertIsNone(v.gleichlauf(spur, kurz))              # Vorbedingung: zu wenige gemeinsame Wochen
+        self.assertEqual(round(v.gleichlauf(spur, spur), 6), 1.0)
+        eintrag = {"zeit": "2026-11-20 12:00", "strategie": "Alt", "params": {}, "fingerabdruck": "x",
+                   "holdout_start": "2011-01-03", "maerkte": ["GLD"], "spuren": {"{}": spur},
+                   "ergebnis": {"tuer": rg.TUER, "bestanden": False, "bis": "2014-12-31"}}
+        tresor.write_text(json.dumps([eintrag]), encoding="utf-8")
+
+        def frage(maerkte, holdout_start, name="Neu"):
+            return rg.nicht_vergleichbarer_blick(tresor, name, {"{}": kurz}, maerkte, holdout_start, {},
+                                                 rp.HOLDOUT_GLEICHLAUF)
+        self.assertEqual(frage(["GLD"], "2014-06-02")["strategie"], "Alt")   # gleicher Markt, Holdouts ueberlappen
+        self.assertEqual(frage(["SPY", "GLD"], "2014-06-02")["strategie"], "Alt")    # ein Korb, der GLD enthaelt
+        self.assertIsNone(frage(["SPY"], "2014-06-02"))                      # anderer Markt
+        self.assertIsNone(frage(["GLD"], "2015-01-02"))                      # Holdout beginnt nach dem damaligen Ende
+        self.assertIsNone(frage(["GLD"], "2014-06-02", name="Alt"))          # der eigene Blick zaehlt hier nicht
+        # Fehlen im alten Eintrag Maerkte oder Ende, gilt er als ueberschneidend (lieber zu)
+        eintrag.pop("maerkte")
+        eintrag["ergebnis"] = {"tuer": rg.TUER, "status": "begonnen"}
+        tresor.write_text(json.dumps([eintrag]), encoding="utf-8")
+        self.assertEqual(frage(["SPY"], "2030-01-02")["strategie"], "Alt")
+        # Sind die Spuren vergleichbar, ist das hier nie ein Grund (dann entscheidet der Gleichlauf)
+        self.assertIsNone(rg.nicht_vergleichbarer_blick(tresor, "Neu", {"{}": spur}, ["GLD"], "2014-06-02", {},
+                                                        rp.HOLDOUT_GLEICHLAUF))
+
+    def test_fehlt_der_tresor_bleibt_die_tuer_fuer_andere_zu_und_der_gesamt_lauf_baut_ihn_nach(self):
+        """Fund der dritten Gegenpruefung: War nur die Tresor-Datei weg (zum Beispiel nach einem Umzug, bei dem
+        nur die Freigabe-Liste mitkam), stand kein Wort im Bericht. Die Sperre ueber den Namen hielt, aber
+        dieselbe Regel unter anderem Namen wurde freigegeben und bekam einen zweiten Blick."""
+        oeffnen = dict(eingabe=lambda frage: "OEFFNEN")
+        self.freigabe(sharpe_test=1.4)
+        self.assertFalse(rp.holdout_oeffnen(self.NAME, **oeffnen)["bestanden"])
+        original = rg.sammeln()[0][0]
+        tresor = self.d / rp.TRESOR
+        tresor.unlink()
+        liste = rg.freigabe_laden(self.d / "f.json")
+        self.assertEqual(rg.blicke_ohne_tresor(liste, tresor), [self.NAME])
+
+        kopie = self.andere_regel("SMA 200 (Gold)")
+        self.assertIsNone(rp.holdout_oeffnen("SMA 200 (Gold)", **oeffnen))
+        text = " ".join(rp.bericht)
+        self.assertIn('kennt eine Schlusspruefung fuer "SMA 200 (GLD)"', text)
+        self.assertIn("zurueckkopieren", text)
+        self.assertFalse(tresor.exists())                        # nichts gerechnet, nichts gespeichert
+
+        alt_min, rp.MIN_PUNKTE = rp.MIN_PUNKTE, 0                # so wuerden die fuenf Pruefungen JEDE Regel freigeben
+        try:
+            # Gibt es die Regel nicht mehr, kann der Gesamt-Lauf nichts nachbauen: Er warnt, und die Tuer bleibt zu
+            rg.sammeln = lambda demo=False, nur=None: ([kopie], [])
+            inhalt = rp.main(["--zufall", "10"])
+            text = "\n".join(rp.bericht)
+            self.assertIn('ACHTUNG: Die Freigabe-Liste kennt eine Schlusspruefung fuer "SMA 200 (GLD)"', text)
+            self.assertIn("bleibt der Holdout fuer alle anderen Regeln zu", text)
+            self.assertIn("holdout", inhalt["regeln"][self.NAME])    # die Liste traegt den Blick weiter
+            self.assertIsNone(rp.holdout_oeffnen("SMA 200 (Gold)", **oeffnen))
+            self.assertFalse(tresor.exists())
+            # Gibt es die Regel noch, baut der Gesamt-Lauf ihren Eintrag nach - und erkennt damit die Kopie
+            rg.sammeln = lambda demo=False, nur=None: ([original, kopie], [])
+            inhalt = rp.main(["--zufall", "10"])
+        finally:
+            rp.MIN_PUNKTE = alt_min
+        text = "\n".join(rp.bericht)
+        self.assertIn("Der Eintrag wurde nachgebaut", text)
+        self.assertNotIn("ACHTUNG: Die Freigabe-Liste kennt eine Schlusspruefung", text)
+        blicke = v.HoldoutTresor(tresor).bisherige_blicke()
+        self.assertEqual([(b["strategie"], b["ergebnis"]["bestanden"], "nachgebaut" in b) for b in blicke],
+                         [(self.NAME, False, True)])
+        # Die Liste wusste noch, welche Variante damals im Holdout stand: Der Nachbau weiss es damit auch
+        self.assertEqual(blicke[0]["params"], {"sma": 200})
+        self.assertNotIn("variante_unsicher", blicke[0])
+        self.assertEqual(sorted(blicke[0]["spuren"]), ['{"sma": 200}'])
+        self.assertEqual(rg.blicke_ohne_tresor(inhalt, tresor), [])
+        e = inhalt["regeln"]["SMA 200 (Gold)"]
+        self.assertFalse(e["freigegeben"])
+        self.assertIn('Holdout NICHT bestanden (als "SMA 200 (GLD)"): gesperrt', e["urteil"])
+        self.assertFalse(inhalt["regeln"][self.NAME]["freigegeben"])
+        self.assertIsNone(rp.holdout_oeffnen("SMA 200 (Gold)", **oeffnen))
+        # Ein Teil-Lauf schreibt nichts in den Tresor
+        tresor.unlink()
+        rp.main(["--zufall", "10", "--nur", "Grundregel"])
+        self.assertFalse(tresor.exists())
+        # Ein aelterer Eintrag der Liste nennt die gepruefte Variante nicht: Der Nachbau vermerkt das, und beim
+        # Vergleich zaehlt dann jede Variante der Regel, als waere sie die gepruefte
+        liste = rg.freigabe_laden(self.d / "f.json")
+        del liste["regeln"][self.NAME]["holdout"]["params"]
+        (self.d / "f.json").write_text(json.dumps(liste), encoding="utf-8")
+        rp.MIN_PUNKTE = 0
+        try:
+            rp.main(["--zufall", "10"])
+        finally:
+            rp.MIN_PUNKTE = alt_min
+        blick = v.HoldoutTresor(tresor).bisherige_blicke()[0]
+        self.assertTrue(blick["variante_unsicher"])
+        self.assertEqual(blick["params"], {"sma": 200})          # nur als Anhalt: die heute gewaehlte Variante
+
+    def test_begonnener_blick_merkt_sich_am_ende_womit_wirklich_gerechnet_wurde(self):
+        """Fund der dritten Gegenpruefung: Brach der erste Blick beim Rechnen ab und waehlte ein Gesamt-Lauf
+        danach eine andere Variante, standen im Tresor am Ende die neuen Parameter neben der ALTEN Spur."""
+        oeffnen = dict(eingabe=lambda frage: "OEFFNEN")
+        self.drei_varianten()
+        self.freigabe(sharpe_test=0.02)
+        with self.nur_im_holdout(KeyboardInterrupt()), self.assertRaises(KeyboardInterrupt):
+            rp.holdout_oeffnen(self.NAME, **oeffnen)
+        tresor = self.d / rp.TRESOR
+        self.assertEqual(list(rg.holdout_begonnen(tresor)), [self.NAME])
+        # So sah ein begonnener Eintrag aus den ersten Stunden des 20.11.2026 aus: eine Spur, die der Variante 200
+        eintraege = json.loads(tresor.read_text(encoding="utf-8"))
+        eintraege[0]["spur"] = eintraege[0].pop("spuren")['{"sma": 200}']
+        eintraege[0].pop("maerkte")
+        tresor.write_text(json.dumps(eintraege), encoding="utf-8")
+        self.freigabe(sharpe_test=0.02)
+        liste = json.loads((self.d / "f.json").read_text(encoding="utf-8"))
+        liste["regeln"][self.NAME]["params"] = {"sma": 150}      # der Gesamt-Lauf hat inzwischen 150 gewaehlt
+        (self.d / "f.json").write_text(json.dumps(liste), encoding="utf-8")
+        self.assertIsNotNone(rp.holdout_oeffnen(self.NAME, **oeffnen))
+        blick = v.HoldoutTresor(tresor).bisherige_blicke()[0]
+        self.assertEqual(blick["params"], {"sma": 150})
+        self.assertNotIn("spur", blick)
+        self.assertEqual(sorted(blick["spuren"]), ['{"sma": 150}', '{"sma": 200}', '{"sma": 250}'])
+        self.assertEqual(blick["maerkte"], ["GLD"])
+        entw, _ = v.teile_holdout(self.kurse, rp.HOLDOUT_ANTEIL)
+        erwartet = v.wochen_spur(v.simuliere(entw, v.sma_strategie(entw, {"sma": 150}), rp.KOSTEN).brutto)
+        self.assertEqual(blick["spuren"]['{"sma": 150}'], erwartet)
+
+    def test_andere_regel_mit_einer_aehnlichen_variante_behaelt_ihren_blick(self):
+        """Fund der dritten Gegenpruefung, die andere Richtung: Werden ALLE Varianten zweier Regeln verglichen,
+        trifft die Sperre auch eine wirklich andere Regel, sobald EINE Einstellung in ihrem Gitter fast wie
+        die geprueften Regel laeuft (zum Beispiel eine, bei der ihr zweiter Filter aus ist). Es zaehlt deshalb
+        die gewaehlte Variante - es sei denn, es ist dieselbe Familie von Varianten."""
+        oeffnen = dict(eingabe=lambda frage: "OEFFNEN")
+        self.drei_varianten()
+        self.freigabe(sharpe_test=1.4)
+        self.assertFalse(rp.holdout_oeffnen(self.NAME, **oeffnen)["bestanden"])
+        tresor = self.d / rp.TRESOR
+        blick = v.HoldoutTresor(tresor).bisherige_blicke()[0]
+        gitter = [{"kurz": 0}, {"kurz": 20}, {"kurz": 40}]
+        # Vorbedingung: Die Variante ohne zweiten Filter IST SMA 200, die anderen laufen ganz anders
+        regel = self.andere_regel("Ruecksetzer (GLD)", strategie=mit_zweitem_filter, params={"kurz": 0}, gitter=gitter)
+        entw, _ = v.teile_holdout(self.kurse, rp.HOLDOUT_ANTEIL)
+        spuren = rp.spuren_der_varianten(regel, entw)
+        self.assertEqual(round(v.gleichlauf(spuren['{"kurz": 0}'], blick["spuren"]['{"sma": 200}']), 3), 1.0)
+        self.assertLess(v.gleichlauf(spuren['{"kurz": 20}'], blick["spuren"]['{"sma": 200}']), 0.7)
+        # Hat sie genau diese Variante gewaehlt, ist es dieselbe Wette wie die damals gepruefte
+        self.assertIsNone(rp.holdout_oeffnen("Ruecksetzer (GLD)", **oeffnen))
+        self.assertIn("ist dieselbe Wette", " ".join(rp.bericht))
+        # Hat sie eine andere gewaehlt, bekommt sie ihren eigenen Blick
+        self.andere_regel("Ruecksetzer (GLD)", strategie=mit_zweitem_filter, params={"kurz": 20}, gitter=gitter)
+        self.assertIsNotNone(rp.holdout_oeffnen("Ruecksetzer (GLD)", **oeffnen))
+        blicke = v.HoldoutTresor(tresor).bisherige_blicke()
+        self.assertEqual([(b["strategie"], b["params"]) for b in blicke],
+                         [(self.NAME, {"sma": 200}), ("Ruecksetzer (GLD)", {"kurz": 20})])
+        self.assertEqual(self.gespeichert_als("Ruecksetzer (GLD)")["holdout"]["params"], {"kurz": 20})
+
+    def test_blick_einer_regel_mit_aehnlicher_variante_verbraucht_nicht_den_der_grundregel(self):
+        """Dieselbe Lage andersherum: Erst bekommt die Regel mit dem zweiten Filter ihren Blick (geprueft wird
+        ihre Variante kurz=20). Danach will SMA 200 den ihren. Im Gitter der ersten gibt es zwar eine Variante,
+        die wie SMA 200 laeuft, geprueft wurde aber eine andere."""
+        oeffnen = dict(eingabe=lambda frage: "OEFFNEN")
+        gitter = [{"kurz": 0}, {"kurz": 20}, {"kurz": 40}]
+        self.freigabe(sharpe_test=0.6)
+        self.andere_regel("Ruecksetzer (GLD)", strategie=mit_zweitem_filter, params={"kurz": 20}, gitter=gitter)
+        self.assertIsNotNone(rp.holdout_oeffnen("Ruecksetzer (GLD)", **oeffnen))
+        self.drei_varianten()
+        self.assertIsNotNone(rp.holdout_oeffnen(self.NAME, **oeffnen))
+        # Waere damals die Variante OHNE zweiten Filter geprueft worden, waere es dieselbe Wette gewesen
+        tresor = self.d / rp.TRESOR
+        eintraege = json.loads(tresor.read_text(encoding="utf-8"))
+        eintraege = [dict(eintraege[0], params={"kurz": 0})]
+        tresor.write_text(json.dumps(eintraege), encoding="utf-8")
+        liste = json.loads((self.d / "f.json").read_text(encoding="utf-8"))
+        liste["regeln"][self.NAME].pop("holdout")
+        liste["regeln"][self.NAME].update(freigegeben=True, urteil="5/5 -> FREIGEGEBEN fuer Paper Trading")
+        (self.d / "f.json").write_text(json.dumps(liste), encoding="utf-8")
+        self.assertIsNone(rp.holdout_oeffnen(self.NAME, **oeffnen))
+        self.assertIn('fuer die Regel "Ruecksetzer (GLD)" geoeffnet', " ".join(rp.bericht))
+
+    def gespeichert_als(self, name):
+        return json.loads((self.d / "f.json").read_text(encoding="utf-8"))["regeln"][name]
+
+    def gesamt_lauf(self, regel):
+        """Ein Gesamt-Lauf mit genau dieser Regel, bei dem die fuenf Pruefungen JEDE Regel freigeben wuerden."""
+        rg.sammeln = lambda demo=False, nur=None: ([regel], [])
+        alt_min, rp.MIN_PUNKTE = rp.MIN_PUNKTE, 0
+        try:
+            return rp.main(["--zufall", "10"])["regeln"][regel.name]
+        finally:
+            rp.MIN_PUNKTE = alt_min
+
+    def test_geerbte_sperre_gilt_nur_solange_die_regel_dasselbe_tut(self):
+        """Fund der dritten Gegenpruefung: Eine geerbte Sperre klebte fuer immer. Waehlte der Walk-Forward ein
+        Jahr spaeter eine Variante, die etwas ganz anderes tut, blieb die Regel gesperrt 'als SMA 200 (GLD)',
+        obwohl sie selbst nie einen Blick in den Holdout hatte."""
+        self.drei_varianten()
+        self.freigabe(sharpe_test=1.4)
+        self.assertFalse(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")["bestanden"])
+        name = "SMA 200 (mit zweitem Filter)"        # der Name passt zur Hypothese "SMA 200"
+
+        def regel(gitter):
+            return rg.Regel(name, "Grundregel", "GLD", mit_zweitem_filter, gitter, gitter[0], self.kurse)
+        # Lauf 1: Die Regel kennt nur die Variante ohne zweiten Filter, also SMA 200. Sie erbt die Sperre.
+        e = self.gesamt_lauf(regel([{"kurz": 0}]))
+        self.assertFalse(e["freigegeben"])
+        self.assertEqual((e["holdout"]["wie"], e["holdout"]["gleichlauf"]), (self.NAME, 1.0))
+        self.assertNotIn("params", e["holdout"])                 # die Parameter der ANDEREN Regel gehoeren nicht her
+        # Lauf 2: Jetzt gibt es auch die Varianten mit Filter, und der Walk-Forward waehlt eine davon. Die
+        # Variante ohne Filter steht weiter im Gitter (hier mit winzigem Einsatz, damit sie nie gewaehlt wird).
+        e = self.gesamt_lauf(regel([{"kurz": 20}, {"kurz": 40}, {"kurz": 0, "einsatz": 0.001}]))
+        self.assertIn(e["params"], ({"kurz": 20}, {"kurz": 40}))             # Vorbedingung
+        self.assertNotIn("holdout", e)
+        self.assertTrue(e["freigegeben"])
+        self.assertNotIn("Holdout", e["urteil"])
+        text = "\n".join(rp.bericht)
+        self.assertIn(f'Geerbte Sperre aufgehoben: {name} (war gesperrt als "{self.NAME}")', text)
+        # Lauf 3: zurueck zur Variante ohne Filter - die Sperre ist wieder da
+        e = self.gesamt_lauf(regel([{"kurz": 0}]))
+        self.assertFalse(e["freigegeben"])
+        self.assertEqual(e["holdout"]["wie"], self.NAME)
+        # Lauf 4: Laesst sich nicht mehr vergleichen (der Tresor ist weg, die Quelle nicht geladen), haelt sie
+        (self.d / rp.TRESOR).unlink()
+        e = self.gesamt_lauf(regel([{"kurz": 20}, {"kurz": 40}]))
+        self.assertFalse(e["freigegeben"])
+        self.assertEqual(e["holdout"]["wie"], self.NAME)
+        # Der EIGENE Blick einer Regel gilt dagegen fuer immer, egal was sie inzwischen waehlt
+        self.assertFalse(self.gespeichert_als(self.NAME)["freigegeben"])
+        self.assertNotIn("wie", self.gespeichert_als(self.NAME)["holdout"])
+
+    WARNUNG = "ACHTUNG: In diesem Ordner gab es noch keinen Gesamt-Lauf (die Freigabe-Liste f.json fehlt)."
 
     def test_erster_lauf_ohne_gedaechtnis_dateien_warnt(self):
         """Fund der zweiten Gegenpruefung: Nach einem Umzug auf einen neuen Rechner (nur das Repo kopiert)
@@ -1870,20 +2634,92 @@ class TestHoldoutTuer(unittest.TestCase):
         self.assertTrue(rp.gedaechtnis_fehlt())
         rp.main(["--zufall", "10"])
         text = "\n".join(rp.bericht)
-        self.assertEqual(text.count("ACHTUNG: In diesem Ordner gibt es noch keine Gedaechtnis-Dateien"), 2)
+        self.assertEqual(text.count(self.WARNUNG), 2)            # am Anfang und am Ende des Berichts
+        self.assertEqual(text.count(f"Auch nicht da: {rp.TRESOR}, {rp.VERSUCHSBUCH}, {rp.STAND}."), 2)
+        self.assertNotIn("Schon da:", text)
         self.assertIn("LAPTOP_EINRICHTEN.md", text)
-        self.assertFalse(rp.gedaechtnis_fehlt())                 # der Lauf hat sie angelegt
+        self.assertFalse(rp.gedaechtnis_fehlt())                 # der Lauf hat die Liste angelegt
         rp.main(["--zufall", "10"])
-        self.assertNotIn("keine Gedaechtnis-Dateien", "\n".join(rp.bericht))
-        # Eine einzige der Dateien genuegt, zum Beispiel nur der Tresor vom alten Rechner
-        for datei in self.d.iterdir():
-            if datei.name != rp.STAND:
-                datei.unlink()
-        self.assertFalse(rp.gedaechtnis_fehlt())
+        self.assertNotIn("noch keinen Gesamt-Lauf", "\n".join(rp.bericht))
         # Mit kuenstlichen Kursen gibt es kein Gedaechtnis auf der Platte und deshalb auch keine Warnung
-        (self.d / rp.STAND).unlink()
+        for datei in self.d.iterdir():
+            datei.unlink()
         rp.main(["--demo", "--zufall", "10"])
-        self.assertNotIn("keine Gedaechtnis-Dateien", "\n".join(rp.bericht))
+        self.assertNotIn("noch keinen Gesamt-Lauf", "\n".join(rp.bericht))
+        self.assertTrue(rp.gedaechtnis_fehlt())                  # die Demo-Liste ist nicht die echte
+
+    def test_warnung_bleibt_bis_zum_ersten_gesamt_lauf(self):
+        """Fund der dritten Gegenpruefung: Die Warnung kam nur, solange ALLE Gedaechtnis-Dateien fehlten. Schon
+        ein Teil-Lauf (--nur) legt Versuchsbuch und Stand an. Der Gesamt-Lauf danach, der die Freigaben
+        vergibt, schwieg dann auf dem neuen Rechner."""
+        rp.main(["--zufall", "10", "--nur", "Grundregel"])       # erst nur anschauen
+        self.assertEqual("\n".join(rp.bericht).count(self.WARNUNG), 2)
+        self.assertTrue((self.d / rp.VERSUCHSBUCH).exists() and (self.d / rp.STAND).exists())
+        self.assertFalse((self.d / "f.json").exists())           # ein Teil-Lauf schreibt keine Liste
+        self.assertTrue(rp.gedaechtnis_fehlt())
+        rp.main(["--zufall", "10", "--nur", "Grundregel"])       # auch der zweite Teil-Lauf warnt
+        self.assertEqual("\n".join(rp.bericht).count(self.WARNUNG), 2)
+        rp.main(["--zufall", "10"])                              # und der erste Gesamt-Lauf
+        text = "\n".join(rp.bericht)
+        self.assertEqual(text.count(self.WARNUNG), 2)
+        self.assertEqual(text.count(f"Auch nicht da: {rp.TRESOR}."), 2)
+        self.assertEqual(text.count(f"Schon da: {rp.VERSUCHSBUCH}, {rp.STAND}."), 2)
+        self.assertEqual(text.count("Versuchsbuch und Stand legt schon ein Teil-Lauf (--nur) an."), 2)
+        rp.main(["--zufall", "10"])                              # danach gibt es die Liste: Ruhe
+        self.assertNotIn("noch keinen Gesamt-Lauf", "\n".join(rp.bericht))
+
+    def test_nur_der_tresor_vom_alten_rechner_genuegt_nicht(self):
+        """Wer nur eine der Dateien mitgenommen hat, erfaehrt, welche hier noch fehlen."""
+        (self.d / rp.TRESOR).write_text("[]", encoding="utf-8")
+        self.assertTrue(rp.gedaechtnis_fehlt())
+        zeilen = rp.gedaechtnis_warnung()
+        self.assertEqual(zeilen[0], self.WARNUNG)
+        self.assertEqual(zeilen[1], f"  Auch nicht da: {rp.VERSUCHSBUCH}, {rp.STAND}.")
+        self.assertEqual(zeilen[2], f"  Schon da: {rp.TRESOR}.")
+        self.assertFalse(any("Teil-Lauf" in z for z in zeilen))  # den Tresor legt kein Teil-Lauf an
+        # Liegen alle drei anderen da, entfaellt die Zeile "Auch nicht da"
+        for name in (rp.VERSUCHSBUCH, rp.STAND):
+            (self.d / name).write_text("{}", encoding="utf-8")
+        zeilen = rp.gedaechtnis_warnung()
+        self.assertFalse(any("Auch nicht da" in z for z in zeilen))
+        self.assertEqual(zeilen[1], f"  Schon da: {rp.TRESOR}, {rp.VERSUCHSBUCH}, {rp.STAND}.")
+        self.assertTrue(zeilen[2].startswith("  Versuchsbuch und Stand legt schon ein Teil-Lauf (--nur) an."))
+        # Mit der Freigabe-Liste ist es kein erster Lauf mehr
+        self.freigabe(sharpe_test=0.6)
+        self.assertFalse(rp.gedaechtnis_fehlt())
+
+    def test_liste_da_aber_buch_und_stand_fehlen_gibt_einen_hinweis(self):
+        """Kam beim Umzug nur die Freigabe-Liste mit, faellt die Luecke im Versuchsbuch nicht von selbst auf:
+        Der Stand, der sie melden wuerde, fehlt dann auch. Dafuer steht ein Hinweis im Bericht."""
+        hinweis = f"HINWEIS: Die Freigabe-Liste kennt 3 gezaehlte Versuche, hier liegen aber weder {rp.VERSUCHSBUCH}"
+        self.drei_varianten()
+        self.assertEqual(rp.main(["--zufall", "10"])["versuche_gezaehlt"], 3)
+        rp.main(["--zufall", "10"])
+        self.assertNotIn("gezaehlte Versuche, hier liegen aber", "\n".join(rp.bericht))   # alles da: kein Hinweis
+        buch = v.Versuchsbuch(self.d / rp.VERSUCHSBUCH)
+        for datei in (buch.pfad, buch.sicherung, self.d / rp.STAND):
+            datei.unlink()
+        self.regeln_setzen(seed=4)                               # nur noch eine Variante
+        inhalt = rp.main(["--zufall", "10"])
+        text = "\n".join(rp.bericht)
+        self.assertEqual(text.count(hinweis), 2)                 # am Anfang und am Ende des Berichts
+        self.assertNotIn("Versuchsbuch ist unvollstaendig", text)                # ein Hinweis, keine Sperre
+        self.assertEqual(inhalt["versuche_gezaehlt"], 1)         # die Zaehlung hat neu begonnen
+        rp.main(["--zufall", "10"])                              # danach liegen Buch und Stand wieder da
+        self.assertNotIn("gezaehlte Versuche, hier liegen aber", "\n".join(rp.bericht))
+        # Fehlt nur das Buch (mit Sicherung), meldet der Stand die Luecke selbst: Sperre statt Hinweis
+        self.drei_varianten()
+        rp.main(["--zufall", "10"])
+        for datei in (buch.pfad, buch.sicherung):
+            datei.unlink()
+        self.regeln_setzen(seed=4)
+        rp.main(["--zufall", "10"])
+        text = "\n".join(rp.bericht)
+        self.assertIn("Versuchsbuch ist unvollstaendig", text)
+        self.assertNotIn("gezaehlte Versuche, hier liegen aber", text)
+        # Hat die Liste noch nichts gezaehlt, fehlt auch nichts
+        self.assertEqual(rp.zaehlung_fehlt({"stand_datei": rp.STAND, "versuche_gezaehlt": 0}, 0), [])
+        self.assertEqual(rp.zaehlung_fehlt({"versuche_gezaehlt": 7}, 0), [])     # aeltere Liste: dort sperrt der Stand
 
     def test_schalter_in_main(self):
         from unittest import mock

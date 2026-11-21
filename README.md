@@ -30,5 +30,6 @@ Validierung bis zum Paper Trading auf einem MetaTrader-5-Demokonto.
 
 Laeufe erzeugen lokale Dateien (Protokolle, Berichte, `holdout_tresor.json`,
 `NOTAUS.txt` ...). Die stehen in `.gitignore` und kommen nicht ins Repo.
-Zugangsdaten (MT5-Login, API-Schluessel) gehoeren nie in eine Datei hier.
-Der FRED-Schluessel kommt aus der Umgebungsvariable `FRED_API_KEY`.
+Das MT5-Login gehoert nie in eine Datei hier: Angemeldet wird nur im MetaTrader selbst.
+API-Schluessel (FRED, EIA) stehen in `schluessel.env` im Ordner. Die Datei kommt durch `*.env`
+in `.gitignore` nie ins Repo. Eine Umgebungsvariable wie `FRED_API_KEY` geht auch und hat Vorrang.

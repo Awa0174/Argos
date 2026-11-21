@@ -99,7 +99,7 @@ class RisikoEinstellungen:
 #      besteht die ATR-Messung nur noch aus Tagen nach dem Stop, der naechste Kauf passt also zur neuen Lage.
 #   3. Die Budgets fuer das Stop-Risiko zaehlen nur den Einsatz (Nachtrag im Hypothesen-Buch, vor der
 #      ersten Messung): Bei festem Stop waere sonst jeder Kursgewinn "Risiko".
-# Das ist NICHT der Standard und hat nichts mit der Datei NOTAUS.txt zu tun (die sperrt alle neuen Kaeufe).
+# Das ist NICHT der Standard und hat nichts mit der Datei NOTAUS.txt zu tun (die stoppt alle Orders).
 # Einschalten: RisikoEinstellungen(**NOTBREMSE). Im Paper Trading gilt sie seit dem 20.11.2026 (Awas Ja nach der
 # Messung, paper_trading_mt5.RISIKO_FASSUNG). Die Standardwerte oben bleiben, wie sie sind: Backtest und
 # Validierung rechnen weiter damit.

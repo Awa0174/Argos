@@ -104,6 +104,9 @@ HOLDOUT_SCHON_GESEHEN = {
 # Darunter sind es 2 Jahre. Siehe lern_jahre().
 LERN_JAHRE = ((8, 4), (6, 3))
 WENIG_TESTJAHRE = 3                  # darunter steht im Bericht eine Warnung
+# Ab diesem Sharpe in den Testjahren warnt der Bericht: Bei Regeln auf Tageskursen ist so ein Wert fast immer
+# ein Fehler (meist ein Blick in die Zukunft, den kein Check sehen kann), kein Fund. Nur eine Warnung.
+SHARPE_ZU_SCHOEN = 3.0
 
 bericht: list[str] = []
 
@@ -152,6 +155,14 @@ def lern_jahre(nutzbar: int) -> int:
 def zahl_testjahre(nutzbar: int) -> int:
     """So viele Testjahre misst der Walk-Forward bei so vielen nutzbaren Tagen (0 = nicht pruefbar)."""
     return max(0, (nutzbar - lern_jahre(nutzbar) * 252) // 252)
+
+
+def zusatz_tabellen(regel: rg.Regel) -> list[str]:
+    """Die Tabellen in den Daten einer Regel, die keine Kurse sind (ohne Open und Close): Oel-Lager, Wetter,
+    Suchdaten. Der Blick-in-die-Zukunft-Check kuerzt so eine Tabelle nur am Stichtag ab. Nachbauen kann er sie
+    nicht. Liegt dort ein fertig gerechnetes Merkmal, sieht er einen Fehler beim Bauen deshalb nicht."""
+    return [name for name, tabelle in regel.daten.items()
+            if not {"Open", "Close"} <= set(getattr(tabelle, "columns", ()))]
 
 
 def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int, seed: int = 0) -> dict:
@@ -223,6 +234,14 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int, seed: int 
                 sag(f"       - {fund}")
             return {**ergebnis, "urteil": "nicht geprueft: Bau-Check fehlt"}
         sag(f"  11 Kein Blick in die Zukunft: OK ({umfang})")
+    zusatz = zusatz_tabellen(regel)
+    if zusatz:
+        # Fund der kleinen Gegenpruefung (20.11.2026): Ein fertiges Merkmal als eigene Tabelle in 'daten' lief
+        # durch alle Schritte. Der Check kann das nicht erkennen, also sagt er wenigstens, was er nicht prueft.
+        namen = ", ".join(f"'{n}'" for n in zusatz[:4]) + (" ..." if len(zusatz) > 4 else "")
+        sag(f"     Hinweis: Neben Kursen liest die Regel auch {namen}. Solche Tabellen kuerzt der Check nur,")
+        sag("     er baut sie nicht nach. Fuer Rohdaten genuegt das. Ein fertig gerechnetes Merkmal in so einer")
+        sag("     Tabelle sieht nur ein Bau-Check (siehe ANLEITUNG_REGELN.md).")
 
     gemerkt = {}
 
@@ -272,6 +291,11 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int, seed: int 
     sag(f"  15 Regel: Sharpe {k_oos['Sharpe']:.2f}, CAGR {k_oos['CAGR']:.1%}, MaxDD {k_oos['MaxDD']:.1%}   |   "
         f"{vergleich_name}: Sharpe {k_halten['Sharpe']:.2f}, CAGR {k_halten['CAGR']:.1%}, "
         f"MaxDD {k_halten['MaxDD']:.1%}")
+    if k_oos["Sharpe"] > SHARPE_ZU_SCHOEN:
+        sag(f"     WARNUNG: Ein Sharpe von {k_oos['Sharpe']:.2f} in den Testjahren ist zu schoen, um wahr zu sein "
+            f"(ueber {SHARPE_ZU_SCHOEN:.0f}).")
+        sag("     Bei Regeln auf Tageskursen steckt dahinter fast immer ein Fehler, meist ein Blick in die Zukunft")
+        sag("     in den Daten der Regel. Erst die Daten und ihren Bau pruefen, dann dem Ergebnis glauben.")
 
     zufall = v.zufallstest(entw, spur, KOSTEN, durchlaeufe=zufall_laeufe)
     sag(f"  19 Timing besser als Zufall? p = {zufall.p_wert:.3f} ({zufall.beschreibung})")
@@ -282,8 +306,11 @@ def pruefe(regel: rg.Regel, buch: v.Versuchsbuch, zufall_laeufe: int, seed: int 
     else:
         sag(f"     In den Testjahren investiert an {(belegt > 0).mean():.0%} der Tage")
 
-    # _spur: was die Regel mit dem gewaehlten Parameter auf den Entwicklungsdaten tut (fuer die Holdout-Sperre)
-    return {**ergebnis, "params": params, "_oos": oos, "_spur": v.wochen_spur(bewerte(params)),
+    # _spuren: was die Regel auf den Entwicklungsdaten tut, je Variante des Gitters (fuer die Holdout-Sperre).
+    # Vor Kosten: Die Spur soll zeigen, wann die Regel im Markt war, nicht was das Handeln kostet.
+    spuren = {schluessel: v.wochen_spur(v.simuliere(entw, gewichte(json.loads(schluessel)), KOSTEN).brutto)
+              for schluessel in wf.renditen_je_param}
+    return {**ergebnis, "params": params, "_oos": oos, "_spuren": spuren,
             "werte": {"wf_training": round(ueb.training, 3), "wf_test": round(ueb.test, 3),
                       "lernjahre": training, "testjahre": n_test,
                       "wf_bestanden": ueb.bestanden, "sharpe_kosten_x2": round(kosten2, 3),
@@ -457,9 +484,21 @@ def _bleibt_zu(grund: str) -> None:
     sag("  Es wurde nichts gerechnet und nichts gespeichert.")
 
 
-def _holdout_zeigen(h: dict, vergleich: str, warnungen: list[str], demo: bool, gespeichert: str) -> None:
+def uebungsregel(name: str, demo: bool) -> bool:
+    """Handelt 'name' auch OHNE Freigabe weiter mit Spielgeld (siehe regeln.UEBUNGSREGELN)? Die kuenstliche
+    Liste eines Demo-Laufs handelt nie, dort gibt es also keine Uebungsregel."""
+    return name in rg.UEBUNGSREGELN and not demo
+
+
+UEBUNG_TROTZDEM = ["Sie ist aber als Uebungsregel eingetragen (regeln.UEBUNGSREGELN) und handelt deshalb weiter",
+                   "mit Spielgeld auf dem Demokonto: als Uebung, nicht als gepruefte Regel."]
+
+
+def _holdout_zeigen(h: dict, vergleich: str, warnungen: list[str], demo: bool, gespeichert: str,
+                    uebung: bool = False) -> None:
     """Ergebnis einer Schlusspruefung anzeigen und an holdout_bericht.txt anhaengen. Das passiert immer
-    ZULETZT: Erst wenn Tresor und Freigabe-Liste stimmen, bekommt jemand das Ergebnis zu sehen."""
+    ZULETZT: Erst wenn Tresor und Freigabe-Liste stimmen, bekommt jemand das Ergebnis zu sehen.
+    uebung: Die Regel ist eine Uebungsregel. Dann stimmt "bleibt gesperrt" nicht ganz, und das wird gesagt."""
     sag(f"\n  ERGEBNIS: Sharpe im Holdout {h['sharpe']:.2f} (noetig waren mehr als 0 und mindestens "
         f"{h['noetig']:.2f})  ->  {'BESTANDEN' if h['bestanden'] else 'NICHT BESTANDEN'}")
     sag(f"            Rendite pro Jahr {h['cagr']:+.1%}, groesster Rueckgang {h['maxdd']:.1%}.   {vergleich}")
@@ -467,7 +506,13 @@ def _holdout_zeigen(h: dict, vergleich: str, warnungen: list[str], demo: bool, g
         sag("  Die Regel bleibt freigegeben. Das ist KEIN Gewinnversprechen: Es heisst nur, dass sie auch auf")
         sag("  Daten, die beim Bauen und Pruefen niemand gesehen hat, nicht zusammengebrochen ist.")
     else:
-        sag("  Die Regel verliert ihre Freigabe und bleibt gesperrt. Im Schattenbetrieb schreibt sie weiter mit.")
+        if uebung:
+            sag("  Die Regel verliert ihre Freigabe: Als gepruefte Regel zaehlt sie nicht mehr.")
+            for zeile in UEBUNG_TROTZDEM:
+                sag(f"  {zeile}")
+            sag("  Soll sie auch das nicht mehr, nimm ihren Namen in regeln.py aus UEBUNGSREGELN.")
+        else:
+            sag("  Die Regel verliert ihre Freigabe und bleibt gesperrt. Im Schattenbetrieb schreibt sie weiter mit.")
         sag("  Bitte jetzt NICHT an der Regel drehen und noch einmal schauen: Dann waere der Holdout nur noch")
         sag("  eine weitere Stellschraube. Ehrlich ist ab hier nur noch neue Zeit (python schatten_auswerten.py).")
     for w in warnungen:
@@ -480,6 +525,21 @@ def _holdout_zeigen(h: dict, vergleich: str, warnungen: list[str], demo: bool, g
     except OSError as ex:                             # der Bericht ist nur eine Kopie fuer dich zum Nachlesen
         print(f"\nGespeichert: {gespeichert}. {name_bericht} liess sich nicht schreiben ({type(ex).__name__}), "
               "das Ergebnis ist trotzdem sicher gespeichert.")
+
+
+def spuren_der_varianten(regel: rg.Regel, entw: dict, params: dict | None = None) -> dict:
+    """Je Variante des Gitters (und fuer 'params', falls sie nicht im Gitter stehen) die Spur der Regel auf den
+    Entwicklungsdaten 'entw', vor Kosten. Schluessel wie im Walk-Forward: die Parameter als Text."""
+    varianten = {json.dumps(q, sort_keys=True): q for q in [*regel.gitter, *([params] if params else [])]}
+    return {schluessel: v.wochen_spur(v.simuliere(entw, regel.strategie(entw, q), KOSTEN).brutto)
+            for schluessel, q in varianten.items()}
+
+
+def tresor_luecke_text(verloren: list[str], tresor_name: str) -> str:
+    """Ein Satz dazu, dass die Freigabe-Liste Schlusspruefungen kennt, die im Tresor fehlen."""
+    wen = f'"{verloren[0]}"' + (f" und {len(verloren) - 1} weitere" if len(verloren) > 1 else "")
+    return (f"Die Freigabe-Liste kennt eine Schlusspruefung fuer {wen}, aber in {tresor_name} steht sie nicht: "
+            f"Die Datei fehlt oder ist unvollstaendig (zum Beispiel nach einem Umzug, bei dem nur die Liste mitkam).")
 
 
 def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str] | None = None) -> dict | None:
@@ -498,6 +558,9 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
         freigabe = rg.freigabe_laden(datei)
     except ValueError as ex:
         return _bleibt_zu(str(ex))
+    kaputt = tresor_unlesbar(tresor)
+    if kaputt:
+        return _bleibt_zu(tresor_unlesbar_text(tresor, kaputt, demo))
     eintraege = freigabe.get("regeln", {})
 
     # ---- 1. Alles, was den Holdout zu haelt. Bis zur Bestaetigung wird im Holdout nichts gerechnet
@@ -521,7 +584,8 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
         sag(f"  Der Holdout wurde fuer diese Regel schon am {blick['am']} geoeffnet. Das Ergebnis stand im Tresor,")
         sag(f"  fehlte aber in {datei.name}: Der Lauf damals ist vor dem zweiten Speichern abgebrochen.")
         sag("  Es ist jetzt nachgetragen. Gerechnet wurde nichts neu.")
-        _holdout_zeigen(blick, f"Sharpe des Vergleichs: {blick['sharpe_vergleich']:.2f}.", [], demo, datei.name)
+        _holdout_zeigen(blick, f"Sharpe des Vergleichs: {blick['sharpe_vergleich']:.2f}.", [], demo, datei.name,
+                        uebung=uebungsregel(name, demo))
         return blick
     frueher = blick or e.get("holdout")
     if frueher:
@@ -539,6 +603,14 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
     sharpe_test = e.get("werte", {}).get("sharpe_oos")
     if sharpe_test is None:
         return _bleibt_zu(f"In {datei.name} fehlt der Sharpe der Testjahre. Bitte den Gesamt-Lauf neu starten.")
+    verloren = [n for n in rg.blicke_ohne_tresor(freigabe, tresor) if n != name]
+    if verloren:
+        # Die Sperre ueber den Namen traegt die Liste weiter. Die Spuren stehen aber nur im Tresor.
+        return _bleibt_zu(
+            f"{tresor_luecke_text(verloren, tresor.name)} Ohne ihre Spuren laesst sich nicht pruefen, ob {name} "
+            f"dieselbe Wette unter anderem Namen ist. Ausweg 1: {tresor.name} vom alten Rechner zurueckkopieren. "
+            f"Ausweg 2: den Gesamt-Lauf starten (python regeln_pruefen.py{' --demo' if demo else ''}). Gibt es "
+            f"die Regel noch, baut er ihren Eintrag im Tresor nach.")
 
     try:
         regeln, _ = rg.sammeln(demo=demo, nur=[e["bereich"]])
@@ -564,20 +636,33 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
     params = e.get("params") or regel.standard
     noetig = max(0.0, HOLDOUT_SHARPE_ANTEIL * float(sharpe_test))
     begonnen = rg.holdout_begonnen(tresor).get(name)     # Blick vermerkt, aber nie ein Ergebnis gespeichert
-    # Dieselbe Wette unter anderem Namen? Verglichen wird, was die Regel VOR dem Holdout tut.
+    # Dieselbe Wette unter anderem Namen? Verglichen wird, was die Regel VOR dem Holdout tut: ihre gewaehlte
+    # Variante und ihr ganzes Gitter mit dem, was der Tresor zu frueheren Blicken kennt (rg.wette_vergleichen).
     entw = {t: df.loc[df.index < start] for t, df in regel.daten.items()}
-    spur = v.wochen_spur(v.simuliere(entw, regel.strategie(entw, params), KOSTEN).renditen)
-    doppelt = rg.aehnlicher_blick(tresor, name, spur, HOLDOUT_GLEICHLAUF)
+    spuren = spuren_der_varianten(regel, entw, params)
+
+    def ausgang(eintrag: dict) -> str:
+        erg = eintrag.get("ergebnis", {})
+        return "noch ohne Ergebnis" if "bestanden" not in erg else (
+            "bestanden" if erg["bestanden"] else "nicht bestanden")
+    doppelt = rg.aehnlicher_blick(tresor, name, spuren, HOLDOUT_GLEICHLAUF, params)
     if doppelt:
         eintrag, g = doppelt
-        erg = eintrag.get("ergebnis", {})
-        ausgang = "noch ohne Ergebnis" if "bestanden" not in erg else (
-            "bestanden" if erg["bestanden"] else "nicht bestanden")
         return _bleibt_zu(
-            f'Er wurde schon am {eintrag["zeit"]} fuer die Regel "{eintrag["strategie"]}" geoeffnet ({ausgang}). '
-            f"{name} tut auf den Entwicklungsdaten fast dasselbe (Gleichlauf der Wochenrenditen {g:.2f}, ab "
-            f"{HOLDOUT_GLEICHLAUF:.2f} gilt es als dieselbe Wette). Ein zweiter Blick unter anderem Namen waere "
-            f"kein ehrlicher Test mehr.")
+            f'Er wurde schon am {eintrag["zeit"]} fuer die Regel "{eintrag["strategie"]}" geoeffnet '
+            f"({ausgang(eintrag)}). {name} ist dieselbe Wette: Die gewaehlte Variante laeuft auf den "
+            f"Entwicklungsdaten fast genauso wie eine Variante von damals (Gleichlauf der Wochenrenditen {g:.2f}, "
+            f"ab {HOLDOUT_GLEICHLAUF:.2f} gilt es als dieselbe Wette). Ein zweiter Blick unter anderem Namen "
+            f"waere kein ehrlicher Test mehr.")
+    unklar = rg.nicht_vergleichbarer_blick(tresor, name, spuren, regel.maerkte, start, params, HOLDOUT_GLEICHLAUF)
+    if unklar:
+        return _bleibt_zu(
+            f'Er wurde schon am {unklar["zeit"]} fuer die Regel "{unklar["strategie"]}" geoeffnet '
+            f"({ausgang(unklar)}). Ob {name} dieselbe Wette ist, laesst sich nicht pruefen: Vor dem damaligen "
+            f"Holdout gibt es fuer Varianten, auf die es ankommt, weniger als {v.GLEICHLAUF_MIN_WOCHEN} gemeinsame "
+            f"Wochen, in denen beide Regeln schon handeln (oder der alte Eintrag hat keine Spur). Beide handeln "
+            f"denselben Markt, und der Holdout von damals ueberschneidet sich mit dem von heute. Im Zweifel "
+            f"bleibt er zu.")
 
     # ---- 2. Zeigen, was passiert, und bestaetigen lassen ----
     sag(f"  Regel:        {name}   [{regel.bereich}, handelt {', '.join(regel.maerkte)}], Parameter {params}")
@@ -592,6 +677,10 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
     sag("                Auch diese Pruefung kann also eine gute Regel ablehnen oder eine schlechte durchlassen.")
     sag("  Folgen:       Faellt die Regel durch, verliert sie die Freigabe und bleibt gesperrt.")
     sag("                Das geht nur EINMAL. Danach ist der Holdout fuer diese Regel verbraucht.")
+    if uebungsregel(name, demo):
+        sag("  Uebungsregel: Faellt sie durch, zaehlt sie nicht mehr als gepruefte Regel.")
+        for zeile in UEBUNG_TROTZDEM:
+            sag(f"                {zeile}")
     if name in HOLDOUT_SCHON_GESEHEN and not demo:
         sag(f"  Nicht blind:  Vor dem 20.11.2026 war dieser Holdout schon zu sehen: {HOLDOUT_SCHON_GESEHEN[name]}.")
         sag("                Das Ergebnis zaehlt deshalb weniger als bei einer Regel, deren Holdout niemand kannte.")
@@ -618,7 +707,7 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
         try:
             warnungen = tresor_buch.oeffnen(name, params, start, {
                 "tuer": TUER, "status": "begonnen", "am": dt.datetime.now().strftime("%Y-%m-%d %H:%M")},
-                spur=spur)
+                spuren=spuren, maerkte=regel.maerkte)
         except OSError as ex:                        # Tresor nicht beschreibbar: dann lieber gar nicht schauen
             return _bleibt_zu(str(ex))
     r = v.simuliere(regel.daten, regel.strategie(regel.daten, params), KOSTEN).renditen.loc[start:]
@@ -634,33 +723,87 @@ def holdout_oeffnen(name: str, demo: bool = False, eingabe: Callable[[str], str]
     h = {"am": dt.datetime.now().strftime("%Y-%m-%d %H:%M"), "start": str(start.date()),
          "bis": str(r.index[-1].date()), "tage": len(r), "sharpe": round(sharpe, 3), "noetig": round(noetig, 3),
          "bestanden": bestanden, "cagr": round(float(k["CAGR"]), 4), "maxdd": round(float(k["MaxDD"]), 4),
-         "sharpe_vergleich": round(float(kh["Sharpe"]), 3)}
-    tresor_buch.nachtragen(name, {"tuer": TUER, **h}, TUER, params, start)     # zuerst der Tresor ...
+         "sharpe_vergleich": round(float(kh["Sharpe"]), 3), "params": params}
+    # zuerst der Tresor ... (mit den Spuren von HEUTE: Ein begonnener Blick kann aelter sein als der letzte
+    # Gesamt-Lauf, und die Regel rechnet inzwischen vielleicht mit einer anderen Variante)
+    tresor_buch.nachtragen(name, {"tuer": TUER, **h}, TUER, params, start, spuren=spuren, maerkte=regel.maerkte)
     freigabe = rg.freigabe_laden(datei)
     holdout_eintragen(freigabe["regeln"][name], h)
     v.schreibe_sicher(datei, json.dumps(freigabe, indent=2, ensure_ascii=False))     # ... dann die Liste
     _holdout_zeigen(h, f"Zum Vergleich {vergleich_name}: Sharpe {kh['Sharpe']:.2f}, Rendite pro Jahr "
-                       f"{kh['CAGR']:+.1%}.", warnungen, demo, f"{tresor.name}, {datei.name}")
+                       f"{kh['CAGR']:+.1%}.", warnungen, demo, f"{tresor.name}, {datei.name}",
+                    uebung=uebungsregel(name, demo))
     return h
 
 
+def tresor_unlesbar(tresor: Path) -> str:
+    """'' = der Tresor laesst sich lesen (oder es gibt ihn noch nicht). Sonst der Grund in einem Wort.
+    Gefragt wird VOR dem Rechnen: Vorher fiel eine leere oder halbe Datei erst ganz am Ende des Gesamt-Laufs
+    auf, mit einer Python-Fehlermeldung und ohne dass Liste oder Bericht geschrieben wurden."""
+    try:
+        blicke = v.HoldoutTresor(tresor).bisherige_blicke()
+        if not isinstance(blicke, list) or not all(isinstance(b, dict) for b in blicke):
+            return "falscher Aufbau"                 # z. B. "{}" oder "null": gueltiges JSON, aber keine Blicke
+        holdout_blicke(tresor)
+        return ""
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as ex:
+        return type(ex).__name__
+
+
+def tresor_unlesbar_text(tresor: Path, grund: str, demo: bool) -> str:
+    return (f"{tresor.name} laesst sich nicht lesen ({grund}). In der Datei steht jeder Blick in den Holdout.\n"
+            f"Ausweg 1: eine Kopie der Datei zurueckspielen.\n"
+            f"Ausweg 2: die Datei umbenennen (nicht loeschen) und den Gesamt-Lauf starten "
+            f"(python regeln_pruefen.py{' --demo' if demo else ''}).\n"
+            f"Die Sperren, die in der Freigabe-Liste stehen, gelten dabei weiter, und der Lauf baut ihre "
+            f"Eintraege im Tresor nach.")
+
+
 def gedaechtnis_fehlt() -> bool:
-    """Liegt in diesem Ordner noch KEINE der Dateien, in denen sich die Pruefung etwas merkt?
+    """Gab es in diesem Ordner noch KEINEN Gesamt-Lauf? Dann fehlt die Freigabe-Liste.
     Das ist beim allerersten Lauf so - und nach einem Umzug auf einen neuen Rechner, wenn nur das Repo
-    kopiert wurde: Diese Dateien stehen in .gitignore und reisen nicht mit."""
-    namen = [rg.FREIGABE_DATEI.name, TRESOR, VERSUCHSBUCH, STAND]
-    return not any((rg.ORDNER / n).exists() for n in namen)
+    kopiert wurde: Die Dateien, in denen sich die Pruefung etwas merkt, stehen in .gitignore und reisen
+    nicht mit. Gefragt wird nach der Liste und nicht nach 'irgendeiner dieser Dateien': Schon ein Teil-Lauf
+    (--nur) legt Versuchsbuch und Stand an. Danach haette der Gesamt-Lauf geschwiegen, der die Freigaben vergibt."""
+    return not rg.FREIGABE_DATEI.exists()
 
 
-GEDAECHTNIS_WARNUNG = [
-    "ACHTUNG: In diesem Ordner gibt es noch keine Gedaechtnis-Dateien (Freigabe-Liste, Versuchsbuch, "
-    "Holdout-Tresor).",
-    "  Ist das wirklich der allererste Lauf? Dann ist alles in Ordnung.",
-    "  Bist du von einem anderen Rechner umgezogen, fehlen sie hier: Alle Sperren aus der Schlusspruefung und alle",
-    "  gezaehlten Versuche sind dann vergessen. Eine durchgefallene Regel koennte wieder freigegeben werden, und",
-    "  Pruefung 5 waere zu leicht. Kopiere die Dateien vom alten Rechner und starte den Lauf noch einmal",
-    "  (welche Dateien, steht in LAPTOP_EINRICHTEN.md im Abschnitt 'Umzug auf einen neuen Rechner').",
-]
+def gedaechtnis_warnung() -> list[str]:
+    """Die Warnung dazu. Sie nennt auch, welche der anderen Gedaechtnis-Dateien hier (noch) nicht liegen."""
+    andere = [TRESOR, VERSUCHSBUCH, STAND]
+    da = [n for n in andere if (rg.ORDNER / n).exists()]
+    zeilen = [f"ACHTUNG: In diesem Ordner gab es noch keinen Gesamt-Lauf (die Freigabe-Liste {rg.FREIGABE_DATEI.name} "
+              "fehlt)."]
+    if len(da) < len(andere):
+        zeilen.append(f"  Auch nicht da: {', '.join(n for n in andere if n not in da)}.")
+    if da:
+        zeilen.append(f"  Schon da: {', '.join(da)}.")
+    if VERSUCHSBUCH in da or STAND in da:
+        zeilen += ["  Versuchsbuch und Stand legt schon ein Teil-Lauf (--nur) an. Stammen sie von diesem Rechner,",
+                   "  ersetzen sie die Dateien vom alten Rechner nicht."]
+    return zeilen + [
+        "  Ist das wirklich dein allererster Gesamt-Lauf? Dann ist alles in Ordnung.",
+        "  Bist du von einem anderen Rechner umgezogen, fehlt hier dessen Gedaechtnis: Sperren aus der",
+        "  Schlusspruefung und gezaehlte Versuche sind dann vergessen. Eine durchgefallene Regel koennte wieder",
+        "  freigegeben werden, und Pruefung 5 waere zu leicht. Kopiere die Dateien vom alten Rechner und starte",
+        "  den Lauf noch einmal (welche Dateien, steht in LAPTOP_EINRICHTEN.md im Abschnitt 'Umzug auf einen",
+        "  neuen Rechner').",
+    ]
+
+
+def zaehlung_fehlt(alt: dict, im_buch: int) -> list[str]:
+    """Die Freigabe-Liste stammt aus einem Ordner, in dem schon Versuche gezaehlt wurden - hier liegen aber
+    weder Versuchsbuch noch Stand. So sieht es nach einem Umzug aus, bei dem nur ein Teil der Dateien mitkam.
+    Die Luecke im Buch faellt dann nicht von selbst auf: Der Stand, der sie melden wuerde, fehlt ja auch.
+    Nur ein Hinweis, keine Sperre: Wer bewusst neu anfaengt, darf das (und liest ihn genau einmal)."""
+    gezaehlt = int(alt.get("versuche_gezaehlt", 0) or 0)
+    if not alt.get("stand_datei") or not gezaehlt or im_buch or (rg.ORDNER / STAND).exists():
+        return []
+    return [f"HINWEIS: Die Freigabe-Liste kennt {gezaehlt} gezaehlte Versuche, hier liegen aber weder {VERSUCHSBUCH} "
+            f"noch {STAND}.",
+            "  Sind sie bei einem Umzug auf dem alten Rechner geblieben? Dann kopiere sie hierher und starte den Lauf",
+            "  noch einmal. Sonst beginnt die Zaehlung fuer Pruefung 5 jetzt neu: Varianten von Regeln, die es nicht",
+            "  mehr gibt, zaehlen dann nicht mehr mit. Erhalten bleibt nur der bisherige Hoechstwert der Huerde."]
 
 
 def main(argv=None):
@@ -688,10 +831,15 @@ def main(argv=None):
     sag(f"Regel-Pruefung {dt.datetime.now():%Y-%m-%d %H:%M}, Daten: "
         f"{'KUENSTLICH (nur Funktionstest)' if args.demo else 'echt (Yahoo und deine Quellen)'}")
     teil_lauf = bool(args.nur) and not args.demo
-    erster_lauf = not args.demo and gedaechtnis_fehlt()          # vor dem Lauf fragen: Er legt die Dateien an
-    if erster_lauf:
-        for zeile in GEDAECHTNIS_WARNUNG:
-            sag(zeile)
+    # Vor dem Lauf fragen: Er legt die Dateien an. Die Warnung steht in JEDEM Lauf mit echten Daten, bis es
+    # die Freigabe-Liste gibt, also auch in Teil-Laeufen und im ersten Gesamt-Lauf danach.
+    warnung = [] if args.demo or not gedaechtnis_fehlt() else gedaechtnis_warnung()
+    for zeile in warnung:
+        sag(zeile)
+    kaputt = tresor_unlesbar(rg.ORDNER / (TRESOR_DEMO if args.demo else TRESOR))
+    if kaputt:                                       # vor dem Rechnen, nicht erst nach vielen Minuten
+        raise SystemExit("Abbruch, es wurde nichts geprueft und nichts gespeichert: " + tresor_unlesbar_text(
+            rg.ORDNER / (TRESOR_DEMO if args.demo else TRESOR), kaputt, args.demo))
     try:
         regeln, hinweise = rg.sammeln(demo=args.demo, nur=args.nur)
     except ValueError as ex:                         # z. B. zwei Regeln mit demselben Namen
@@ -712,6 +860,9 @@ def main(argv=None):
     except ValueError as ex:                         # halbe Datei nach einem abgebrochenen Lauf
         sag(f"HINWEIS: {ex}\n         Dieser Lauf schreibt sie neu.")
         alt = {}
+    ohne_zaehlung = [] if args.demo else zaehlung_fehlt(alt, vorher)
+    for zeile in ohne_zaehlung:
+        sag(zeile)
     # Das Gedaechtnis neben dem Buch (eigene Datei): welche Varianten es je gab und wie hoch die Huerde
     # schon einmal war. Demo-Laeufe haben nichts davon auf der Platte. Aeltere Laeufe fuehrten die Zahl der
     # Varianten in der Freigabe-Liste: Sie wird einmal uebernommen. Eine Liste von diesem Programmstand
@@ -769,16 +920,53 @@ def main(argv=None):
     # Fruehere Schlusspruefungen gelten weiter: Wer im Holdout durchgefallen ist, bleibt gesperrt.
     # Zwei Quellen (Tresor und alte Freigabe-Liste), damit eine geloeschte Datei die Sperre nicht aufhebt.
     tresor = rg.ORDNER / (TRESOR_DEMO if args.demo else TRESOR)
+    # Kennt die alte Liste Schlusspruefungen, die im Tresor fehlen (Datei verloren, beim Umzug nicht
+    # mitgenommen)? Dann fehlen dort die Spuren, und dieselbe Regel unter anderem Namen bliebe unerkannt.
+    # Gibt es die Regel noch, wird ihr Eintrag nachgebaut: Ergebnis aus der Liste, Spuren aus der Regel von heute.
+    tresor_luecke, nachgebaut = rg.blicke_ohne_tresor(alt, tresor), []
+    geladen = {r.name: r for r in regeln}
+    for n in ([] if teil_lauf else tresor_luecke):
+        spuren = zwischen.get(n, {}).get("_spuren")
+        if not spuren and n in geladen:              # die Pruefung kam nicht bis zu den Spuren: direkt rechnen
+            try:
+                spuren = spuren_der_varianten(geladen[n], v.teile_holdout(geladen[n].daten, HOLDOUT_ANTEIL)[0])
+            except Exception:                        # noqa: BLE001 - eine kaputte Regel stoppt nicht alle
+                spuren = None
+        if spuren:
+            # Welche Variante damals geprueft wurde, steht im Ergebnis. Bei aelteren Eintraegen fehlt das: Dann
+            # ist es unsicher, und beim Vergleich zaehlt jede Variante, als waere sie die gepruefte.
+            geprueft = alt["regeln"][n]["holdout"].get("params")
+            try:
+                v.HoldoutTresor(tresor).nachbauen(
+                    n, geprueft if geprueft is not None else alt["regeln"][n].get("params") or {},
+                    {"tuer": TUER, **alt["regeln"][n]["holdout"]}, spuren, geladen[n].maerkte,
+                    variante_unsicher=geprueft is None)
+                nachgebaut.append(n)
+            except OSError as ex:
+                sag(f"HINWEIS: {tresor.name} liess sich nicht schreiben ({type(ex).__name__}).")
+    tresor_luecke = [n for n in tresor_luecke if n not in nachgebaut]
     blicke = holdout_blicke(tresor)
+    aufgehoben = []                  # (Regel, Quelle): geerbte Sperren, die diesmal nicht mehr gelten
     for n, e in ergebnisse.items():
-        h = blicke.get(n) or alt.get("regeln", {}).get(n, {}).get("holdout")
+        alt_h = alt.get("regeln", {}).get(n, {}).get("holdout")
+        # Der EIGENE Blick gilt fuer immer, egal welche Variante die Regel inzwischen waehlt
+        h = blicke.get(n) or (alt_h if alt_h and not alt_h.get("wie") else None)
         if not h:
-            # Dieselbe Wette unter anderem Namen: Ist eine Regel, die fast dasselbe tut, im Holdout schon
+            # Dieselbe Wette unter anderem Namen: Ist eine Regel, die dasselbe tut, im Holdout schon
             # durchgefallen, gilt ihre Sperre auch hier. Sonst genuegte ein neuer Name fuer einen neuen Versuch.
-            doppelt = rg.aehnlicher_blick(tresor, n, zwischen.get(n, {}).get("_spur"), HOLDOUT_GLEICHLAUF)
-            if doppelt and doppelt[0]["ergebnis"].get("bestanden") is False:
-                h = {**{k: w for k, w in doppelt[0]["ergebnis"].items() if k != "tuer"},
+            # Diese GEERBTE Sperre wird in jedem Gesamt-Lauf neu abgeleitet. Waehlt die Regel inzwischen eine
+            # Variante, die etwas anderes tut, faellt sie weg: Einen eigenen Blick hatte die Regel ja nie.
+            spuren, gewaehlt = zwischen.get(n, {}).get("_spuren"), zwischen.get(n, {}).get("params")
+            # Gefragt wird nur nach DURCHGEFALLENEN Blicken: Ein bestandener, der noch etwas aehnlicher laeuft,
+            # darf die Sperre nicht verdecken.
+            doppelt = rg.aehnlicher_blick(tresor, n, spuren, HOLDOUT_GLEICHLAUF, gewaehlt, durchgefallen=True)
+            if doppelt:
+                h = {**{k: w for k, w in doppelt[0]["ergebnis"].items() if k not in ("tuer", "params")},
                      "wie": doppelt[0]["strategie"], "gleichlauf": round(doppelt[1], 3)}
+            elif alt_h and rg.geerbte_sperre_haelt(tresor, alt_h["wie"], spuren, gewaehlt, HOLDOUT_GLEICHLAUF):
+                h = alt_h                            # nicht neu ableitbar (Quelle oder Spuren fehlen): Sie haelt
+            elif alt_h:
+                aufgehoben.append((n, alt_h["wie"]))
         if h:
             holdout_eintragen(e, h)
     behalten = [n for n in behalten if ergebnisse[n]["freigegeben"]]
@@ -814,10 +1002,31 @@ def main(argv=None):
         sag("  dabei NICHT loeschen: Ohne sie verkauft der Abendlauf offene Positionen.")
         sag("  Bei Ausweg 2 sind die fehlenden Versuche vergessen und Pruefung 5 ist ab dann zu leicht. "
             "Bitte aufschreiben.")
-    if erster_lauf:                                  # noch einmal am Ende: Dort wird der Bericht gelesen
+    if warnung or ohne_zaehlung:                     # noch einmal am Ende: Dort wird der Bericht gelesen
         sag("")
-        for zeile in GEDAECHTNIS_WARNUNG:
+        for zeile in warnung + ohne_zaehlung:
             sag("  " + zeile)
+    if nachgebaut:
+        sag(f"\n  HINWEIS: {tresor.name} kannte die Schlusspruefung fuer {', '.join(nachgebaut)} nicht mehr "
+            "(Datei verloren oder")
+        sag("  beim Umzug nicht mitgenommen). Der Eintrag wurde nachgebaut: das Ergebnis aus der Freigabe-Liste, "
+            "die Spuren")
+        sag("  aus der Regel von heute. Damit wird dieselbe Regel unter einem anderen Namen wieder erkannt.")
+    if aufgehoben:
+        sag("\n  HINWEIS: Geerbte Sperre aufgehoben: "
+            + ", ".join(f'{n} (war gesperrt als "{quelle}")' for n, quelle in aufgehoben) + ".")
+        sag("  Die Regel waehlt inzwischen eine Variante, die auf den Entwicklungsdaten nicht mehr so laeuft wie die "
+            "Regel,")
+        sag("  die im Holdout durchgefallen ist. Einen eigenen Blick in den Holdout hatte sie nie.")
+    if tresor_luecke:
+        sag(f"\n  ACHTUNG: {tresor_luecke_text(tresor_luecke, tresor.name)}")
+        sag("  Die Sperre ueber den Namen gilt weiter. Dieselbe Regel unter einem ANDEREN Namen laesst sich aber "
+            "nicht mehr")
+        sag("  erkennen, weil ihre Spuren fehlen. Solange das so ist, bleibt der Holdout fuer alle anderen Regeln "
+            "zu.")
+        sag(f"  Ausweg: {tresor.name} vom alten Rechner zurueckkopieren. Oder die Regel wieder in die "
+            "Regel-Zentrale aufnehmen")
+        sag("  und den Gesamt-Lauf starten: Dann wird ihr Eintrag nachgebaut.")
     frei = [n for n, e in ergebnisse.items() if e["freigegeben"]]
     if teil_lauf:
         sag(f"\n  TEIL-LAUF (--nur): nur zum Anschauen. 5 von 5 haetten: {', '.join(frei) if frei else 'keine'}.")

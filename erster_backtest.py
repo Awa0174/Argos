@@ -82,8 +82,8 @@ if __name__ == "__main__":
     df = backtest(kurs, SMA_TAGE, KOSTEN)
 
     print(f"\n{TICKER} von {df.index[0].date()} bis {df.index[-1].date()}")
-    print(f"Die Zeit ab {holdout_start.date()} bleibt zu (Holdout, die letzten {HOLDOUT_ANTEIL:.0%}). Sie gehoert der "
-          f"Schlusspruefung")
+    print(f"Die Zeit ab {holdout_start.date()} bleibt zu (Holdout, die letzten {HOLDOUT_ANTEIL * 100:.0f} %). "
+          f"Sie gehoert der Schlusspruefung")
     print("in regeln_pruefen.py. Wer sie hier schon ansieht, kennt das Ergebnis vorher.")
     print("Trades:", int(df["position"].diff().abs().sum()))
     tabelle = pd.DataFrame({

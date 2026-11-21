@@ -41,6 +41,13 @@ Reihenfolge in `pruefe_order()`:
 | 9 | Exposure Budgeting | Alle Positionen zusammen max. 100 % des Kontos, pro Markt 60 %, pro Strategie 100 %, alle Stop-Risiken zusammen max. 5 %. | `max_exposure_*`, `max_offenes_risiko` |
 | 10 | Emergency Kill Switch | 3 technische Fehler in Folge (kaputte Kurse, Kurssprung über 25 %, Broker-Fehler) → Notaus. Mit Datei: Liegt `NOTAUS.txt` im Ordner, ist alles gestoppt. Du kannst sie auch selbst anlegen. | `max_fehler_in_folge = 3` |
 
+**Ehrlich zum Notaus (Baustein 10) im Abendlauf.** Die kleine Gegenprüfung am 20.11.2026 hat zwei Dinge gezeigt:
+
+- **„Alles gestoppt“ heißt wirklich alles.** Liegt `NOTAUS.txt` im Ordner, kauft der Abendlauf nicht, er verkauft nicht und er setzt keinen Stop. Offene Positionen behalten ihren Stop beim Broker. Der Lauf endet trotzdem ordentlich: Er sagt in der Statuszeile, was er nicht getan hat, und schreibt Zustand, Kontostand und Protokoll. Bis dahin brach er mit einer Fehlermeldung ab, sobald er bei aktivem Notaus eine Position schließen oder einen fehlenden Stop setzen wollte, und schrieb nichts mit. Willst du bei aktivem Notaus eine Position loswerden, schließe sie in MetaTrader 5 von Hand.
+- **Der Zähler „3 Fehler in Folge“ löst im Abendlauf praktisch nie aus.** Er zählt nur innerhalb eines Laufs, und jeder plausible Kurs setzt ihn auf null zurück. Mit zwei Symbolen kommt er nicht über 1. Nachgestellt: Acht Abende hintereinander, an denen jede Order scheitert (16 Versuche), ergeben keinen Notaus. Im Abendlauf wirkt der Notaus also nur über die Datei, die du selbst anlegst, und über den Verfalls-Check (ab 60 Paper-Tagen). Was du dafür bekommst: Eine gescheiterte Order steht jetzt jeden Abend als „NICHT AUSGEFUEHRT“ mit Grund in der Statuszeile.
+
+Offen und deine Entscheidung: Soll der Zähler über mehrere Abende zählen? Dann würde auch eine harmlose Ursache, zum Beispiel drei Abende mit geschlossenem Markt, das Programm stilllegen, bis du die Datei löschst. Ich habe das deshalb nicht von mir aus geändert.
+
 ## Testen (im Ordner `trading_ki`, PowerShell)
 
 ```powershell

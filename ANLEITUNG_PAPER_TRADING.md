@@ -68,9 +68,32 @@ Was dabei passiert:
 Der Stop liegt als echte Stop-Loss-Order beim Broker. Er greift also auch, wenn dein Laptop aus ist.
 
 **Sperre nach einem Stop:** Verschwindet eine Position, ohne dass das Programm sie selbst verkauft hat, war das ein
-Stop. Dann kauft es dieses Symbol erst wieder, nachdem die Regeln einmal „raus“ gesagt haben. Verkauft das Programm
-selbst (weil die Regeln „raus“ sagen), ist das kein Stop: Sagen die Regeln am nächsten Abend wieder „investiert“,
-wird gekauft. Bis zum 20.11.2026 wurde ein eigener Verkauf fälschlich wie ein Stop behandelt.
+Stop. Was dann gilt, hängt von der Fassung der Risiko-Schicht ab. Mit der Fassung „notbremse“ (seit dem 20.11.2026
+eingestellt) pausiert das Symbol 14 Handelstage. Danach darf es wieder gekauft werden, auch wenn die Regeln in der
+Zwischenzeit nie „raus“ gesagt haben. Mit der Fassung „standard“ kauft das Programm das Symbol erst wieder, nachdem die
+Regeln einmal „raus“ gesagt haben. Verkauft das Programm selbst (weil die Regeln „raus“ sagen), ist das kein Stop:
+Sagen die Regeln am nächsten Abend wieder „investiert“, wird gekauft. Bis zum 20.11.2026 wurde ein eigener Verkauf
+fälschlich wie ein Stop behandelt.
+
+**Wenn eine Order nicht ausgeführt wird:** Lehnt der Broker eine Order ab oder kommt keine Antwort, steht in der
+Statuszeile und in `paper_protokoll.csv` „NICHT AUSGEFUEHRT“ mit dem Grund, zum Beispiel `KAUF NICHT AUSGEFUEHRT`
+und dahinter „vom Broker abgelehnt, Code …“. Bis zum 20.11.2026 stand dort trotzdem „KAUF“ oder „fehlenden Stop
+gesetzt“, und nur eine Risiko-Zeile weiter unten zeigte die Ablehnung. Steht bei einer Position „hat KEINEN Stop“,
+setze bitte in MT5 selbst einen Stop oder schließe die Position.
+
+**Alte Kurse von MT5:** Ist die letzte Tageskerze von MT5 älter als 5 Tage, überspringt der Lauf das Symbol und sagt
+das in der Statuszeile. Meist ist MT5 dann nicht mit dem Server verbunden. Eine offene Position in diesem Symbol wird
+an so einem Abend nicht angefasst. Ihr Stop liegt beim Broker.
+
+**Wenn MT5 die Positionen nicht nennt:** Meldet MT5 beim Abfragen der offenen Positionen einen Fehler, bricht der Lauf
+mit „ABBRUCH“ ab, bevor er etwas sendet oder speichert. Vorher hielt er in diesem Fall jede offene Position für
+ausgestoppt und merkte sich eine falsche Pause. Einfach MT5 prüfen und den Lauf noch einmal starten.
+
+**Wenn sich `paper_zustand.json` nicht lesen oder schreiben lässt:** Ist die Datei leer oder beschädigt, startet der
+Lauf nicht und sagt, was zu tun ist. Lässt sie sich nur gerade nicht schreiben (zum Beispiel, weil ein anderes
+Programm sie festhält), läuft er zu Ende und nennt mit „ACHTUNG“, was beim Broker ausgeführt, aber nicht gemerkt ist.
+Dann die Datei in anderen Programmen schließen und den Lauf gleich noch einmal starten. Ein Kauf wird dabei nicht
+doppelt ausgeführt.
 
 **CSV-Dateien nur ansehen, nie speichern:** Ein Doppelklick öffnet eine CSV-Datei in Excel. Ansehen ist in Ordnung.
 Bitte nie speichern: Excel schreibt beim Speichern das Datum um (aus `2026-09-01` wird `01.09.2026`) und kann auch
@@ -108,10 +131,10 @@ python -m unittest test_paper_trading.py -v   # mit einem nachgebauten MT5, am E
 ```
 
 Die Tests prüfen: Ein Echtgeldkonto wird abgelehnt, der Trockenlauf sendet nichts, der Stop liegt unter dem Kurs, das Risiko bleibt höchstens 1 %, die Datei `NOTAUS.txt` blockiert, und fremde Positionen bleiben unberührt.
-**Ehrlich gesagt:** Mit einem echten MT5 konnte ich das Programm nicht testen. Beim ersten echten Lauf bitte immer zuerst den Trockenlauf machen und mir die Ausgabe schicken.
+**Ehrlich gesagt:** Mit einem echten MT5 konnte ich das Programm nicht testen. Beim ersten echten Lauf bitte immer zuerst den Trockenlauf machen und mir die Ausgabe schicken. Das gilt besonders für die Fehlerfälle: Wie ein echtes MT5 eine Ablehnung, eine fehlende Antwort oder eine gescheiterte Abfrage genau meldet, kenne ich nur aus seiner Beschreibung.
 
 ## Sofort stoppen und Rückgängig machen
 
-- **Sofort stoppen:** Lege im Ordner eine Datei `NOTAUS.txt` an. Dann eröffnet das Programm nichts Neues mehr. Zum Entsperren löschst du die Datei. Das ist etwas anderes als die „Notbremse“ in `ANLEITUNG_RISIKO.md`. Die ist eine Fassung der Risiko-Schicht mit festem Stop.
+- **Sofort stoppen:** Lege im Ordner eine Datei `NOTAUS.txt` an. Dann sendet das Programm gar nichts mehr an den Broker: Es kauft nicht, es verkauft nicht und es setzt keinen Stop. Offene Positionen bleiben also offen, ihr Stop liegt weiter beim Broker. Der Lauf sagt das jeden Abend in der Ausgabe („NOTAUS ist aktiv“) und schreibt weiter alles mit. Willst du eine Position loswerden, schließe sie in MT5 von Hand (nächster Punkt). Zum Entsperren löschst du die Datei. Bis zum 20.11.2026 brach der Lauf mit einer Fehlermeldung ab, sobald er bei aktivem Notaus eine Position schließen wollte. Das ist etwas anderes als die „Notbremse“ in `ANLEITUNG_RISIKO.md`. Die ist eine Fassung der Risiko-Schicht mit festem Stop.
 - **Alles schließen:** In MT5 im Fenster „Handel“ mit Rechtsklick auf die Position → Schließen.
 - **Rückgängig machen:** Lösche `paper_trading_mt5.py`, `test_paper_trading.py`, `ANLEITUNG_PAPER_TRADING.md` und die `paper_*`-Dateien. Am Rest ändert sich nichts.

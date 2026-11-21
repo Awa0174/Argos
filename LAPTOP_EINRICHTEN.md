@@ -88,13 +88,21 @@ Wenn du nur einzelne Dateien mitnimmst, dann **vor dem ersten Lauf** mindestens 
 
 Für das Paper Trading kommen dazu: `paper_zustand.json`, `paper_protokoll.csv`, `paper_konto.csv`, `regeln_stimmen.csv` und `vorhersagen.csv`. Ohne sie fehlt nur der bisherige Verlauf.
 
+**Wichtig, falls es sie gibt:** `NOTAUS.txt`. Diese Datei ist der Notaus. Solange sie im Ordner liegt, eröffnet das Paper Trading nichts Neues. Du kannst sie selbst angelegt haben, oder das Programm hat sie nach drei technischen Fehlern in Folge geschrieben. Bleibt sie auf dem alten Rechner zurück, ist der Notaus auf dem neuen Rechner aufgehoben, ohne dass du das entschieden hast. Nimm sie also mit und lösche sie erst, wenn du den Grund kennst.
+
 Deine Schlüssel stehen in `schluessel.env`. Diese Datei bitte nur mit dem USB-Stick übertragen, nie per E-Mail oder Chat.
 
 Nicht jede Datei gibt es schon. Was auf dem alten Rechner fehlt, musst du nicht mitnehmen.
 
-**Das Programm warnt dich:** Findet `python regeln_pruefen.py` im Ordner keine dieser Gedächtnis-Dateien, steht am Anfang und am Ende des Berichts eine Warnung mit „ACHTUNG“. Beim allerersten Lauf überhaupt ist das normal. Nach einem Umzug heißt es: erst die Dateien kopieren, dann noch einmal starten.
+**Das Programm warnt dich:** Solange im Ordner die Freigabe-Liste `regeln_freigabe.json` fehlt, gab es dort noch keinen Gesamt-Lauf. Dann steht bei `python regeln_pruefen.py` am Anfang und am Ende des Berichts eine Warnung mit „ACHTUNG“. Sie nennt auch, welche der anderen Dateien fehlen. Beim allerersten Gesamt-Lauf überhaupt ist das normal. Nach einem Umzug heißt es: erst die Dateien kopieren, dann noch einmal starten.
 
-Ehrlich dazu: Die Warnung kommt nur, wenn **alle** Dateien fehlen. Fehlt nur eine, merkt das Programm es an anderer Stelle: Ein kleineres Versuchsbuch als früher sperrt alle Freigaben, und eine Sperre aus der Schlussprüfung steht doppelt im Tresor und in der Freigabe-Liste.
+Die Warnung bleibt, bis der erste Gesamt-Lauf die Liste geschrieben hat. Ein Teil-Lauf mit `--nur` schreibt keine Liste, die Warnung steht also auch in jedem Teil-Lauf davor. Ein Teil-Lauf legt aber schon ein neues Versuchsbuch an. Das ersetzt das Buch vom alten Rechner nicht.
+
+Ehrlich dazu: Liegt die Freigabe-Liste da, kommt diese Warnung nicht mehr, auch wenn eine andere Datei fehlt. Das merkt das Programm an anderer Stelle:
+
+- Fehlt nur das Versuchsbuch samt seiner Sicherung, sperrt das alle Freigaben, bis die fehlenden Varianten wieder da sind.
+- Fehlt der Tresor, steht eine Sperre aus der Schlussprüfung noch in der Freigabe-Liste. Der Holdout bleibt dann für alle anderen Regeln zu, bis der Gesamt-Lauf den Eintrag nachgebaut hat.
+- Fehlen Versuchsbuch und `pruefung5_stand.json` beide, steht im Bericht nur ein Hinweis, und nichts wird gesperrt. Die Zählung für Prüfung 5 beginnt dann neu. Erhalten bleibt nur der bisherige Höchstwert der Hürde, weil er auch in der Freigabe-Liste steht.
 
 ## Rückgängig machen
 

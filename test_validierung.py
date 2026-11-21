@@ -6,10 +6,17 @@ Wichtig: Hier wird auch geprueft, dass die Pruefungen ECHTE Fehler finden
 """
 import datetime as dt
 import functools
+import importlib
 import importlib.metadata
 import json
+import math
+import os
+import sqlite3
+import sys
 import tempfile
+import textwrap
 import unittest
+import zoneinfo
 from pathlib import Path
 
 import numpy as np
@@ -53,6 +60,29 @@ def haelt_im_rueckblick_strategie(daten, params):
     g = pd.DataFrame({"A": np.nan}, index=index)
     g.iloc[0] = 1.0
     g.iloc[-1] = 0.0
+    return g
+
+
+def signal_von_morgen_strategie(daten, params):
+    """Der haeufigste Fehler: Das Signal ist um einen Tag nach vorn gezogen. Mit allen Daten steht am Tag t
+    schon das Signal von t+1, mit den Daten bis t steht dort eine Luecke."""
+    return v.sma_strategie(daten, params).shift(-1)
+
+
+def verkauft_zu_spaet_im_rueckblick_strategie(daten, params):
+    """Kauft am ersten Tag, danach nur Luecken. Am VORLETZTEN Tag, den sie sieht, sagt sie 'verkaufen'.
+    Am letzten Tag steht in beiden Rechnungen eine Luecke, verschieden ist nur die Entscheidung davor."""
+    g = pd.DataFrame({"A": np.nan}, index=daten["A"].index)
+    g.iloc[0] = 1.0
+    g.iloc[-2] = 0.0
+    return g
+
+
+def monats_strategie(daten, params):
+    """Kausal mit langen Luecken: entscheidet nur am ersten Handelstag jedes Monats, sonst Luecke."""
+    g = v.sma_strategie(daten, params)
+    monat = pd.Series(g.index.to_period("M"), index=g.index)
+    g.loc[(monat == monat.shift()).to_numpy()] = np.nan
     return g
 
 
@@ -301,6 +331,138 @@ class TestMelder(unittest.TestCase):
         # So ein Modell muss in der Strategie aus 'daten' gelernt werden - dann sieht es pruefe_lookahead.
         self.assertFalse(v.traegt_fertige_daten(self.bauer(np.array([0.11, -0.42, 0.07, 0.31, -0.05]))))
 
+    def test_lange_reihen_von_ja_nein_werten_und_texten_werden_gemeldet(self):
+        # Fund der kleinen Gegenpruefung (20.11.2026): Texte und Ja/Nein-Werte zaehlten gar nicht. Ein Signal je
+        # Tag als Liste von True/False oder von Woertern ("kaufen", "raus") galt als Einstellung und kam durch.
+        tage = self.tage
+        kaufen = [bool(i % 3) for i in range(len(tage))]
+        woerter = ["kaufen" if k else "raus" for k in kaufen]
+        faelle = {
+            "Liste von Ja/Nein": (kaufen, "darin 300 Ja/Nein-Werte (mehr als 20"),
+            "Liste von Woertern": (woerter, "darin 300 Texte (mehr als 250"),
+            "dict Tag als Text -> Wort": ({str(t.date()): w for t, w in zip(tage, woerter)},
+                                          "darin 300 Zeitpunkte (mehr als 3"),
+            "numpy-Reihe von Ja/Nein": (np.array(kaufen), "numpy mit 300 Werten"),
+            "numpy-Reihe von vier Tagen": (np.array(tage[:4], dtype="datetime64[D]"),
+                                           "numpy mit 4 Zeitpunkten (mehr als 3"),
+            "numpy-Reihe von Tagen als Text": (np.array([str(t.date()) for t in tage[:4]]),
+                                               "darin 4 Zeitpunkte (mehr als 3"),
+            "langer Text in einem dict": ({"GLD": "2020-01-01;1.5\n" * 200}, "Text mit 3000 Zeichen"),
+            "langer Text in einer Liste": (["2020-01-01;1.5\n" * 200], "Text mit 3000 Zeichen"),
+        }
+        for name, (mitgebracht, grund) in faelle.items():
+            funde = v.fertige_daten(self.bauer(mitgebracht))
+            self.assertEqual(len(funde), 1, name)
+            self.assertIn(grund, funde[0], name)
+        # Die Grenzen genau: 20 Ja/Nein-Werte und 250 Texte sind noch Einstellungen
+        self.assertEqual(v.MAX_TEXTE, 250)
+        self.assertFalse(v.traegt_fertige_daten(self.bauer([True, False] * 10)))
+        self.assertTrue(v.traegt_fertige_daten(self.bauer([True, False] * 10 + [True])))
+        self.assertFalse(v.traegt_fertige_daten(self.bauer([f"T{i}" for i in range(250)])))
+        self.assertTrue(v.traegt_fertige_daten(self.bauer([f"T{i}" for i in range(251)])))
+        # Zahlen und Tage zaehlen getrennt: 20 Gewichte und 3 Tage zusammen sind noch Einstellungen
+        self.assertFalse(v.traegt_fertige_daten(self.bauer({"gewichte": [0.05] * 20, "tage": tage[:3]})))
+
+    def test_tage_als_text_in_vielen_schreibweisen(self):
+        # Fund der kleinen Gegenpruefung: Nur "2020-03-09" galt als Tag. Dieselbe Liste in deutscher Schreibweise
+        # zaehlte als Text und kam durch. Ab dem vierten Tag ist es keine Einstellung mehr.
+        schreibweisen = [
+            ["2020-03-09", "2020-03-10", "2020-03-11", "2020-03-12"],
+            ["2020/03/09", "2020/03/10", "2020/03/11", "2020/03/12"],
+            ["09.03.2020", "10.03.2020", "11.03.2020", "12.03.2020"],
+            ["9.3.20", "10.3.20", "11.3.20", "12.3.20"],
+            ["03/09/2020", "03/10/2020", "03/11/2020", "03/12/2020"],
+            ["9. M\u00e4rz 2020", "10. Mai 2020", "1. Dezember 2020", "3. Okt. 2021"],
+            ["09 Mar 2020", "10 May 2020", "01 Dec 2020", "03 Oct 2021"],
+            ["Mar 9, 2020", "May 10, 2020", "Dec 1, 2020", "Oct 3, 2021"],
+            ["Jan 2020", "Feb 2020", "Mrz 2020", "April 2020"],
+            ["2020Q1", "2020Q2", "2020Q3", "2020Q4"],
+            ["2020-W11", "2020-W12", "2020-W13", "2020-W14"],
+            ["2020-03-09T00:00:00", "2020-03-10 16:30", "2020-03-11T00:00:00+01:00", "2020-03-12 08:00"],
+        ]
+        for texte in schreibweisen:
+            self.assertTrue(v.traegt_fertige_daten(self.bauer(texte)), texte)
+            self.assertFalse(v.traegt_fertige_daten(self.bauer(texte[:3])), texte)
+        # Was nur so aehnlich aussieht, bleibt Text: Ticker, Versionsnummern, Adressen, ein Monat ohne Jahr
+        self.assertEqual(v.fertige_daten(self.bauer(
+            ["GLD", "BRK.B", "MAR", "DEC", "NOV", "T10", "1.2.3", "192.168.1.1", "Juni", "Q1", "W12", "Mai"])), [])
+
+    def test_vorab_geholte_methode_fuehrt_zum_objekt(self):
+        # Fund der kleinen Gegenpruefung: nachschlagen = merkmal.get ist fuer Python eine "eingebaute Funktion".
+        # Der Melder hielt sie fuer Code und sah das dict dahinter nicht.
+        merkmal = self.reihe.iloc[:300].to_dict()
+        gute_tage, liste = set(self.tage), self.reihe.tolist()[:40]
+        faelle = {"dict.get": self.bauer(merkmal.get), "set.__contains__": self.bauer(gute_tage.__contains__),
+                  "list.__getitem__": self.bauer(liste.__getitem__),
+                  "Methode einer Reihe von pandas": self.bauer(self.reihe.get),
+                  "als fester Wert in einem partial": functools.partial(v.sma_strategie, nachschlagen=merkmal.get)}
+        for name, f in faelle.items():
+            funde = v.fertige_daten(f)
+            self.assertEqual(len(funde), 1, name)
+            self.assertIn("> Objekt der Methode: ", funde[0], name)
+        # Funktionen, an denen nichts haengt, bleiben Code
+        harmlos = {"len": len, "math.sqrt": math.sqrt, "np.mean": np.mean, "Methode eines kurzen Textes": "gld".upper,
+                   "Methode eines kleinen dict": {"sma": 200}.get}
+        for name, mitgebracht in harmlos.items():
+            self.assertEqual(v.fertige_daten(self.bauer(mitgebracht)), [], name)
+
+    def test_merkmal_in_einem_unterordner_wird_gefunden(self):
+        # Fund der kleinen Gegenpruefung: Die Suche fand nur Module, die ohne Punkt im Namen geladen sind. Ein
+        # Merkmal in paket/merkmale.py blieb unsichtbar, ebenso ein Import, der erst in der Funktion steht.
+        ordner = tempfile.TemporaryDirectory()
+        self.addCleanup(ordner.cleanup)
+        paket = Path(ordner.name) / "argos_probe"
+        paket.mkdir()
+        (paket / "__init__.py").write_text("")
+        (paket / "merkmale.py").write_text("MERKMAL = None\nGRENZE = 0.5\n")
+        for name in ("spaet", "nah", "direkt"):
+            (paket / f"{name}.py").write_text("MERKMAL = None\n")
+        (paket / "regeln.py").write_text(textwrap.dedent("""
+            import argos_probe.merkmale
+
+
+            def ueber_untermodul(daten, params):
+                return argos_probe.merkmale.MERKMAL
+
+
+            def nur_eine_einstellung(daten, params):
+                return argos_probe.merkmale.GRENZE
+
+
+            def import_in_der_funktion(daten, params):
+                from argos_probe import spaet
+                return spaet.MERKMAL
+
+
+            def import_mit_punkt(daten, params):
+                from . import nah
+                return nah.MERKMAL
+
+
+            def import_des_namens(daten, params):
+                from .direkt import MERKMAL
+                return MERKMAL
+        """))
+        sys.path.insert(0, ordner.name)
+        self.addCleanup(sys.path.remove, ordner.name)
+        self.addCleanup(lambda: [sys.modules.pop(m) for m in list(sys.modules) if m.split(".")[0] == "argos_probe"])
+        importlib.invalidate_caches()
+        probe = importlib.import_module("argos_probe.regeln")
+        sys.modules["argos_probe.merkmale"].MERKMAL = self.reihe
+        funde = v.fertige_daten(probe.ueber_untermodul)
+        self.assertEqual(len(funde), 1)
+        self.assertIn("Modul-Variable 'MERKMAL' (argos_probe.merkmale): Series von pandas mit 1500 Zeilen", funde[0])
+        self.assertEqual(v.fertige_daten(probe.nur_eine_einstellung), [])
+        for f, modul in ((probe.import_in_der_funktion, "spaet"), (probe.import_mit_punkt, "nah"),
+                         (probe.import_des_namens, "direkt")):
+            self.assertNotIn(f"argos_probe.{modul}", sys.modules)
+            self.assertEqual(v.fertige_daten(f), [], modul)      # vor dem ersten Aufruf ist das Modul nicht geladen
+            f(None, {})
+            sys.modules[f"argos_probe.{modul}"].MERKMAL = self.reihe
+            funde = v.fertige_daten(f)                           # deshalb fragt die Pruefung NACH den Aufrufen
+            self.assertEqual(len(funde), 1, modul)
+            self.assertIn(f"Modul-Variable 'MERKMAL' (argos_probe.{modul}): Series von pandas", funde[0])
+
     def test_gedaechtnis_rechnet_fuer_gekuerzte_daten_neu(self):
         daten = kurse(tage=400)
         self.assertEqual(v.datenstand(daten), v.datenstand({t: d.copy() for t, d in daten.items()}))
@@ -329,6 +491,52 @@ class TestMelder(unittest.TestCase):
         # Deshalb bleibt der Blick-in-die-Zukunft-Check scharf, und der Melder laesst das Gedaechtnis durch
         self.assertEqual(v.pruefe_lookahead(strategie, daten, {"sma": 50}, stichproben=10), [])
         self.assertEqual(v.fertige_daten(strategie), [])
+
+    def test_gedaechtnis_schluessel_aus_dem_inhalt_und_ergebnis_als_kopie(self):
+        # Funde der kleinen Gegenpruefung. 1: Der Schluessel kam aus dem gedruckten Text des Zusatzes, und den
+        # kuerzt Python bei langen Reihen ab ("..."). Zwei Reihen, die sich nur in der Mitte unterschieden,
+        # bekamen dasselbe Ergebnis. 2: Zurueck kam das gemerkte Objekt selbst, keine Kopie.
+        daten, speicher, gerechnet = kurse(tage=300), v.Gedaechtnis(), []
+
+        def hole(zusatz):
+            def rechnen():
+                gerechnet.append(1)
+                return pd.DataFrame({"A": np.ones(300)}, index=daten["A"].index)
+            return speicher.hole(daten, zusatz, rechnen)
+        reihe = pd.Series(np.arange(3000.0))
+        andere = reihe.copy()
+        andere.iloc[1500] += 1.0                                             # nur in der Mitte anders
+        self.assertEqual(repr(reihe), repr(andere))                          # gedruckt sehen beide gleich aus
+        hole({"gewichte": reihe})
+        hole({"gewichte": andere})
+        self.assertEqual(len(gerechnet), 2)
+        hole({"gewichte": reihe.copy()})                                     # gleicher Inhalt: aus dem Gedaechtnis
+        self.assertEqual(len(gerechnet), 2)
+        feld = np.arange(3000.0)
+        anderes_feld = feld.copy()
+        anderes_feld[1500] += 1.0
+        hole(feld)
+        hole(anderes_feld)
+        self.assertEqual(len(gerechnet), 4)
+        # Die Reihenfolge in einem dict und die Art der Zahl (numpy oder Python) aendern den Schluessel nicht
+        hole({"sma": 50, "stop": 2.0})
+        hole({"stop": np.float64(2.0), "sma": np.int64(50)})
+        self.assertEqual(len(gerechnet), 5)
+        # Ein Objekt mit festen Feldern (hier die Kosten) zaehlt nach seinem Inhalt
+        hole(v.KostenModell())
+        hole(v.KostenModell())
+        hole(v.KostenModell().mal(2))
+        self.assertEqual(len(gerechnet), 7)
+        # Wer das Ergebnis an Ort und Stelle aendert, aendert nicht, was gemerkt ist
+        g = hole({"sma": 50, "stop": 2.0})
+        g *= 0.0
+        self.assertEqual(float(hole({"sma": 50, "stop": 2.0})["A"].sum()), 300.0)
+        self.assertEqual(len(gerechnet), 7)
+        # Woraus sich kein verlaesslicher Schluessel bilden laesst, das wird abgelehnt statt geraten
+        with self.assertRaisesRegex(TypeError, "kein verlaesslicher Schluessel"):
+            hole({"filter": lambda x: x})
+        with self.assertRaisesRegex(TypeError, "laesst sich nicht kopieren"):
+            speicher.hole(daten, "erzeuger", lambda: (i for i in range(3)))
 
     def test_selbst_gebauter_zwischenspeicher_wird_nach_dem_aufruf_gemeldet(self):
         daten, gemerkt = kurse(tage=400), {}
@@ -362,24 +570,140 @@ class TestMelder(unittest.TestCase):
                     raise ValueError("Abbruch mittendrin")
             self.assertIs(open, echt)
 
+    def test_dateien_beobachten_sieht_jeden_weg_zu_einer_datei(self):
+        # Fund der kleinen Gegenpruefung: Der Beobachter ersetzte nur open(). np.loadtxt, np.genfromtxt, np.memmap
+        # und os.open gingen an ihm vorbei. Eine Regel, die so ihr Merkmal las, lief durch alle Schritte.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as ordner:
+            text, binaer, npy, basis = (Path(ordner) / n for n in ("m.csv", "m.bin", "m.npy", "m.db"))
+            text.write_text("1.0\n2.0\n")
+            np.arange(4.0).tofile(binaer)
+            np.save(npy, np.arange(4.0))
+            sqlite3.connect(basis).close()
+
+            def ueber_os_open(datei):
+                os.close(os.open(datei, os.O_RDONLY))
+
+            def lesen_und_schreiben(datei):
+                with open(datei, "r+") as f:
+                    f.read()
+
+            def ueber_sqlite(datei):
+                sqlite3.connect(datei).close()
+            wege = {"np.loadtxt": (np.loadtxt, text), "np.genfromtxt": (np.genfromtxt, text),
+                    "np.fromfile": (np.fromfile, binaer), "np.load": (np.load, npy),
+                    "np.memmap": (lambda d: float(np.memmap(d, dtype="float64", mode="r").sum()), binaer),
+                    "os.open": (ueber_os_open, text), "open mit r+": (lesen_und_schreiben, text),
+                    "sqlite3.connect": (ueber_sqlite, basis)}
+            for name, (lesen, datei) in wege.items():
+                with v.dateien_beobachten() as gelesen:
+                    lesen(datei)
+                self.assertEqual({Path(g).name for g in gelesen}, {datei.name}, name)
+            # Was NICHT zaehlt: schreiben, die eigenen Dateien von Python und der Pakete, Zeitzonen, ein Import
+            with v.dateien_beobachten() as gelesen:
+                for art in ("w", "a", "x"):
+                    with open(Path(ordner) / f"neu_{art}.txt", art) as f:
+                        f.write("x")
+                os.close(os.open(Path(ordner) / "neu_os.txt", os.O_WRONLY | os.O_CREAT))
+                np.save(Path(ordner) / "neu.npy", np.arange(3.0))
+                pd.DataFrame({"x": [1.0]}).to_csv(Path(ordner) / "neu.csv")
+                try:
+                    zoneinfo.ZoneInfo.no_cache("Europe/Lisbon")          # Python liest die Datei der Zeitzone
+                except zoneinfo.ZoneInfoNotFoundError:                   # Rechner ohne Zeitzonen-Daten
+                    pass
+                importlib.import_module("colorsys")
+                importlib.metadata.version("numpy")
+                sqlite3.connect(":memory:").close()
+            self.assertEqual(gelesen, [])
+
+    def test_dateien_beobachten_verschachtelt_und_ohne_haken(self):
+        with tempfile.TemporaryDirectory() as ordner:
+            datei = Path(ordner) / "merkmal.csv"
+            datei.write_text("1.0\n")
+            with v.dateien_beobachten() as aussen:
+                datei.read_text()
+                with v.dateien_beobachten() as innen:
+                    datei.read_text()
+                datei.read_text()
+            datei.read_text()                                        # ausserhalb eines Blocks zaehlt nichts
+            self.assertEqual((aussen, innen), ([str(datei)] * 3, [str(datei)]))
+            # Laesst Python keinen Haken zu, gilt der alte Weg: open() wird fuer die Dauer des Blocks ersetzt
+            haken, echt = list(v._HAKEN), open
+            self.addCleanup(lambda: v._HAKEN.__setitem__(slice(None), haken))
+            v._HAKEN[:] = [False]
+            with v.dateien_beobachten() as gelesen:
+                self.assertIsNot(open, echt)
+                pd.read_csv(datei, header=None)
+                datei.read_text()
+                with open(datei) as f:
+                    f.read()
+                with open(Path(ordner) / "neu.txt", "w") as f:
+                    f.write("x")
+            self.assertEqual(gelesen, [str(datei)] * 3)
+            self.assertIs(open, echt)
+
+
 class TestWochenSpur(unittest.TestCase):
     """16: Woran der Tresor dieselbe Regel unter einem anderen Namen erkennt."""
 
     def setUp(self):
         self.d = kurse(tage=1500, ticker=("A",))
 
-    def spur(self, gewichte):
-        return v.wochen_spur(v.simuliere(self.d, gewichte, v.KostenModell()).renditen)
+    def spur(self, gewichte, daten=None):
+        """Die Spur, wie die Tuer sie bildet: aus den Tagesrenditen VOR Kosten."""
+        return v.wochen_spur(v.simuliere(daten or self.d, gewichte, v.KostenModell()).brutto)
+
+    def vorher(self, gewichte, daten=None):
+        """So stand die Spur bis zur dritten Gegenpruefung im Tresor: nach Kosten, in ganzen Basispunkten."""
+        r = v.simuliere(daten or self.d, gewichte, v.KostenModell()).renditen
+        return ((1 + r).resample("W-FRI").prod() - 1).mul(1e4).round()
+
+    @staticmethod
+    def gleichlauf_vorher(a, b):
+        gemeinsam = a.index.intersection(b.index)
+        return float(a.loc[gemeinsam].corr(b.loc[gemeinsam]))
 
     def test_spur_ist_kurz_und_laesst_sich_wieder_lesen(self):
-        r = v.simuliere(self.d, v.sma_strategie(self.d, {"sma": 200}), v.KostenModell()).renditen
+        r = v.simuliere(self.d, v.sma_strategie(self.d, {"sma": 200}), v.KostenModell()).brutto
         spur = v.wochen_spur(r)
         self.assertEqual(spur["ab"], "2010-01-01")               # der erste Freitag
         wochen = [int(x) for x in spur["wochen"].split(",")]
         self.assertEqual(len(wochen), 301)                       # 1500 Handelstage ab einem Freitag: 301 Wochen
         erwartet = (1 + r).resample("W-FRI").prod() - 1
-        self.assertEqual(wochen[250], int(round(erwartet.iloc[250] * 1e4)))
+        self.assertEqual(max(abs(x) for x in wochen), v.SPUR_SKALA)      # die groesste Woche steht als 10000 da
+        self.assertNotEqual(wochen[250], 0)
+        self.assertEqual(wochen[250], int(round(erwartet.iloc[250] * v.SPUR_SKALA / erwartet.abs().max())))
         self.assertLess(len(json.dumps(spur)), 2500)             # eine Zeile im Tresor, keine 1500
+        nichts = v.wochen_spur(r * 0.0)                          # bewegt sich nie: lauter Nullen, kein Absturz
+        self.assertEqual(set(nichts["wochen"].split(",")), {"0"})
+
+    def test_einsatz_aendert_die_spur_nicht(self):
+        """Fund der dritten Gegenpruefung: Dieselbe Regel mit einem Zweihundertstel des Einsatzes galt als andere
+        Wette. Nach Kosten und in ganzen Basispunkten blieben bei kleinem Einsatz fast nur die festen Gebuehren."""
+        g = v.sma_strategie(self.d, {"sma": 200})
+        self.assertLess(self.gleichlauf_vorher(self.vorher(g), self.vorher(g * 0.005)), 0.95)    # so war es vorher
+        self.assertGreater(v.gleichlauf(self.spur(g), self.spur(g * 0.005)), 0.999)
+        self.assertGreater(v.gleichlauf(self.spur(g), self.spur(g * 0.0001)), 0.999)
+
+    def test_anlauf_am_anfang_zaehlt_nicht(self):
+        """Fund der dritten Gegenpruefung: Dieselbe Regel auf Kursen, die spaeter anfangen, galt als andere
+        Wette. Ihre ersten 200 Tage (noch kein Durchschnitt, also kein Handel) zaehlten als Nullen mit."""
+        g = v.sma_strategie(self.d, {"sma": 200})
+        for spaeter in (300, 500, 700):
+            d = {"A": self.d["A"].iloc[spaeter:]}
+            g_spaet = v.sma_strategie(d, {"sma": 200})
+            if spaeter < 700:                        # bei 700 lag der Anlauf zufaellig in einer Zeit ohne Handel
+                self.assertLess(self.gleichlauf_vorher(self.vorher(g), self.vorher(g_spaet, d)), 0.95, spaeter)
+            self.assertAlmostEqual(v.gleichlauf(self.spur(g), self.spur(g_spaet, d)), 1.0, places=6, msg=spaeter)
+        # Bleiben nach dem Anlauf weniger als 104 gemeinsame Wochen, laesst sich nichts sagen
+        d = {"A": self.d["A"].iloc[900:]}
+        self.assertIsNone(v.gleichlauf(self.spur(g), self.spur(v.sma_strategie(d, {"sma": 200}), d)))
+
+    def test_bewegt_sich_nur_eine_seite_ist_es_eine_andere_wette(self):
+        basis = self.spur(v.sma_strategie(self.d, {"sma": 200}))
+        einmal = {"ab": basis["ab"], "wochen": ",".join(["7"] + ["0"] * 300)}        # eine Bewegung, dann nie wieder
+        self.assertEqual(v.gleichlauf(basis, einmal), 0.0)
+        self.assertEqual(v.gleichlauf(einmal, basis), 0.0)
+        self.assertIsNone(v.gleichlauf(einmal, einmal))          # beide still: nichts zu vergleichen
 
     def test_gleichlauf_erkennt_dieselbe_wette(self):
         basis = self.spur(v.sma_strategie(self.d, {"sma": 200}))
@@ -395,7 +719,7 @@ class TestWochenSpur(unittest.TestCase):
         basis = self.spur(v.sma_strategie(self.d, {"sma": 200}))
         nie = self.spur(v.sma_strategie(self.d, {"sma": 200}) * 0.0)        # immer Cash: bewegt sich nie
         kurz = v.wochen_spur(v.simuliere(self.d, v.sma_strategie(self.d, {"sma": 200}),
-                                         v.KostenModell()).renditen.iloc[-300:])
+                                         v.KostenModell()).brutto.iloc[-300:])
         for name, andere in {"fehlt": None, "leer": v.wochen_spur(pd.Series(dtype=float)), "nie investiert": nie,
                              "unlesbar": {"ab": "2010-01-01", "wochen": "a,b"}, "ohne Anfang": {"wochen": "1,2"},
                              "zu wenig gemeinsame Wochen": kurz}.items():
@@ -451,7 +775,10 @@ class TestLuecken(unittest.TestCase):
         spaet.iloc[:50] = np.nan
         self.assertEqual(float(v.simuliere(d, spaet, v.KEINE_KOSTEN).renditen.iloc[:51].abs().sum()), 0.0)
 
-    def test_alle_pruefungen_messen_bei_luecken_dieselbe_spur(self):
+    def spur_bei_luecken_pruefen(self, vorlauf: int) -> int:
+        """Walk-Forward und Spur der Testjahre fuer eine Regel mit Luecken vergleichen. Rueckgabe: So viele
+        Testfenster hatten am Tag DAVOR eine Luecke in der gewaehlten Variante. Genau dort zeigt sich, ob die
+        Spur die letzte Entscheidung DIESER Variante haelt (und nicht die der Variante vom Jahr davor)."""
         d = kurse(tage=252 * 7, ticker=("A",), seed=5)
         index = d["A"].index
         gitter = v.parameter_gitter(sma=[20, 60, 150])
@@ -461,7 +788,7 @@ class TestLuecken(unittest.TestCase):
             return merker.setdefault(p["sma"], luecken_strategie(d, p))
         self.assertGreater(int(gewichte({"sma": 20}).isna().sum().sum()), 200)     # sonst prueft der Test nichts
         wf = v.walk_forward(lambda p: v.simuliere(d, gewichte(p), v.KEINE_KOSTEN).renditen, gitter, index,
-                            training_jahre=2, test_jahre=1, vorlauf_tage=160)
+                            training_jahre=2, test_jahre=1, vorlauf_tage=vorlauf)
         spur = v.gewichte_der_testjahre(wf, gewichte, index)
         self.assertFalse(spur.isna().any().any())
         von, bis = wf.oos_renditen.index[0], wf.oos_renditen.index[-1]
@@ -469,22 +796,69 @@ class TestLuecken(unittest.TestCase):
         # Ausnahme wie immer: der erste Tag jedes Testfensters (siehe TestWalkForward).
         r = v.simuliere(d, spur, v.KEINE_KOSTEN).renditen.loc[von:bis]
         mitten = ~r.index.isin([a for _, a, _ in wf.fenster])
-        np.testing.assert_allclose(r[mitten].values, wf.oos_renditen[mitten].values, atol=1e-12)
+        np.testing.assert_allclose(r[mitten].values, wf.oos_renditen[mitten].values, atol=1e-12,
+                                   err_msg=f"Vorlauf {vorlauf}")
         # An einem Lueckentag gilt in der Spur die letzte Entscheidung DIESER Variante
         gehalten = spur.shift(1)
+        luecke_davor = 0
         for schluessel, a, b in wf.fenster:
-            soll = v.gewichte_fuellen(gewichte(json.loads(schluessel))).shift(1).loc[a:b]
-            pd.testing.assert_frame_equal(gehalten.loc[a:b], soll)
+            roh = gewichte(json.loads(schluessel))
+            soll = v.gewichte_fuellen(roh).shift(1).loc[a:b]
+            pd.testing.assert_frame_equal(gehalten.loc[a:b], soll, obj=f"Vorlauf {vorlauf}, Fenster ab {a.date()}")
+            luecke_davor += int(pd.isna(roh.loc[index[index.get_loc(a) - 1], "A"]))
+        return luecke_davor
+
+    def test_alle_pruefungen_messen_bei_luecken_dieselbe_spur(self):
+        """Mit elf verschiedenen Vorlaeufen: So verschieben sich die Testfenster gegen die Lueckentage. Die
+        dritte Gegenpruefung hat gezeigt, dass ein einzelner Vorlauf (160) den wichtigsten Fall nie traf: eine
+        Luecke am Tag direkt vor einem Testfenster. Ohne ihn blieb der Test gruen, auch wenn die Spur dort die
+        Entscheidung der FALSCHEN Variante hielt."""
+        luecken_davor = [self.spur_bei_luecken_pruefen(vorlauf) for vorlauf in range(160, 171)]
+        self.assertEqual(luecken_davor[0], 0)                    # der alte Test (Vorlauf 160) traf den Fall nie
+        self.assertGreaterEqual(sum(n > 0 for n in luecken_davor), 3)    # jetzt kommt er mehrmals vor
 
     def test_check_vergleicht_was_am_tag_wirklich_gilt(self):
         d = kurse(tage=400, ticker=("A",))
         # Kausal mit Luecken: kein Fehlalarm
         self.assertEqual(v.pruefe_lookahead(luecken_strategie, d, {"sma": 20}, stichproben=40), [])
         # Im Rueckblick halten, am letzten Tag verkaufen: Frueher galt NaN beim Vergleich als 0, und der
-        # Check sah keinen Unterschied. Jetzt zaehlt, was an dem Tag gilt (1 gegen 0).
+        # Check sah keinen Unterschied. Jetzt ist eine Luecke etwas anderes als eine 0.
         fehler = v.pruefe_lookahead(haelt_im_rueckblick_strategie, d, {}, stichproben=10)
         self.assertEqual(len(fehler), fehler.verglichen)
         self.assertGreater(fehler.verglichen, 0)
+        self.assertIn("mit allen Daten {'A': 'Luecke'}, nur bis zu diesem Tag {'A': 0.0}", fehler[0])
+
+    def test_vorgezogenes_signal_faellt_an_jedem_stichprobentag_auf(self):
+        """Fund der dritten Gegenpruefung: Ein paar Stunden lang verglich der Check nur noch, was an einem Tag
+        GILT (Luecke = halten). Ein um einen Tag vorgezogenes Signal fiel damit nur noch an den Tagen auf, an
+        denen das Signal gerade wechselt: Mit den Daten bis t steht am Tag t eine Luecke, und die wurde mit
+        dem Wert von gestern gefuellt. Der Helfer der Gegenpruefung hat dazu gemessen (hier nicht nachgerechnet):
+        Bei 80 Stichproben rutschte so eine Regel in 29 von 200 Kursreihen durch die ganze Pruefung, zehnmal
+        bis zur Freigabe."""
+        d, p = kurse(tage=1500, ticker=("A",)), {"sma": 200}
+        voll = v.gewichte_fuellen(signal_von_morgen_strategie(d, p))
+        tage = v.stichproben_tage(len(voll), 15, 0)
+
+        def gilt_bis(t):                             # was am Tag t gilt, gerechnet nur mit den Daten bis t
+            return v.gewichte_fuellen(signal_von_morgen_strategie(v.daten_bis(d, voll.index[t]), p)).iloc[-1]
+        unsichtbar = [t for t in tage if np.allclose(voll.iloc[t], gilt_bis(t))]
+        self.assertGreaterEqual(len(unsichtbar), 12)             # so viele der 15 Tage sah der Vergleich nicht
+        fehler = v.pruefe_lookahead(signal_von_morgen_strategie, d, p, stichproben=15)
+        self.assertEqual((len(fehler), fehler.verglichen), (15, 15))
+        self.assertIn("nur bis zu diesem Tag {'A': 'Luecke'}", fehler[0])
+
+    def test_check_sieht_auch_die_entscheidung_vor_einer_luecke(self):
+        d = kurse(tage=400, ticker=("A",))
+        fehler = v.pruefe_lookahead(verkauft_zu_spaet_im_rueckblick_strategie, d, {}, stichproben=10)
+        self.assertEqual(len(fehler), fehler.verglichen)
+        self.assertGreater(fehler.verglichen, 0)
+        self.assertTrue(any("die letzte Entscheidung davor ist anders" in f for f in fehler))
+
+    def test_kausale_regel_mit_langen_luecken_gibt_keinen_fehlalarm(self):
+        d = kurse(tage=1500, ticker=("A",))
+        g = monats_strategie(d, {"sma": 50})
+        self.assertGreater(float(g["A"].isna().mean()), 0.9)     # fast nur Luecken
+        self.assertEqual(v.pruefe_lookahead(monats_strategie, d, {"sma": 50}, stichproben=60), [])
 
     def test_zufallstest_verschiebt_die_gefuellte_spur(self):
         d = kurse(tage=600, ticker=("A",), seed=3)
@@ -496,6 +870,147 @@ class TestLuecken(unittest.TestCase):
         self.assertGreater(int(mit.isna().sum().sum()), 50)
         a, b = v.zufallstest(d, voll, durchlaeufe=30, seed=1), v.zufallstest(d, mit, durchlaeufe=30, seed=1)
         self.assertEqual((a.sharpe_jahr, a.p_wert), (b.sharpe_jahr, b.p_wert))
+
+
+class TestTageOhneKurs(unittest.TestCase):
+    """Fund der dritten Gegenpruefung: Stehen die Gewichte auf einem Kalender mit MEHR Tagen als der Markt hat
+    (seine Feiertage, eine Datenluecke, ein Korb mit verschiedenen Kalendern), ging in der Simulation die
+    Rendite ueber die Luecke verloren, und die Spur der Testjahre vergass Entscheidungen von solchen Tagen."""
+
+    def kleiner_markt(self):
+        """Sechs Werktage, am vierten (tage[3]) hat der Markt zu. Ueber die Luecke springt der Kurs von 100 auf 110."""
+        tage = pd.bdate_range("2024-01-01", periods=6)
+        offen = tage.delete(3)
+        kurs = pd.DataFrame({"Open": [100.0, 100.0, 100.0, 110.0, 121.0],
+                             "Close": [100.0, 100.0, 100.0, 121.0, 121.0]}, index=offen)
+        return tage, {"A": kurs}
+
+    def test_rendite_ueber_einen_tag_ohne_kurs_geht_nicht_verloren(self):
+        tage, d = self.kleiner_markt()
+        immer = pd.DataFrame({"A": 1.0}, index=tage)             # von Anfang an ganz investiert
+        sim = v.simuliere(d, immer, v.KEINE_KOSTEN)
+        self.assertEqual(float(sim.renditen.loc[tage[3]]), 0.0)                  # am Tag ohne Kurs passiert nichts
+        self.assertAlmostEqual(float(sim.renditen.loc[tage[4]]), 0.21, places=12)    # 100 -> 110 -> 121
+        self.assertAlmostEqual(float((1 + sim.renditen).prod()), 1.21, places=12)
+        # und genauso viel wie auf dem eigenen Kalender des Marktes
+        eigen = v.simuliere(d, immer.reindex(d["A"].index), v.KEINE_KOSTEN)
+        self.assertAlmostEqual(float((1 + eigen.renditen).prod()), 1.21, places=12)
+        schluss = v.simuliere(d, immer, v.KEINE_KOSTEN, ausfuehrung="close")
+        self.assertAlmostEqual(float((1 + schluss.renditen).prod()), 1.21, places=12)
+
+    def test_order_wartet_bis_der_markt_wieder_offen_hat(self):
+        tage, d = self.kleiner_markt()
+        spaet = pd.DataFrame({"A": [0.0, 0.0, 1.0, 1.0, 1.0, 1.0]}, index=tage)     # entschieden am Abend davor
+        nur_gebuehr = v.KostenModell(gebuehr_prozent=0.001, gebuehr_fix=0.0, spread=0.0, slippage=0.0)
+        sim = v.simuliere(d, spaet, nur_gebuehr)
+        # Gekauft wird zur Eroeffnung nach der Luecke (110), nicht am Tag ohne Kurs zum alten Preis (100):
+        # Der Sprung 100 -> 110 gehoert der Regel also NICHT, nur 110 -> 121.
+        self.assertEqual(float(sim.gewichte.loc[tage[3], "A"]), 0.0)
+        self.assertEqual(float(sim.kosten.loc[tage[3]]), 0.0)
+        self.assertAlmostEqual(float(sim.brutto.loc[tage[4]]), 0.10, places=12)
+        self.assertAlmostEqual(float(sim.kosten.loc[tage[4]]), 0.001, places=12)   # Gebuehr erst beim echten Kauf
+        self.assertEqual(sim.trades, 1)
+        # Eine Entscheidung AM Tag ohne Kurs gilt ab dem naechsten Tag mit Kurs
+        am_feiertag = pd.DataFrame({"A": [0.0, 0.0, 0.0, 1.0, np.nan, np.nan]}, index=tage)
+        sim = v.simuliere(d, am_feiertag, v.KEINE_KOSTEN)
+        self.assertAlmostEqual(float(sim.renditen.loc[tage[4]]), 0.10, places=12)
+
+    def test_zeile_mit_nur_einem_der_beiden_kurse_ist_ein_tag_ohne_kurs(self):
+        """Fund der kleinen Gegenpruefung (20.11.2026): Fehlte in einer Zeile nur die Eroeffnung, ging die
+        Bewegung dieses Tages verloren. Fehlte nur der Schluss, zaehlte die Bewegung ueber Nacht doppelt."""
+        tage = pd.bdate_range("2024-01-01", periods=6)
+        eroeffnung, schluss, letzter = [], [], 100.0 / 1.05
+        for _ in tage:                               # ueber Nacht +5 %, tagsueber +10 %
+            eroeffnung.append(letzter * 1.05)
+            schluss.append(eroeffnung[-1] * 1.10)
+            letzter = schluss[-1]
+        voll = pd.DataFrame({"Open": eroeffnung, "Close": schluss}, index=tage)
+        immer = pd.DataFrame({"A": 1.0}, index=tage)
+        # Was ein Halter wirklich verdient: ab der ersten Eroeffnung bzw. ab dem ersten Schluss nach der Entscheidung
+        richtig = {"open": schluss[-1] / eroeffnung[1], "close": schluss[-1] / schluss[0]}
+        for spalte in ("Open", "Close"):
+            halb = voll.copy()
+            halb.loc[tage[3], spalte] = np.nan
+            for modus in ("open", "close"):
+                sim = v.simuliere({"A": halb}, immer, v.KEINE_KOSTEN, ausfuehrung=modus)
+                self.assertAlmostEqual(float((1 + sim.renditen).prod()), richtig[modus], places=9,
+                                       msg=f"{spalte} fehlt, Modus {modus}")
+                self.assertEqual(float(sim.renditen.loc[tage[3]]), 0.0)
+                ganz = v.simuliere({"A": voll.drop(tage[3])}, immer, v.KEINE_KOSTEN, ausfuehrung=modus)
+                self.assertTrue(np.array_equal(sim.renditen.values, ganz.renditen.values))   # wie ganz ohne Kurs
+        # An so einem Tag wird auch nicht gehandelt: Die Order wartet auf den naechsten Tag mit beiden Kursen
+        halb = voll.copy()
+        halb.loc[tage[3], "Open"] = np.nan
+        spaet = pd.DataFrame({"A": [0.0, 0.0, 1.0, 1.0, 1.0, 1.0]}, index=tage)     # Kauf waere zur Eroeffnung tage[3]
+        sim = v.simuliere({"A": halb}, spaet, v.KEINE_KOSTEN)
+        self.assertEqual(list(sim.gewichte["A"]), [0.0, 0.0, 0.0, 0.0, 1.0, 1.0])
+        self.assertAlmostEqual(float((1 + sim.renditen).prod()), 1.10 * 1.05 * 1.10, places=9)
+
+    def test_handel_zum_schluss_wartet_wenn_am_tag_der_entscheidung_kein_kurs_da_ist(self):
+        """Fund der kleinen Gegenpruefung (20.11.2026), nur ausfuehrung='close': Eine Entscheidung von einem Tag
+        ohne Kurs verdiente schon die Bewegung seit dem letzten Schlusskurs, also Kurse von VOR der Entscheidung."""
+        tage, d = self.kleiner_markt()               # Schluss 100, 100, 100, (kein Kurs), 121, 121
+        rein = pd.DataFrame({"A": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]}, index=tage)      # entschieden am Tag ohne Kurs
+        sim = v.simuliere(d, rein, v.KEINE_KOSTEN, ausfuehrung="close")
+        self.assertEqual(list(sim.gewichte["A"]), [0.0, 0.0, 0.0, 0.0, 0.0, 1.0])   # gekauft erst zum Schluss tage[4]
+        self.assertAlmostEqual(float((1 + sim.renditen).prod()), 1.0, places=12)    # der Sprung gehoert ihr nicht
+        # Umgekehrt: "raus" am Tag ohne Kurs. Verkauft wird erst zum naechsten Schluss, der Sprung zaehlt also mit
+        raus = pd.DataFrame({"A": [1.0, 1.0, 1.0, 0.0, 0.0, 0.0]}, index=tage)
+        sim = v.simuliere(d, raus, v.KEINE_KOSTEN, ausfuehrung="close")
+        self.assertEqual(list(sim.gewichte["A"]), [0.0, 1.0, 1.0, 1.0, 1.0, 0.0])
+        self.assertAlmostEqual(float((1 + sim.renditen).prod()), 1.21, places=12)
+        # An einem Tag MIT Kurs entschieden: wie bisher zum Schluss dieses Tages gekauft
+        frueh = pd.DataFrame({"A": [0.0, 0.0, 1.0, 1.0, 1.0, 1.0]}, index=tage)
+        sim = v.simuliere(d, frueh, v.KEINE_KOSTEN, ausfuehrung="close")
+        self.assertAlmostEqual(float((1 + sim.renditen).prod()), 1.21, places=12)
+        # Eine Luecke in den Gewichten nach dem Tag ohne Kurs: Die Entscheidung gilt weiter und wird nachgeholt
+        luecke = pd.DataFrame({"A": [0.0, 0.0, 0.0, 1.0, np.nan, np.nan]}, index=tage)
+        sim = v.simuliere(d, luecke, v.KEINE_KOSTEN, ausfuehrung="close")
+        self.assertEqual(list(sim.gewichte["A"]), [0.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+
+    def test_korb_mit_luecke_in_einem_markt(self):
+        d = kurse(tage=300, ticker=("A", "B"), seed=4)
+        ohne = d["B"].index[[50, 51, 120]]                       # drei Tage fehlen nur bei B
+        d["B"] = d["B"].drop(ohne)
+        index = d["A"].index
+        halb = pd.DataFrame({"A": 0.5, "B": 0.5}, index=index)
+        sim = v.simuliere(d, halb, v.KEINE_KOSTEN)
+        # B allein auf seinem eigenen Kalender gerechnet: dieselbe Gesamtrendite wie B im Korb
+        nur_b_korb = v.simuliere(d, pd.DataFrame({"B": 1.0}, index=index), v.KEINE_KOSTEN).renditen
+        nur_b_eigen = v.simuliere(d, pd.DataFrame({"B": 1.0}, index=d["B"].index), v.KEINE_KOSTEN).renditen
+        self.assertAlmostEqual(float((1 + nur_b_korb).prod()), float((1 + nur_b_eigen).prod()), places=10)
+        self.assertEqual(float(nur_b_korb.loc[ohne].abs().sum()), 0.0)
+        self.assertEqual(sim.trades, 2)                          # ein Kauf je Markt, kein Handel um die Luecken
+
+    def test_spur_der_testjahre_kennt_entscheidungen_von_tagen_ohne_kurs(self):
+        zufall = np.random.default_rng(3)
+        alle = pd.bdate_range("2012-01-02", periods=1900)
+        feiertage = alle[zufall.random(len(alle)) < 0.04]        # an 4 % der Werktage hat der Markt zu
+        markt = alle.difference(feiertage)
+        close = 100 * np.exp(np.cumsum(zufall.normal(0.0003, 0.01, len(markt))))
+        opn = close * np.exp(zufall.normal(0, 0.003, len(markt)))
+        d = {"A": pd.DataFrame({"Open": opn, "High": np.maximum(opn, close), "Low": np.minimum(opn, close),
+                                "Close": close}, index=markt)}
+
+        def regel(daten, params):
+            """Entscheidet nur an jedem 'schritt'-ten WERKTAG (auch an Feiertagen des Marktes), sonst Luecke."""
+            kalender = alle[alle <= daten["A"].index[-1]]
+            c = daten["A"]["Close"].reindex(kalender).ffill()
+            g = (c > c.rolling(params["sma"]).mean()).astype(float)
+            g[np.arange(len(g)) % params["schritt"] != 0] = np.nan
+            return g.to_frame("A")
+        for schritt in (1, 3, 10):
+            p = {"sma": 50, "schritt": schritt}
+            self.assertGreater(int(regel(d, p)["A"].dropna().index.isin(feiertage).sum()), 5)    # Vorbedingung
+            wf = v.walk_forward(lambda q: v.simuliere(d, regel(d, q), v.KEINE_KOSTEN).renditen, [p], markt,
+                                training_jahre=2, test_jahre=1, vorlauf_tage=60)
+            spur = v.gewichte_der_testjahre(wf, lambda q: regel(d, q), markt)
+            oos = wf.oos_renditen
+            r = v.simuliere(d, spur, v.KEINE_KOSTEN).renditen.loc[oos.index[0]:oos.index[-1]]
+            self.assertEqual(float(oos.loc[oos.index.isin(feiertage)].abs().sum()), 0.0)
+            mitten = ~r.index.isin([a for _, a, _ in wf.fenster])
+            np.testing.assert_allclose(r[mitten].values, oos.reindex(r.index)[mitten].values, atol=1e-12,
+                                       err_msg=f"Entscheidung an jedem {schritt}. Werktag")
 
 
 class TestKosten(unittest.TestCase):          # 14

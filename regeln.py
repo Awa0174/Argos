@@ -40,6 +40,7 @@ MT5-Symbol (z. B. Erdgas UNG) werden geprueft, koennen aber noch nicht gehandelt
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -607,22 +608,191 @@ def holdout_begonnen(tresor: Path) -> dict[str, dict]:
             if "bestanden" not in eintrag["ergebnis"]}
 
 
-def aehnlicher_blick(tresor: Path, name: str, spur: dict | None, schwelle: float) -> tuple[dict, float] | None:
-    """Wurde der Holdout schon fuer eine ANDERE Regel geoeffnet, die fast dasselbe tut?
+def _spuren_liste(spuren) -> list[dict]:
+    """Eine einzelne Spur, ein Verzeichnis {Parameter: Spur} oder eine Liste von Spuren -> Liste von Spuren."""
+    if not spuren:
+        return []
+    if isinstance(spuren, dict):
+        return [spuren] if "wochen" in spuren else [s for s in spuren.values() if s]
+    return [s for s in spuren if s]
+
+
+def spuren_im_eintrag(eintrag: dict) -> list[dict]:
+    """Alle Spuren, die der Tresor zu einem Blick kennt: eine je Variante der Regel ('spuren'). Eintraege aus
+    den ersten Stunden des 20.11.2026 haben genau eine ('spur'), noch aeltere gar keine."""
+    return _spuren_liste(eintrag.get("spuren")) or _spuren_liste(eintrag.get("spur"))
+
+
+def _bewegt_sich(spur: dict) -> bool:
+    """Tut diese Variante ueberhaupt etwas? Eine Spur aus lauter Nullen (nie investiert) ist keine Wette."""
+    return any(x.strip().lstrip("-") not in ("", "0") for x in str(spur.get("wochen", "")).split(","))
+
+
+def _spur_der_variante(spuren, params) -> dict | None:
+    """Die Spur EINER Variante aus {Parameter als Text: Spur}. Eine einzelne Spur ist ihre eigene Variante.
+    None = unbekannt (kein Verzeichnis, keine Parameter, oder diese Variante steht nicht darin)."""
+    if isinstance(spuren, dict) and "wochen" in spuren:
+        return spuren
+    if isinstance(spuren, dict) and params is not None:
+        return spuren.get(json.dumps(params, sort_keys=True))
+    return None
+
+
+def _hoechster(eigene: list[dict], andere: list[dict]) -> float | None:
+    """Der hoechste Gleichlauf ueber alle Paare von Spuren. None = kein einziges Paar war vergleichbar."""
+    werte = [g for a in eigene for b in andere if (g := v.gleichlauf(a, b)) is not None]
+    return max(werte) if werte else None
+
+
+def wette_vergleichen(spuren, params, eintrag: dict, schwelle: float) -> tuple[str, float | None]:
+    """Ist eine Regel dieselbe Wette wie die, fuer die der Holdout schon einmal geoeffnet wurde?
+
+    spuren, params: alle Varianten der Regel von heute ({Parameter als Text: Spur}) und die gewaehlte.
+    eintrag:        der Tresor-Eintrag des frueheren Blicks (er kennt alle Varianten von damals und die,
+                    die im Holdout GEPRUEFT wurde).
+    Rueckgabe (urteil, gleichlauf):
+      "gleich"  Dieselbe Wette, in einem von zwei Faellen:
+                1. Die gewaehlte Variante laeuft wie die damals gepruefte (Gleichlauf ab 'schwelle').
+                2. Es ist dieselbe Familie von Varianten, und die gewaehlte laeuft wie eine davon. Dieselbe
+                   Familie heisst: JEDE Variante der einen Regel hat in der anderen eine, die fast gleich
+                   laeuft (dieselbe Regel unter neuem Namen, ein Ausschnitt aus ihr, oder dieselbe Regel mit
+                   zusaetzlichen Varianten). Das faengt den Fall, dass der Walk-Forward spaeter eine andere
+                   Variante waehlt: Unter ihrem alten Namen bliebe die Regel ja auch gesperrt.
+      "anders"  Vergleichbar, aber eine andere Wette. Dazu zaehlt auch eine Regel, in deren Gitter nur
+                EINZELNE Varianten einer schon geprueften Regel aehneln (zum Beispiel eine Einstellung, bei
+                der ein Filter nie greift), solange sie selbst eine andere Variante gewaehlt hat.
+      "unklar"  Es laesst sich nicht entscheiden, weil Paare von Spuren zu wenig gemeinsame Wochen haben
+                (validierung.gleichlauf gibt None). Drei Faelle:
+                a) Gar kein Paar ist vergleichbar.
+                b) Die gewaehlte Variante laesst sich nicht mit der damals geprueften vergleichen. Das ist
+                   der Vergleich, auf den es am meisten ankommt.
+                c) Es waere dieselbe Familie (Fall 2), sobald die nicht vergleichbaren Paare gleich liefen,
+                   UND mindestens ein vergleichbares Paar laeuft schon fast gleich. Ohne diesen Anhaltspunkt
+                   zaehlt c) nicht: Sonst machte eine einzige Variante mit kurzer Spur in einem alten Blick
+                   jede andere Regel "unklar".
+                Wozu b) und c): Fangen die Kurse einer Regel spaeter an, haben nur ihre schnellen Varianten
+                schon genug Wochen. Die langsamen zaehlten frueher als "haben keinen Partner", und aus
+                derselben Regel unter neuem Namen wurde "anders" (Fund der kleinen Gegenpruefung, 20.11.2026).
+    Ist die gewaehlte oder die gepruefte Variante nicht bekannt (alter Eintrag), zaehlt jede Variante dieser
+    Seite, als waere sie es: lieber einmal zu oft 'gleich'. Varianten, die nie etwas tun, zaehlen nicht mit."""
+    eigene = [s for s in _spuren_liste(spuren) if _bewegt_sich(s)]
+    andere = [s for s in spuren_im_eintrag(eintrag) if _bewegt_sich(s)]
+    bester = _hoechster(eigene, andere)
+    if bester is None:
+        return "unklar", None
+    gewaehlt = _spur_der_variante(spuren, params)
+    geprueft = None if eintrag.get("variante_unsicher") else _spur_der_variante(
+        eintrag.get("spuren") or eintrag.get("spur"), eintrag.get("params"))
+    meine = [gewaehlt] if gewaehlt is not None else eigene
+    damals = [geprueft] if geprueft is not None else andere
+    paare: dict[tuple[int, int], float | None] = {}  # jedes Paar nur einmal rechnen
+
+    def gleichlauf(a: dict, b: dict) -> float | None:
+        if (id(a), id(b)) not in paare:
+            paare[(id(a), id(b))] = v.gleichlauf(a, b)
+        return paare[(id(a), id(b))]
+
+    def dieselbe_wette(offen: float, fall_2: bool = True) -> float | None:
+        """Der Gleichlauf, mit dem es dieselbe Wette ist, sonst None. 'offen': wie ein Paar zaehlt, das sich
+        nicht vergleichen laesst (0.0 = als liefe es anders, 1.0 = als liefe es gleich)."""
+        def hoechster(a: list[dict], b: list[dict]) -> float:
+            return max([offen if (g := gleichlauf(x, y)) is None else g for x in a for y in b], default=0.0)
+
+        def alle_haben_partner(von: list[dict], in_: list[dict]) -> bool:
+            return bool(von) and all(hoechster([x], in_) >= schwelle for x in von)
+        g = hoechster(meine, damals)
+        if g >= schwelle:                            # Fall 1: wie die damals gepruefte Variante
+            return g
+        g = hoechster(meine, andere)
+        if fall_2 and g >= schwelle and (alle_haben_partner(eigene, andere) or alle_haben_partner(andere, eigene)):
+            return g                                 # Fall 2: dieselbe Familie, und eine ihrer Varianten gewaehlt
+        return None
+
+    g = dieselbe_wette(0.0)
+    if g is not None:
+        return "gleich", g
+    if dieselbe_wette(1.0, fall_2=False) is not None:    # b) gewaehlt gegen geprueft: nicht vergleichbar
+        return "unklar", None
+    if bester >= schwelle and dieselbe_wette(1.0) is not None:   # c) dieselbe Familie waere moeglich
+        return "unklar", None
+    g = _hoechster(meine, andere)
+    return "anders", g if g is not None else bester
+
+
+def aehnlicher_blick(tresor: Path, name: str, spuren, schwelle: float, params: dict | None = None,
+                     durchgefallen: bool = False) -> tuple[dict, float] | None:
+    """Wurde der Holdout schon fuer eine ANDERE Regel geoeffnet, die dieselbe Wette ist?
 
     Die Sperre "nur einmal" hing frueher nur am Namen: Dieselbe Regel mit leicht anderem Namen bekam einen
     zweiten Blick. Jetzt merkt sich der Tresor zu jedem Blick, was die Regel auf den Entwicklungsdaten getan
-    hat (validierung.wochen_spur). Laeuft eine Regel damit fast gleich (validierung.gleichlauf ab 'schwelle'),
-    ist es dieselbe Wette. Rueckgabe: (Tresor-Eintrag, Gleichlauf) des aehnlichsten Blicks oder None.
-    Blicke ohne Spur (aus der Zeit davor) lassen sich nicht vergleichen und zaehlen hier nicht."""
+    hat (validierung.wochen_spur), fuer JEDE Variante ihres Gitters, und welche davon geprueft wurde.
+    Was als dieselbe Wette gilt, steht in wette_vergleichen(). 'spuren': alle Varianten der Regel von heute
+    (eine Spur, ein Verzeichnis oder eine Liste), 'params': die gewaehlte Variante.
+    Rueckgabe: (Tresor-Eintrag, Gleichlauf) des aehnlichsten Blicks oder None.
+    durchgefallen=True: nur Blicke, die im Holdout DURCHGEFALLEN sind. So fragt der Gesamt-Lauf, ob eine Regel
+    eine Sperre erbt. Ist eine Regel dieselbe Wette wie zwei fruehere Blicke, von denen einer bestanden hat
+    und einer durchgefallen ist, darf der bestandene den durchgefallenen nicht verdecken, nur weil er um
+    ein Haar aehnlicher laeuft (Fund der kleinen Gegenpruefung am 20.11.2026).
+    Blicke, die sich nicht vergleichen lassen, zaehlen hier nicht: siehe nicht_vergleichbarer_blick()."""
     bester = None
     for anderer, eintrag in _erste_blicke(tresor).items():
-        if anderer == name:
+        if anderer == name or (durchgefallen and eintrag.get("ergebnis", {}).get("bestanden") is not False):
             continue
-        g = v.gleichlauf(spur, eintrag.get("spur"))
-        if g is not None and g >= schwelle and (bester is None or g > bester[1]):
+        urteil, g = wette_vergleichen(spuren, params, eintrag, schwelle)
+        if urteil == "gleich" and (bester is None or g > bester[1]):
             bester = (eintrag, g)
     return bester
+
+
+def nicht_vergleichbarer_blick(tresor: Path, name: str, spuren, maerkte: list[str], holdout_start,
+                               params: dict | None, schwelle: float) -> dict | None:
+    """Gibt es einen frueheren Blick einer ANDEREN Regel, von dem sich NICHT sagen laesst, ob er dieselbe
+    Wette war - und der denselben Markt und einen ueberlappenden Holdout betrifft? Dann bleibt die Tuer zu.
+
+    Nicht vergleichbar heisst: wette_vergleichen() sagt "unklar". Paare von Spuren, auf die es ankommt, haben
+    nicht genug gemeinsame Wochen (validierung.gleichlauf gibt None). Das passiert, wenn die Kurse der neuen
+    Regel erst kurz vor dem damaligen Holdout anfangen - dann oft nur fuer ihre langsamen Varianten - oder
+    wenn der alte Eintrag keine Spur hat. Vorher ging die Tuer in diesem Fall auf: Dieselbe Regel bekam einen
+    zweiten Blick, wenn man ihr nur die fruehen Kurse wegnahm.
+    params, schwelle: die gewaehlte Variante und die Grenze fuer "dieselbe Wette", wie bei aehnlicher_blick().
+    Beide muessen angegeben werden: Ohne sie fiele die Frage nach der Familie (Fall 2) anders aus als an der Tuer.
+    Es zaehlen nur Blicke, deren Holdout sich mit dem der neuen Regel ueberschneidet (beginnt ihr Holdout erst
+    nach dem Ende des damaligen, sind es neue Tage) und die einen Markt mit ihr teilen. Kennt der alte Eintrag
+    seine Maerkte oder sein Ende nicht, gilt er als ueberschneidend."""
+    for anderer, eintrag in _erste_blicke(tresor).items():
+        if anderer == name or wette_vergleichen(spuren, params, eintrag, schwelle)[0] != "unklar":
+            continue
+        damals, bis = eintrag.get("maerkte"), eintrag.get("ergebnis", {}).get("bis")
+        gleicher_markt = damals is None or bool(set(damals) & set(maerkte))
+        try:
+            ueberschneidet = bis is None or pd.Timestamp(holdout_start) <= pd.Timestamp(bis)
+        except (TypeError, ValueError):
+            ueberschneidet = True
+        if gleicher_markt and ueberschneidet:
+            return eintrag
+    return None
+
+
+def geerbte_sperre_haelt(tresor: Path, quelle: str, spuren, params: dict | None, schwelle: float) -> bool:
+    """Gilt eine Sperre weiter, die eine Regel von einer anderen GEERBT hat (dieselbe Wette, im Holdout
+    durchgefallen)? Sie haelt, solange sich nicht zeigen laesst, dass die Regel inzwischen etwas anderes tut:
+    Der Blick der Quelle steht noch im Tresor, beide sind vergleichbar, und es ist nicht mehr dieselbe Wette.
+    Fehlen die Spuren der Regel (diesmal nicht geprueft) oder der Blick der Quelle: Sie haelt."""
+    eintrag = _erste_blicke(tresor).get(quelle)
+    if eintrag is None or not _spuren_liste(spuren):
+        return True
+    return wette_vergleichen(spuren, params, eintrag, schwelle)[0] != "anders"
+
+
+def blicke_ohne_tresor(freigabe: dict, tresor: Path) -> list[str]:
+    """Namen der Regeln, fuer die die Freigabe-Liste eine Schlusspruefung belegt, die der Tresor aber nicht
+    (mehr) kennt: Die Tresor-Datei fehlt oder ist unvollstaendig, zum Beispiel nach einem Umzug, bei dem nur
+    die Liste mitkam. Die Sperre ueber den NAMEN traegt die Liste weiter. Die Spuren stehen aber nur im
+    Tresor: Ohne sie laesst sich dieselbe Regel unter einem anderen Namen nicht erkennen.
+    Geerbte Sperren (Eintrag 'wie') zaehlen nicht mit: Fuer sie gab es nie einen eigenen Blick."""
+    bekannt = _erste_blicke(tresor)
+    return [n for n, e in freigabe.get("regeln", {}).items()
+            if isinstance(e.get("holdout"), dict) and not e["holdout"].get("wie") and n not in bekannt]
 
 
 def holdout_sperren(freigabe: dict, tresor: Path | None = None, melde=print) -> tuple[dict, list[str]]:
@@ -662,11 +832,51 @@ def veraltet_melden(regeln: list[Regel], heute=None) -> list[str]:
     return zeilen
 
 
+def letzter_kurs(daten: dict, name: str) -> pd.Timestamp | None:
+    """Der letzte Tag, fuer den die Kurstabelle 'name' einen Schlusskurs hat. None = keine Kurstabelle
+    (Zusatzdaten ohne Spalte Close haben ihren eigenen Stand, siehe DatenStand)."""
+    tabelle = daten.get(name)
+    if not isinstance(tabelle, pd.DataFrame) or "Close" not in tabelle.columns:
+        return None
+    tag = tabelle["Close"].last_valid_index()
+    return None if tag is None else pd.Timestamp(tag)
+
+
+def stehengebliebene_kurse(regel: Regel, heute: pd.Timestamp) -> list[str]:
+    """Kurse, die die Regel nur LIEST (zum Beispiel der Dollar fuer ein Gold-Signal) und die nicht frisch
+    sind. Je Kurs ein kurzer Text. Die gehandelten Maerkte selbst prueft stimmen_heute() je Markt. Zwei Faelle:
+      - Der letzte Wert ist aelter als MAX_DATEN_ALTER_TAGE.
+      - Am Ende der Tabelle fehlen Werte. So sieht es aus, wenn der Lader die Tabelle auf den Kalender des
+        Marktes gebracht und eine Luecke nur ein paar Tage lang mit dem letzten bekannten Wert gefuellt hat
+        (signale.lade_daten: hoechstens 3 Tage) und die Luecke laenger ist. Der letzte GEFUELLTE Tag sieht dann
+        frisch aus, die Regel rechnet ihr Gewicht fuer heute aber aus "kein Wert" - und ein Signal, das Punkte
+        zaehlt, macht daraus still "raus".
+    Die Pruefung gilt je Datenpaket der Regel: Teilen sich mehrere Regeln ein Paket (die Gold-Signale), schweigen
+    alle, auch die, die den stehengebliebenen Kurs gar nicht lesen. Lieber eine Stimme zu wenig."""
+    texte = []
+    for name, tabelle in regel.daten.items():
+        tag = None if name in regel.maerkte else letzter_kurs(regel.daten, name)
+        if tag is None:
+            continue
+        ende = pd.Timestamp(tabelle.index[-1])
+        if tag < ende:
+            texte.append(f"{name}: am Ende fehlen Kurse (letzter Wert {tag.date()}, Tabelle bis {ende.date()})")
+        elif (heute - tag).days > MAX_DATEN_ALTER_TAGE:
+            texte.append(f"{name}: letzter Wert {tag.date()}")
+    return texte
+
+
 def stimmen_heute(regeln: list[Regel], freigabe: dict, heute: pd.Timestamp | None = None) -> list[dict]:
     """Jede Regel rechnet ihr Gewicht fuer den letzten Tag. Freigegebene Regeln nutzen die Parameter
     aus der Pruefung, alle anderen ihre Standard-Parameter (nur zum Mitschreiben).
     Sind die ZUSATZDATEN einer Regel zu alt (siehe DatenStand), gibt sie heute keine Stimme ab: Gewicht
-    None und ein Fehlertext, der mit VERALTET beginnt."""
+    None und ein Fehlertext, der mit VERALTET beginnt. Dasselbe gilt, wenn ein Kurs stehen geblieben ist,
+    den die Regel nur liest (stehengebliebene_kurse).
+
+    Eine Luecke (NaN) am Ende der Gewichte heisst wie im Backtest "keine neue Entscheidung, die letzte gilt
+    weiter" (validierung.gewichte_fuellen) und NICHT "Daten veraltet". Ob die Daten frisch sind, entscheidet
+    der letzte Tag, bis zu dem die Regel gerechnet hat und fuer den es einen Kurs des Marktes gibt. Dieser
+    Tag steht auch als 'datum' in der Stimme."""
     heute = pd.Timestamp(heute or pd.Timestamp.today().normalize())
     eintraege = freigabe.get("regeln", {})
     stimmen = []
@@ -684,6 +894,9 @@ def stimmen_heute(regeln: list[Regel], freigabe: dict, heute: pd.Timestamp | Non
         else:
             try:
                 gewichte, fehler = r.strategie(r.daten, params), ""
+                stehen = stehengebliebene_kurse(r, heute)
+                if stehen:                           # keine Stimme statt einer Stimme mit eingefrorenen Kursen
+                    gewichte, fehler = None, f"Daten veraltet ({'; '.join(stehen)})"
             except Exception as ex:                  # noqa: BLE001
                 gewichte, fehler = None, f"{type(ex).__name__}: {ex}"
         for markt in r.maerkte:                      # Korb-Regel: eine Zeile je Markt
@@ -695,10 +908,15 @@ def stimmen_heute(regeln: list[Regel], freigabe: dict, heute: pd.Timestamp | Non
             if gewichte is not None:
                 try:
                     g = gewichte[markt].dropna()
-                    zeile["gewicht"], zeile["datum"] = float(g.iloc[-1]), g.index[-1]
+                    if g.empty:
+                        raise ValueError("die Regel hat fuer diesen Markt noch nie etwas entschieden")
+                    stand = pd.Timestamp(gewichte.index[-1])         # bis hierhin hat die Regel gerechnet
+                    kurs = letzter_kurs(r.daten, markt)
+                    stand = stand if kurs is None else min(stand, kurs)
+                    zeile["gewicht"], zeile["datum"] = float(g.iloc[-1]), stand
                     zeile["anteil"] = zeile["gewicht"] / r.voll      # 1.0 = dieser Markt ist ganz belegt
-                    if (heute - g.index[-1]).days > MAX_DATEN_ALTER_TAGE:
-                        zeile["fehler"] = f"Daten veraltet (letzter Tag {g.index[-1].date()})"
+                    if (heute - stand).days > MAX_DATEN_ALTER_TAGE:
+                        zeile["fehler"] = f"Daten veraltet (letzter Tag {stand.date()})"
                 except Exception as ex:              # noqa: BLE001
                     zeile["fehler"] = f"{type(ex).__name__}: {ex}"
             stimmen.append(zeile)

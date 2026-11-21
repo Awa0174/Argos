@@ -35,6 +35,7 @@ import builtins
 import collections
 import collections.abc as cabc
 import contextlib
+import copy
 import datetime as dt
 import enum
 import functools
@@ -50,7 +51,8 @@ import sys
 import sysconfig
 import time
 import types
-from dataclasses import dataclass, field
+import zoneinfo
+from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path, PurePath
 from statistics import NormalDist
 from typing import Callable
@@ -198,20 +200,45 @@ def simuliere(daten: dict[str, pd.DataFrame], ziel_gewichte: pd.DataFrame,
       - Ueber Nacht halten wir noch die ALTEN Gewichte (Kursluecke Schluss t-1 -> Eroeffnung t).
       - Zur Eroeffnung t wird umgeschichtet (Kosten!), danach gelten die neuen Gewichte bis Schluss t.
     ausfuehrung="close": vereinfacht, Handel zum Schlusskurs des Signaltags (wie erster_backtest.py).
+
+    Tage OHNE Kurs: Gerechnet wird auf dem Kalender der Gewichte. Hat ein Markt an einem dieser Tage keinen
+    Kurs (sein Feiertag, eine Datenluecke, ein Korb mit verschiedenen Kalendern), dann gilt fuer ihn:
+      - An dem Tag wird nichts umgeschichtet. Die Order wartet bis zum naechsten Tag mit Kurs.
+      - Die Rendite ueber die Luecke geht nicht verloren: Am naechsten Tag mit Kurs zaehlt die Bewegung
+        vom letzten bekannten Schlusskurs bis zur Eroeffnung.
+      - Ein Tag zaehlt nur mit BEIDEN Kursen (Open und Close) als Tag mit Kurs. Fehlt einer der beiden, ist es
+        fuer diesen Markt ein Tag ohne Kurs. Vorher ging bei "nur Close" eine Bewegung verloren, und bei
+        "nur Open" zaehlte die Bewegung ueber Nacht doppelt (Fund der kleinen Gegenpruefung, 20.11.2026).
+      - ausfuehrung="close": Eine Entscheidung von einem Tag ohne Kurs wird erst zum naechsten Schlusskurs
+        gehandelt. Vorher verdiente sie schon die Bewegung seit dem letzten Schlusskurs, also Kurse von VOR
+        der Entscheidung (derselbe Fund).
+    Bis zum 20.11.2026 zaehlte die Bewegung ueber die Luecke als 0, und die Order galt am Tag ohne Kurs schon als
+    ausgefuehrt. Bei Regeln, deren Gewichte genau auf den Handelstagen ihres Marktes stehen, aendert sich nichts.
+    Die Zeilen ohne Kurs bleiben im Ergebnis stehen (Rendite 0). Stehen die Gewichte auf einem Kalender mit
+    vielen solchen Tagen, faellt der Jahres-Sharpe dadurch etwas kleiner aus (Wurzel aus dem Anteil der
+    Handelstage), weil mit 252 Tagen je Jahr gerechnet wird.
     """
     kosten = kosten or KostenModell()
     ticker = list(ziel_gewichte.columns)
     close = pd.DataFrame({t: daten[t]["Close"] for t in ticker}).reindex(ziel_gewichte.index)
     opn = pd.DataFrame({t: daten[t]["Open"] for t in ticker}).reindex(ziel_gewichte.index)
+    kurs_da = close.notna() & opn.notna()            # ein Tag mit Kurs braucht BEIDE: Open und Close
+    close, opn = close.where(kurs_da), opn.where(kurs_da)
 
-    neu = gewichte_fuellen(ziel_gewichte).shift(1).fillna(0.0)     # abends entschieden -> morgens gehandelt
-    alt = neu.shift(1).fillna(0.0)
+    ziel = gewichte_fuellen(ziel_gewichte)
     if ausfuehrung == "open":
-        luecke = (opn / close.shift(1) - 1).fillna(0.0)     # Schluss gestern -> Eroeffnung heute
+        neu = ziel.shift(1).fillna(0.0)              # abends entschieden -> morgens gehandelt
+        neu = neu.where(kurs_da).ffill().fillna(0.0)     # ohne Kurs kein Handel: Die Order wartet
+        alt = neu.shift(1).fillna(0.0)
+        luecke = (opn / close.ffill().shift(1) - 1).fillna(0.0)    # letzter Schluss -> Eroeffnung heute
         tagsueber = (close / opn - 1).fillna(0.0)           # Eroeffnung -> Schluss
         brutto = (1 + (alt * luecke).sum(axis=1)) * (1 + (neu * tagsueber).sum(axis=1)) - 1
     elif ausfuehrung == "close":
-        brutto = (neu * close.pct_change().fillna(0.0)).sum(axis=1)
+        # Gehandelt wird zum Schluss des Tages, an dem entschieden wurde. Hat der Markt an dem Tag keinen
+        # Kurs, wartet die Order auf den naechsten Schluss: erst die Tage ohne Kurs ausblenden, DANN verschieben.
+        neu = ziel.where(kurs_da).ffill().fillna(0.0).shift(1).fillna(0.0)
+        alt = neu.shift(1).fillna(0.0)
+        brutto = (neu * close.ffill().pct_change().fillna(0.0)).sum(axis=1)
     else:
         raise ValueError("ausfuehrung muss 'open' oder 'close' sein")
 
@@ -259,6 +286,11 @@ def stichproben_tage(n: int, stichproben: int, seed: int = 0) -> list[int]:
     return sorted(tage)
 
 
+def _zeile_als_text(werte: np.ndarray, spalten) -> str:
+    """Eine Zeile Gewichte fuer die Meldung: {'GLD': 1.0}, eine Luecke steht als 'Luecke' da."""
+    return str({str(s): ("Luecke" if np.isnan(w) else round(float(w), 4)) for s, w in zip(spalten, werte)})
+
+
 def pruefe_lookahead(strategie: Callable, daten: dict[str, pd.DataFrame], params: dict,
                      stichproben: int = 15, seed: int = 0) -> Abweichungen:
     """Findet 'Blick in die Zukunft' (Look-ahead-Bias), den haeufigsten Backtest-Fehler.
@@ -267,21 +299,40 @@ def pruefe_lookahead(strategie: Callable, daten: dict[str, pd.DataFrame], params
     GANZE Historie sieht oder nur die Daten bis t. Ist es anders, hat die Strategie
     Daten nach t benutzt. Rueckgabe: Liste der Abweichungen (leer = alles in Ordnung).
 
+    Verglichen wird am Tag t zweierlei:
+      1. Was die Regel an dem Tag SAGT (der rohe Wert). Eine Luecke gegen eine Zahl ist eine Abweichung:
+         Mit den Daten bis t wusste die Regel noch nichts, mit den spaeteren Daten doch. So sieht der
+         haeufigste Fehler aus, ein um einen Tag vorgezogenes Signal (shift(-1)): Mit allen Daten steht am
+         Tag t schon der Wert von morgen, mit den Daten bis t steht dort eine Luecke.
+      2. Was an dem Tag GILT (nach gewichte_fuellen: eine Luecke heisst halten). Das faengt den Fall, dass
+         beide Male eine Luecke dasteht, die letzte Entscheidung davor aber verschieden ist.
+    Vom 20.11.2026 nachmittags bis abends zaehlte nur Punkt 2. Ein vorgezogenes Signal fiel dann nur noch an
+    den Tagen auf, an denen es gerade wechselt, und rutschte bei Regeln mit wenig Stichproben durch.
+    Eine saubere Regel hat an Tag t in beiden Rechnungen denselben rohen Wert, auch dieselbe Luecke: Beide
+    Vergleiche schlagen bei ihr nie an.
+
     Das ist eine STICHPROBE (welche Tage: siehe stichproben_tage). Ein Fehler, der nur an wenigen
     Tagen wirkt, kann durchrutschen: Aendert er das Gewicht an 5 % der Tage, uebersehen ihn 15
     Stichproben in fast der Haelfte der Faelle, 200 Stichproben praktisch nie. Die Regel-Pruefung
     (regeln_pruefen.py) nimmt deshalb 200 je Variante und jeden Tag andere (seed)."""
-    voll = gewichte_fuellen(strategie(daten, params))    # verglichen wird, was am Tag t wirklich GILT
+    voll_roh = strategie(daten, params)
+    voll = gewichte_fuellen(voll_roh)                    # was am Tag t wirklich GILT
     index = voll.index
     fehler = Abweichungen()
     for i in stichproben_tage(len(index), stichproben, seed):
         datum = index[i]
-        teil = gewichte_fuellen(strategie(daten_bis(daten, datum), params))
+        teil_roh = strategie(daten_bis(daten, datum), params)
+        teil = gewichte_fuellen(teil_roh)
+        a_roh = voll_roh.loc[datum].to_numpy(dtype=float)
+        b_roh = teil_roh.loc[datum].to_numpy(dtype=float)
         a, b = voll.loc[datum], teil.loc[datum]
         fehler.verglichen += 1
-        if not np.allclose(a.values, b.values, atol=1e-9):
-            fehler.append(f"{datum.date()}: mit allen Daten {a.round(4).to_dict()}, "
-                          f"nur bis zu diesem Tag {b.round(4).to_dict()}")
+        if not np.allclose(a_roh, b_roh, atol=1e-9, equal_nan=True):
+            fehler.append(f"{datum.date()}: mit allen Daten {_zeile_als_text(a_roh, voll_roh.columns)}, "
+                          f"nur bis zu diesem Tag {_zeile_als_text(b_roh, teil_roh.columns)}")
+        elif not np.allclose(a.values, b.values, atol=1e-9):
+            fehler.append(f"{datum.date()}: an dem Tag gilt mit allen Daten {a.round(4).to_dict()}, "
+                          f"nur bis zu diesem Tag {b.round(4).to_dict()} (die letzte Entscheidung davor ist anders)")
     return fehler
 
 
@@ -320,6 +371,7 @@ def pruefe_bau(bauen: Callable, stichproben: int = 8, seed: int = 0, toleranz: f
 # aus?", sondern umgekehrt: "Ist das sicher nur eine Einstellung?" Was das nicht ist, wird gemeldet.
 MAX_EINTRAEGE = 20           # mehr Zahlen in einer Liste, einem dict oder einer numpy-Reihe sind keine Einstellung
 MAX_ZEITPUNKTE = 3           # mehr Tage auch nicht: Anfang und Ende sind Einstellungen, eine Liste von Tagen nicht
+MAX_TEXTE = 250              # mehr Texte in einer Liste oder einem dict auch nicht (etwa ein Jahr Tageswerte)
 MAX_TEXT = 1000              # laengerer Text kann eine eingepackte Tabelle sein
 MAX_TEILE = 50_000           # mehr schaut sich die Suche nicht an: Dann gilt "nicht durchschaubar"
 
@@ -334,9 +386,23 @@ _EINFACH = (type(None), bool, numbers.Number, np.generic, np.dtype, enum.Enum, P
 _HARMLOSE_MODULE = {"typing", "abc", "_abc", "logging", "threading", "_thread", "operator", "weakref", "_weakref",
                     "_weakrefset"}
 # Ueber diese Bibliotheken liest eigener Code Dateien (siehe dateien_beobachten)
+# (contextlib und functools lesen selbst nichts, stehen aber oft zwischen eigenem Code und einem Leser)
 _LESER = {"pandas", "numpy", "json", "pickle", "csv", "pathlib", "io", "_io", "codecs", "gzip", "bz2", "lzma",
-          "zipfile", "tomllib", "configparser"}
-_DATUM_TEXT = re.compile(r"\s*(\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4})")
+          "zipfile", "tarfile", "tomllib", "configparser", "joblib", "scipy", "xml", "shelve", "dbm", "sqlalchemy",
+          "fsspec", "fastparquet", "openpyxl", "xlrd", "pyxlsb", "odf", "python_calamine", "contextlib", "functools"}
+# Ordner, in denen niemand ein Merkmal ablegt: das System und die Zeitzonen (die liest Python ohne eigenen
+# Aufrufer in der Kette, es saehe sonst aus wie ein Zugriff der Regel)
+_SYSTEM_ORDNER = [Path(o) for o in ("/proc", "/sys", "/dev", "/etc", "/usr/share", "/usr/lib", "/usr/local/share",
+                                    "/var/db/timezone", *zoneinfo.TZPATH) if os.name == "posix" or o in zoneinfo.TZPATH]
+if os.name == "nt" and os.environ.get("SystemRoot"):
+    _SYSTEM_ORDNER.append(Path(os.environ["SystemRoot"]))
+# Tage als Text, in den ueblichen Schreibweisen: 2020-03-09, 2020/03/09, 09.03.2020, 09.03.20, 03/09/2020,
+# 9. Maerz 2020, 09 Mar 2020, Mar 9, 2020, Mar 2020, 2020Q1, 2020-W12. Acht Ziffern am Stueck (20200309) zaehlen
+# schon als Zahl.
+_MONAT = r"(jan|feb|m[a\u00e4]r|mrz|apr|ma[iy]|jun|jul|aug|sep|o[ck]t|nov|de[cz])[a-z\u00e4]*\.?"
+_DATUM_TEXT = re.compile(r"\s*(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}"
+                         r"|\d{1,2}\.?[\s-]*" + _MONAT + r"[\s-]*\d{2,4}|" + _MONAT + r"\s*(\d{1,2},?\s*)?\d{4}"
+                         r"|\d{4}[-/ ]?(q[1-4]|w\d{1,2}|kw\s*\d{1,2}))", re.IGNORECASE)
 _ZAHL_TEXT = re.compile(r"\s*[+-]?(\d+([.,]\d*)?|[.,]\d+)([eE][+-]?\d+)?\s*%?\s*$")
 
 
@@ -348,6 +414,38 @@ def datenstand(daten: dict[str, pd.DataFrame]) -> str:
         h.update(f"{name}|{len(tabelle)}|{list(tabelle.columns)}|".encode())
         h.update(pd.util.hash_pandas_object(tabelle, index=True).values.tobytes())
     return h.hexdigest()
+
+
+def _inhalt_als_text(x) -> str:
+    """Ein Text, der den INHALT von x genau beschreibt (fuer den Schluessel in Gedaechtnis.hole).
+    Tabellen und Reihen gehen als Pruefsumme ueber alle Werte ein. Vorher stand dort ihr gedruckter Text, und
+    den kuerzt Python bei langen Reihen mit Punkten ab: Zwei Reihen, die sich nur in der Mitte unterschieden,
+    bekamen denselben Schluessel (Fund der kleinen Gegenpruefung, 20.11.2026)."""
+    if x is None or isinstance(x, (bool, int, float, str)):
+        return json.dumps(x)
+    if isinstance(x, np.generic):
+        return _inhalt_als_text(x.item()) if not isinstance(x, (np.datetime64, np.timedelta64)) else f"numpy:{x!r}"
+    if isinstance(x, (pd.Series, pd.DataFrame, pd.Index)):
+        h = hashlib.sha256(pd.util.hash_pandas_object(x, index=True).values.tobytes())
+        h.update(repr((type(x).__name__, x.shape, [str(c) for c in getattr(x, "columns", [])],
+                       str(getattr(x, "name", None)))).encode())
+        return f"pandas:{h.hexdigest()}"
+    if isinstance(x, np.ndarray):
+        if x.dtype == object:
+            return f"numpy:{x.shape}:{_inhalt_als_text(x.tolist())}"
+        return f"numpy:{x.dtype}:{x.shape}:{hashlib.sha256(np.ascontiguousarray(x).tobytes()).hexdigest()}"
+    if isinstance(x, cabc.Mapping):
+        return "{" + ",".join(sorted(f"{_inhalt_als_text(k)}:{_inhalt_als_text(w)}" for k, w in x.items())) + "}"
+    if isinstance(x, (list, tuple)):
+        return ("[" if isinstance(x, list) else "(") + ",".join(_inhalt_als_text(w) for w in x) + "]"
+    if isinstance(x, (set, frozenset)):
+        return "set(" + ",".join(sorted(_inhalt_als_text(w) for w in x)) + ")"
+    if isinstance(x, (dt.date, dt.time, dt.timedelta, PurePath, enum.Enum, bytes, range, pd.Period)):
+        return f"{type(x).__name__}:{x!r}"
+    if is_dataclass(x) and not isinstance(x, type):          # z. B. ein KostenModell: Name und alle Felder
+        return f"{type(x).__qualname__}:" + _inhalt_als_text({f.name: getattr(x, f.name) for f in fields(x)})
+    raise TypeError(f"Gedaechtnis.hole: Aus {type(x).__name__} im Zusatz laesst sich kein verlaesslicher Schluessel "
+                    "bilden. Erlaubt sind Zahlen, Texte, Tage, Listen und dicts davon, Tabellen und Reihen.")
 
 
 class Gedaechtnis:
@@ -365,13 +463,19 @@ class Gedaechtnis:
 
     def hole(self, daten: dict[str, pd.DataFrame], zusatz, rechnen: Callable[[], object]):
         """Das Ergebnis fuer genau diese Daten und diesen Zusatz (z. B. die Parameter). Fehlt es, liefert
-        rechnen() es - eine Funktion ohne Eingaben - und es wird gemerkt."""
-        schluessel = (datenstand(daten), json.dumps(zusatz, sort_keys=True, default=str))
+        rechnen() es - eine Funktion ohne Eingaben - und es wird gemerkt.
+        Zurueck kommt immer eine KOPIE. Sonst koennte die Strategie das gemerkte Ergebnis an Ort und Stelle
+        aendern (gewichte *= 0.5), und der naechste Aufruf mit denselben Daten bekaeme etwas anderes."""
+        schluessel = (datenstand(daten), _inhalt_als_text(zusatz))
         if schluessel not in self._inhalt:
             if len(self._inhalt) >= self.hoechstens:
                 self._inhalt.clear()
             self._inhalt[schluessel] = rechnen()
-        return self._inhalt[schluessel]
+        try:
+            return copy.deepcopy(self._inhalt[schluessel])
+        except Exception as ex:                              # z. B. ein Erzeuger oder eine offene Datei im Ergebnis
+            raise TypeError("Gedaechtnis.hole: Das Ergebnis laesst sich nicht kopieren. Merken laesst sich nur, "
+                            f"was sich kopieren laesst (Tabellen, Zahlen, Listen und dicts davon): {ex}") from ex
 
     def clear(self) -> None:
         self._inhalt.clear()
@@ -420,11 +524,28 @@ def _mitgebracht(funktion: types.FunctionType) -> list[tuple[str, object]]:
     teile += [(f"Vorgabewert '{k}'", w) for k, w in (funktion.__kwdefaults__ or {}).items()]
     teile += [(f"Eigenschaft '{k}'", w) for k, w in vars(funktion).items()]
     welt, namen = funktion.__globals__, sorted(_gelesene_namen(code))
-    raeume = [welt]
-    for name in namen:
-        modul = welt.get(name, sys.modules.get(name))
-        if inspect.ismodule(modul) and not _aus_bibliothek(modul.__name__):
+    # Die eigenen Module, die der Code anspricht. Auch die in Unterordnern (paket.modul.MERKMAL) und die, die
+    # erst in der Funktion importiert werden: Vorher fand die Suche nur Module, deren Name ohne Punkt in
+    # sys.modules steht, und ein Merkmal in alternativ/irgendwas.py blieb unsichtbar (Fund vom 20.11.2026).
+    raeume, offen = [welt], [welt]
+
+    def merke(modul) -> None:
+        if inspect.ismodule(modul) and not _aus_bibliothek(modul.__name__) and not any(
+                vars(modul) is r for r in raeume):
             raeume.append(vars(modul))
+            offen.append(vars(modul))
+    for _, wert in teile:                                    # ein Modul als Vorgabewert oder in der closure
+        merke(wert)
+    for name in namen:
+        merke(sys.modules.get(name))                         # "import paket.modul": der Name mit Punkt
+    while offen:
+        raum = offen.pop()
+        # __package__ ist der Ordner eines Moduls: Dort sucht "from . import merkmale" (auch in der Funktion)
+        pakete = {p for p in (raum.get("__name__"), raum.get("__package__")) if isinstance(p, str) and p}
+        for name in namen:
+            merke(raum.get(name))                            # ein Modul als Variable oder als Teil eines Pakets
+            for paket in pakete:
+                merke(sys.modules.get(f"{paket}.{name}"))    # Untermodul, das (noch) nicht am Paket haengt
     for raum in raeume:
         teile += [(f"Modul-Variable '{name}' ({raum.get('__name__', '?')})", raum[name])
                   for name in namen if name in raum and not name.startswith("__")]
@@ -477,29 +598,38 @@ def _liefert_bibliothek_mit(x) -> bool:
     return False
 
 
-def _behaelter_blaetter(x, grenze: int) -> tuple[int, int, list, bool]:
+def _behaelter_blaetter(x, grenze: int) -> tuple[dict[str, int], list, bool]:
     """Ein dict, eine Liste, ein Tupel oder ein set auspacken, auch ineinander gesteckt.
-    Rueckgabe: (Anzahl Zahlen, Anzahl Zeitpunkte, was sonst darin steckt, vollstaendig?).
-    Reiner Text (Ticker, Namen) zaehlt nicht mit: Eine Liste von 30 Tickern ist eine Einstellung."""
-    zahlen = zeitpunkte = gezaehlt = 0
-    rest, stapel, gesehen = [], [x], {id(x)}
+    Rueckgabe: (Zaehler, was sonst darin steckt, vollstaendig?). Gezaehlt werden 'zahlen', 'zeitpunkte',
+    'ja_nein' (True/False) und 'texte' (Text, der weder Zahl noch Tag ist: Ticker, Namen). Ein Text ueber
+    MAX_TEXT Zeichen kommt zu dem, "was sonst darin steckt": Er kann eine eingepackte Tabelle sein.
+    Texte und Ja/Nein-Werte zaehlten bis zum 20.11.2026 gar nicht. Ein Signal je Tag als Liste von 3000
+    True/False oder von 3000 Woertern galt damit als Einstellung (Fund der kleinen Gegenpruefung)."""
+    n = {"zahlen": 0, "zeitpunkte": 0, "ja_nein": 0, "texte": 0}
+    gezaehlt, rest, stapel, gesehen = 0, [], [x], {id(x)}
     while stapel:
         b = stapel.pop()
         for w in ([*b.keys(), *b.values()] if isinstance(b, cabc.Mapping) else list(b)):
             gezaehlt += 1
             if gezaehlt > grenze:
-                return zahlen, zeitpunkte, rest, False
-            if _ist_zeitpunkt(w):
-                zeitpunkte += 1
+                return n, rest, False
+            if isinstance(w, (str, bytes)) and len(w) > MAX_TEXT:
+                rest.append(w)                               # ein langer Text wird einzeln angeschaut
+            elif _ist_zeitpunkt(w):
+                n["zeitpunkte"] += 1
+            elif isinstance(w, (bool, np.bool_)):
+                n["ja_nein"] += 1
             elif _ist_zahl(w):
-                zahlen += 1
+                n["zahlen"] += 1
+            elif isinstance(w, (str, bytes)):
+                n["texte"] += 1
             elif _ist_behaelter(w):
                 if id(w) not in gesehen:
                     gesehen.add(id(w))
                     stapel.append(w)
-            elif not isinstance(w, (str, bytes, bool, type(None))):
+            elif w is not None:
                 rest.append(w)
-    return zahlen, zeitpunkte, rest, True
+    return n, rest, True
 
 
 def fertige_daten(funktion, hoechstens: int = 5) -> list[str]:
@@ -507,16 +637,21 @@ def fertige_daten(funktion, hoechstens: int = 5) -> list[str]:
     (leer = nichts gefunden), hoechstens so viele wie verlangt.
 
     Dann kann pruefe_lookahead() sie nicht vollstaendig pruefen (siehe pruefe_bau). Durchgelassen werden:
-    einzelne Zahlen, Texte und Tage; kurze Listen und dicts davon (bis MAX_EINTRAEGE Zahlen und bis
-    MAX_ZEITPUNKTE Tage, Listen aus reinem Text beliebig lang); eigene Funktionen und eigene Objekte, wenn an
-    ihnen wieder nur so etwas haengt; ein Gedaechtnis (siehe dort). Gemeldet wird alles andere: Tabellen und
-    Reihen von pandas, laengere Zahlenreihen, Listen von Tagen, Objekte aus Bibliotheken (zum Beispiel ein
-    gelerntes Modell von sklearn), Erzeuger (Generatoren) und Zwischenspeicher (lru_cache).
+    einzelne Zahlen, Texte und Tage; kurze Listen und dicts davon (bis MAX_EINTRAEGE Zahlen, bis MAX_EINTRAEGE
+    Ja/Nein-Werte, bis MAX_ZEITPUNKTE Tage und bis MAX_TEXTE Texte wie Ticker oder Namen); eigene Funktionen
+    und eigene Objekte, wenn an ihnen wieder nur so etwas haengt; ein Gedaechtnis (siehe dort). Gemeldet wird
+    alles andere: Tabellen und Reihen von pandas, laengere Reihen von Zahlen, Ja/Nein-Werten oder Texten,
+    Listen von Tagen (auch als Text geschrieben), Objekte aus Bibliotheken (zum Beispiel ein gelerntes Modell
+    von sklearn), Erzeuger (Generatoren) und Zwischenspeicher (lru_cache).
 
     Gesucht wird in dem, was die Funktion bei sich traegt (closure, Vorgabewerte, Eigenschaften, bei Objekten
     auch __slots__ und die Klasse), und in den Variablen ihres Moduls, die ihr Code beim Namen nennt. Das
-    geht ueber eigene Hilfsfunktionen und eigene Module hinweg. Funktionen aus Bibliotheken gelten als Code.
+    geht ueber eigene Hilfsfunktionen und eigene Module hinweg, auch in Unterordnern. Funktionen aus
+    Bibliotheken gelten als Code. Haengt so eine Funktion an einem Objekt (merkmal.get, tage.__contains__),
+    wird an diesem Objekt weitergesucht.
     Am besten NACH einem Aufruf der Strategie fragen: Dann ist auch sichtbar, was sie sich beim Rechnen merkt.
+    Der Melder unterscheidet nicht zwischen der Eigenschaft x.index und einer Variablen index im selben
+    Modul: Traegt die Variable Daten, meldet er sie, auch wenn die Funktion nur x.index benutzt.
 
     Was der Melder NICHT sieht:
       - ein kleines gelerntes Modell aus wenigen Zahlen: 5 Koeffizienten sehen aus wie 5 Gewichte,
@@ -548,20 +683,29 @@ def fertige_daten(funktion, hoechstens: int = 5) -> list[str]:
         elif isinstance(x, np.ndarray):
             if x.size > MAX_EINTRAEGE:
                 funde.append(f"{pfad}: Zahlenreihe von numpy mit {x.size} Werten (mehr als {MAX_EINTRAEGE})")
-            elif x.dtype == object:
-                weiter(pfad, ((f"[{i}]", w) for i, w in enumerate(x.flat)))
+            elif x.dtype.kind == "M" and x.size > MAX_ZEITPUNKTE:
+                funde.append(f"{pfad}: Reihe von numpy mit {x.size} Zeitpunkten (mehr als {MAX_ZEITPUNKTE}: Eine "
+                             f"Liste von Tagen ist keine Einstellung)")
+            elif x.dtype == object or x.dtype.kind in "US":
+                weiter(pfad, [("Inhalt", x.tolist())])       # wie eine Liste zaehlen: Tage, Texte, Objekte
         elif _ist_behaelter(x):
-            zahlen, zeitpunkte, rest, ganz = _behaelter_blaetter(x, MAX_TEILE)
+            n, rest, ganz = _behaelter_blaetter(x, MAX_TEILE)
             objekte = sum(1 for w in rest if not _ist_code(w))
             art = f"{type(x).__name__} mit {len(x)} Eintraegen"
             if not ganz:
                 funde.append(f"{pfad}: {art}, zu gross zum Durchsuchen")
-            elif zeitpunkte > MAX_ZEITPUNKTE:
-                funde.append(f"{pfad}: {art}, darin {zeitpunkte} Zeitpunkte (mehr als {MAX_ZEITPUNKTE}: Eine Liste "
-                             f"von Tagen ist keine Einstellung)")
-            elif zahlen + zeitpunkte + objekte > MAX_EINTRAEGE:
-                funde.append(f"{pfad}: {art}, darin {zahlen + zeitpunkte + objekte} Zahlen oder Objekte "
+            elif n["zeitpunkte"] > MAX_ZEITPUNKTE:
+                funde.append(f"{pfad}: {art}, darin {n['zeitpunkte']} Zeitpunkte (mehr als {MAX_ZEITPUNKTE}: Eine "
+                             f"Liste von Tagen ist keine Einstellung)")
+            elif n["zahlen"] + objekte > MAX_EINTRAEGE:
+                funde.append(f"{pfad}: {art}, darin {n['zahlen'] + objekte} Zahlen oder Objekte "
                              f"(mehr als {MAX_EINTRAEGE})")
+            elif n["ja_nein"] > MAX_EINTRAEGE:
+                funde.append(f"{pfad}: {art}, darin {n['ja_nein']} Ja/Nein-Werte (mehr als {MAX_EINTRAEGE}: Das "
+                             f"kann ein Signal je Tag sein)")
+            elif n["texte"] > MAX_TEXTE:
+                funde.append(f"{pfad}: {art}, darin {n['texte']} Texte (mehr als {MAX_TEXTE}: Das kann ein "
+                             f"Merkmal je Tag sein)")
             else:
                 weiter(pfad, (("Inhalt", w) for w in rest))
         elif isinstance(x, cabc.Iterator) or inspect.isgenerator(x) or inspect.iscoroutine(x):
@@ -593,7 +737,11 @@ def fertige_daten(funktion, hoechstens: int = 5) -> list[str]:
                               if not _aus_bibliothek(klasse.__module__) for k, w in vars(klasse).items()
                               if _ist_code(w) or not (k.startswith("__") and k.endswith("__"))])
         elif inspect.isroutine(x) or isinstance(x, np.ufunc):
-            pass                                             # Funktion aus einer Bibliothek oder von Python: Code
+            # Funktion aus einer Bibliothek oder von Python: Code. Haengt sie an einem Objekt (vorab geholt wie
+            # nachschlagen = merkmal.get oder ist_guter_tag = tage.__contains__), dann zaehlt dieses Objekt
+            selbst = getattr(x, "__self__", None)
+            if selbst is not None:
+                weiter(pfad, [("Objekt der Methode", selbst)])
         elif isinstance(x, types.SimpleNamespace):
             weiter(pfad, [(f"Eigenschaft '{k}'", w) for k, w in vars(x).items()])
         elif not _aus_bibliothek(type(x).__module__):
@@ -609,32 +757,112 @@ def traegt_fertige_daten(funktion) -> bool:
     return bool(fertige_daten(funktion, hoechstens=1))
 
 
+_BEOBACHTER: list[list[str]] = []    # die Listen der gerade offenen Bloecke von dateien_beobachten()
+_HAKEN: list[bool] = []              # [] = noch nicht versucht, [True] = der Haken haengt, [False] = geht nicht
+
+
+def _datei_einer_bibliothek(datei: str) -> bool:
+    """Liegt die Datei in Python selbst, in einem installierten Paket oder im System (/proc, /sys ...)?
+    Solche Dateien liest eine Bibliothek fuer sich selbst, niemand hat dort ein Merkmal abgelegt."""
+    pfad = Path(datei)
+    if "site-packages" in pfad.parts or "dist-packages" in pfad.parts:
+        return True
+    return any(pfad.is_relative_to(ordner) for ordner in (*_PYTHON_ORDNER, *_SYSTEM_ORDNER))
+
+
+def _eigener_code_liest(rahmen) -> bool:
+    """Die Kette der Aufrufer hochgehen: Hat EIGENER Code geoeffnet, direkt oder ueber einen Leser?"""
+    while rahmen is not None:
+        modul = rahmen.f_globals.get("__name__", "")
+        if not _aus_bibliothek(modul):
+            return True
+        if modul.split(".")[0] not in _LESER:
+            return False                                     # eine Bibliothek liest fuer sich selbst
+        rahmen = rahmen.f_back
+    return False
+
+
+def _datei_haken(ereignis: str, args: tuple) -> None:
+    """Python ruft diesen Haken bei jedem Oeffnen einer Datei (sys.addaudithook), egal ueber welchen Weg:
+    open, io.open, os.open, numpy, joblib. Ausserhalb eines Blocks von dateien_beobachten() tut er nichts."""
+    if not _BEOBACHTER or ereignis not in ("open", "sqlite3.connect"):
+        return
+    try:
+        datei = args[0]
+        if not isinstance(datei, (str, bytes, os.PathLike)):
+            return                                           # eine Nummer: Die Datei war schon offen
+        if ereignis == "open":
+            art = args[2] if len(args) > 2 and isinstance(args[2], int) else 0
+            if art & 3 == os.O_WRONLY or art & os.O_TRUNC:
+                return                                       # nur schreiben, oder der alte Inhalt wird geloescht
+        text = os.fsdecode(datei)
+        if text == ":memory:" or _datei_einer_bibliothek(text):
+            return
+        if _eigener_code_liest(sys._getframe(1)):
+            for liste in _BEOBACHTER:
+                liste.append(text)
+    except Exception:                                        # ein Haken darf das Oeffnen nie stoeren
+        pass
+
+
+def _abmelden(liste: list) -> None:
+    for i, offen in enumerate(_BEOBACHTER):
+        if offen is liste:                                   # dieselbe Liste, nicht nur eine mit gleichem Inhalt
+            del _BEOBACHTER[i]
+            return
+
+
+def _haken_setzen() -> bool:
+    """Den Haken einmal je Programmlauf bei Python anmelden. Er laesst sich nicht wieder abmelden und kostet
+    ausserhalb eines Blocks fast nichts. Rueckgabe False: Python laesst hier keinen zu."""
+    if not _HAKEN:
+        probe: list[str] = []
+        try:
+            sys.addaudithook(_datei_haken)
+            _BEOBACHTER.append(probe)
+            with open(__file__, "rb"):                       # diese Datei liest eigener Code: Der Haken muss sie sehen
+                pass
+        except Exception:
+            pass
+        finally:
+            _abmelden(probe)
+        _HAKEN.append(bool(probe))
+    return _HAKEN[0]
+
+
 @contextlib.contextmanager
 def dateien_beobachten():
     """Merkt sich, welche Dateien eigener Code in diesem Block zum Lesen oeffnet.
 
     Wofuer: Eine Strategie, die beim Rechnen eine Datei liest (pd.read_csv("merkmal.csv")), traegt nichts
     bei sich. fertige_daten() findet sie nicht, und pruefe_lookahead() auch nicht: Die Datei bleibt gleich,
-    wenn die Kurse gekuerzt werden. Gezaehlt wird, was eigener Code selbst oeffnet oder ueber pandas, numpy,
-    json, pickle, csv und pathlib liest. Nicht gezaehlt wird, was eine Bibliothek fuer sich selbst liest
-    (sklearn liest beim ersten Aufruf zum Beispiel Versionsnummern).
-    Nicht gesehen werden Datenbanken, das Internet und Leser, die an Python vorbei arbeiten (parquet)."""
+    wenn die Kurse gekuerzt werden. Gezaehlt wird, was eigener Code selbst oeffnet (open, os.open) oder ueber
+    einen Leser liest: pandas, numpy, json, pickle, csv, pathlib, joblib, scipy und einige mehr (_LESER).
+    "Lesen" heisst: Der alte Inhalt ist danach lesbar, also auch die Arten r+ und a+ und eine SQLite-Datei.
+    Nicht gezaehlt wird, was eine Bibliothek fuer sich selbst liest (sklearn liest beim ersten Aufruf zum
+    Beispiel Versionsnummern), und nichts aus den Ordnern von Python, der Pakete und des Systems.
+    Nicht gesehen werden andere Datenbanken, das Internet, Leser, die an Python vorbei arbeiten (parquet ueber
+    pyarrow, HDF5), und Bibliotheken, die nicht in _LESER stehen.
+
+    Seit dem 20.11.2026 haengt der Beobachter an einem Haken von Python (sys.addaudithook). Vorher ersetzte
+    er nur builtins.open, und np.loadtxt, np.genfromtxt, np.memmap, os.open und joblib.load gingen an ihm
+    vorbei (Fund der kleinen Gegenpruefung). Laesst Python keinen Haken zu, gilt der alte Weg."""
     gelesen: list[str] = []
-    echt = builtins.open
+    if _haken_setzen():
+        _BEOBACHTER.append(gelesen)
+        try:
+            yield gelesen
+        finally:
+            _abmelden(gelesen)
+        return
+    echt = builtins.open                                     # der alte Weg: nur was ueber open() laeuft
 
     def beobachtet(*args, **kwargs):
         datei = args[0] if args else kwargs.get("file")
         mode = args[1] if len(args) > 1 else kwargs.get("mode", "r")
-        if isinstance(datei, (str, bytes, os.PathLike)) and not set(str(mode)) & set("wax+"):
-            rahmen = sys._getframe(1)
-            while rahmen is not None:                        # wer hat geoeffnet? Die Kette der Aufrufer hochgehen
-                modul = rahmen.f_globals.get("__name__", "")
-                if not _aus_bibliothek(modul):
-                    gelesen.append(os.fsdecode(datei))       # eigener Code, direkt oder ueber einen Leser
-                    break
-                if modul.split(".")[0] not in _LESER:
-                    break                                    # eine Bibliothek liest fuer sich selbst
-                rahmen = rahmen.f_back
+        if (isinstance(datei, (str, bytes, os.PathLike)) and not set(str(mode)) & set("wax+")
+                and not _datei_einer_bibliothek(os.fsdecode(datei)) and _eigener_code_liest(sys._getframe(1))):
+            gelesen.append(os.fsdecode(datei))
         return echt(*args, **kwargs)
 
     builtins.open = io.open = beobachtet
@@ -696,31 +924,55 @@ def _fuer_json(wert):
     return wert
 
 
+SPUR_SKALA = 10000               # die groesste Wochenbewegung einer Spur wird als diese Zahl gespeichert
+
+
 def wochen_spur(renditen: pd.Series) -> dict:
     """Fingerabdruck dessen, was eine Regel TUT: ihre Wochenrenditen, kompakt zum Speichern.
 
-    Rueckgabe zum Beispiel {"ab": "2006-01-06", "wochen": "12,-34,0"}: der erste Freitag und je Woche die
-    Rendite in ganzen Basispunkten (12 = +0,12 %). Zwei Regeln mit fast gleicher Spur sind dieselbe Wette,
-    egal wie sie heissen (siehe gleichlauf). Der Tresor merkt sich die Spur zu jedem Blick in den Holdout."""
+    renditen: am besten die Tagesrenditen VOR Kosten (Simulation.brutto). Dann zeigt die Spur nur, wann die
+    Regel wie stark im Markt war, und nicht, wie teuer das Handeln ist.
+    Rueckgabe zum Beispiel {"ab": "2006-01-06", "wochen": "1200,-3400,0"}: der erste Freitag und je Woche die
+    Rendite als ganze Zahl, gemessen an der groessten Wochenbewegung der Spur (die steht als +/-10000 da).
+    Die Spur haengt damit nicht davon ab, WIE VIEL Geld die Regel einsetzt: Dieselbe Regel mit einem
+    Hundertstel des Einsatzes hat dieselbe Spur. (Bis zum 20.11.2026 standen hier ganze Basispunkte nach
+    Kosten. Bei sehr kleinem Einsatz blieben fast nur die festen Gebuehren uebrig, und dieselbe Regel sah
+    wie eine andere Wette aus.)
+    Zwei Regeln mit fast gleicher Spur sind dieselbe Wette, egal wie sie heissen (siehe gleichlauf).
+    Der Tresor merkt sich die Spuren zu jedem Blick in den Holdout."""
     r = renditen.dropna()
     if r.empty:
         return {"ab": None, "wochen": ""}
     wochen = (1 + r).resample("W-FRI").prod() - 1
-    return {"ab": str(wochen.index[0].date()), "wochen": ",".join(str(int(round(x * 1e4))) for x in wochen)}
+    groesste = float(wochen.abs().max())
+    faktor = SPUR_SKALA / groesste if groesste > 0 else 0.0
+    return {"ab": str(wochen.index[0].date()), "wochen": ",".join(str(int(round(x * faktor))) for x in wochen)}
 
 
 def _spur_als_reihe(spur: dict | None) -> pd.Series | None:
+    """Die gespeicherte Spur als Zahlenreihe - OHNE die Wochen bis einschliesslich der ersten Bewegung.
+    Bis dahin hat die Regel noch nichts getan: Sie brauchte Anlauf (ein Durchschnitt ueber 200 Tage gibt
+    200 Tage lang nichts) oder sie war draussen. Mitgezaehlt, liesse dieser Anlauf dieselbe Regel wie eine
+    andere Wette aussehen, sobald ihre Kurse nur spaeter anfangen. Auch die Woche der ersten Bewegung faellt
+    weg: Die Regel steigt dort oft mitten in der Woche ein und hat dann nur einen Teil der Woche erlebt."""
     try:
         werte = [int(x) for x in str(spur["wochen"]).split(",") if x.strip()]
-        return pd.Series(werte, index=pd.date_range(spur["ab"], periods=len(werte), freq="W-FRI"), dtype=float)
+        reihe = pd.Series(werte, index=pd.date_range(spur["ab"], periods=len(werte), freq="W-FRI"), dtype=float)
     except (KeyError, TypeError, ValueError):
         return None
+    bewegt = reihe.to_numpy() != 0
+    return reihe.iloc[int(bewegt.argmax()) + 1:] if bewegt.any() else reihe.iloc[:0]
 
 
-def gleichlauf(a: dict | None, b: dict | None, min_wochen: int = 104) -> float | None:
+GLEICHLAUF_MIN_WOCHEN = 104      # unter zwei gemeinsamen Jahren sagt der Vergleich zweier Spuren nichts
+
+
+def gleichlauf(a: dict | None, b: dict | None, min_wochen: int = GLEICHLAUF_MIN_WOCHEN) -> float | None:
     """Wie gleich laufen zwei Spuren (wochen_spur)? Korrelation der Wochenrenditen im gemeinsamen Zeitraum:
-    1.0 = dieselbe Wette, 0 = kein Zusammenhang. None = nicht vergleichbar: Eine Spur fehlt oder ist
-    unlesbar, es gibt weniger als min_wochen gemeinsame Wochen, oder eine Spur bewegt sich dort nie."""
+    1.0 = dieselbe Wette, 0 = kein Zusammenhang. Verglichen wird erst ab der ersten Bewegung JEDER Spur
+    (siehe _spur_als_reihe). Bewegt sich im gemeinsamen Zeitraum nur EINE der beiden, tun sie dort sichtbar
+    Verschiedenes: 0.0. None = nicht vergleichbar: Eine Spur fehlt oder ist unlesbar, es gibt weniger als
+    min_wochen gemeinsame Wochen, oder beide bewegen sich dort nie."""
     ra, rb = _spur_als_reihe(a), _spur_als_reihe(b)
     if ra is None or rb is None:
         return None
@@ -728,8 +980,11 @@ def gleichlauf(a: dict | None, b: dict | None, min_wochen: int = 104) -> float |
     if len(gemeinsam) < min_wochen:
         return None
     x, y = ra.loc[gemeinsam], rb.loc[gemeinsam]
-    if x.std() == 0 or y.std() == 0:
+    still_x, still_y = x.std() == 0, y.std() == 0
+    if still_x and still_y:
         return None
+    if still_x or still_y:
+        return 0.0
     return float(x.corr(y))
 
 
@@ -752,10 +1007,13 @@ class HoldoutTresor:
         return self._lesen()
 
     def oeffnen(self, strategie_name: str, params: dict, holdout_start, ergebnis: dict,
-                spur: dict | None = None) -> list[str]:
+                spuren: dict | None = None, maerkte: list | None = None) -> list[str]:
         """Eintrag schreiben. Rueckgabe: Warnungen (leer = erster, ehrlicher Blick).
-        spur: was die Regel auf den Entwicklungsdaten tut (wochen_spur). Daran erkennt man spaeter dieselbe
-        Regel unter einem anderen Namen."""
+        spuren: was die Regel auf den Entwicklungsdaten tut, je Variante ihres Gitters eine wochen_spur
+        (Schluessel: die Parameter als Text). Daran erkennt man spaeter dieselbe Regel unter einem anderen
+        Namen - auch dann, wenn der Walk-Forward inzwischen eine andere Variante waehlt.
+        maerkte: was die Regel handelt. Laesst sich eine spaetere Regel nicht vergleichen (ihre Kurse fangen
+        zu spaet an), bleibt der Holdout fuer denselben Markt lieber zu."""
         eintraege = self._lesen()
         fingerabdruck = hashlib.sha256(
             json.dumps([strategie_name, params], sort_keys=True, default=str).encode()).hexdigest()[:12]
@@ -772,17 +1030,19 @@ class HoldoutTresor:
             "strategie": strategie_name, "params": params, "fingerabdruck": fingerabdruck,
             "holdout_start": str(holdout_start)[:10],
             "ergebnis": {k: _fuer_json(w) for k, w in ergebnis.items()},
-            **({"spur": spur} if spur is not None else {}),
+            **({"spuren": spuren} if spuren is not None else {}),
+            **({"maerkte": list(maerkte)} if maerkte is not None else {}),
         })
         schreibe_sicher(self.pfad, json.dumps(eintraege, indent=2, ensure_ascii=False))
         return warnungen
 
     def nachtragen(self, strategie_name: str, ergebnis: dict, tuer: str, params: dict | None = None,
-                   holdout_start=None) -> bool:
+                   holdout_start=None, spuren: dict | None = None, maerkte: list | None = None) -> bool:
         """Das Ergebnis in den ERSTEN Eintrag dieser Regel schreiben, der ueber diese Tuer ging. So laesst
         sich ein Blick zuerst als 'begonnen' eintragen und das Ergebnis danach ergaenzen: Dann gibt es nie
-        ein Ergebnis ohne Eintrag. params und holdout_start: womit am Ende wirklich gerechnet wurde.
-        Rueckgabe: ob ein Eintrag gefunden wurde."""
+        ein Ergebnis ohne Eintrag. params, holdout_start, spuren und maerkte: womit am Ende wirklich
+        gerechnet wurde (zwischen 'begonnen' und dem Ergebnis kann ein Gesamt-Lauf liegen, der eine andere
+        Variante gewaehlt hat). Rueckgabe: ob ein Eintrag gefunden wurde."""
         eintraege = self._lesen()
         for e in eintraege:
             if e["strategie"] == strategie_name and e.get("ergebnis", {}).get("tuer") == tuer:
@@ -791,9 +1051,33 @@ class HoldoutTresor:
                     e["params"] = params
                 if holdout_start is not None:
                     e["holdout_start"] = str(holdout_start)[:10]
+                if spuren is not None:
+                    e.pop("spur", None)              # ein alter Eintrag mit nur EINER Spur wird damit vollstaendig
+                    e["spuren"] = spuren
+                if maerkte is not None:
+                    e["maerkte"] = list(maerkte)
                 schreibe_sicher(self.pfad, json.dumps(eintraege, indent=2, ensure_ascii=False))
                 return True
         return False
+
+    def nachbauen(self, strategie_name: str, params: dict, ergebnis: dict, spuren: dict, maerkte: list,
+                  variante_unsicher: bool = False) -> None:
+        """Einen Blick wieder eintragen, den der Tresor nicht mehr kennt (Datei verloren oder beim Umzug nicht
+        mitgenommen), den die Freigabe-Liste aber noch belegt. Das Ergebnis kommt aus der Liste, die Spuren
+        werden aus der Regel von heute neu gerechnet. Der Eintrag ist als 'nachgebaut' gekennzeichnet.
+        variante_unsicher: Es ist nicht mehr bekannt, welche Variante damals im Holdout geprueft wurde."""
+        eintraege = self._lesen()
+        fingerabdruck = hashlib.sha256(
+            json.dumps([strategie_name, params], sort_keys=True, default=str).encode()).hexdigest()[:12]
+        eintraege.append({
+            "zeit": str(ergebnis.get("am", "?")), "strategie": strategie_name, "params": params,
+            "fingerabdruck": fingerabdruck, "holdout_start": str(ergebnis.get("start", ""))[:10],
+            "ergebnis": {k: _fuer_json(w) for k, w in ergebnis.items()},
+            "spuren": spuren, "maerkte": list(maerkte),
+            "nachgebaut": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
+            **({"variante_unsicher": True} if variante_unsicher else {}),
+        })
+        schreibe_sicher(self.pfad, json.dumps(eintraege, indent=2, ensure_ascii=False))
 
 
 HOLDOUT_NUR_EINE_TUER = (
@@ -1156,6 +1440,18 @@ def walk_forward(bewerte: Callable[[dict], pd.Series], gitter: list[dict],
     return WalkForwardErgebnis(pd.DataFrame(zeilen), pd.concat(oos), cache, len(gitter), fenster)
 
 
+def _gehalten_am(entschieden: pd.DataFrame, index: pd.DatetimeIndex) -> pd.DataFrame:
+    """Was an jedem Tag aus 'index' gehalten wird: die letzte Entscheidung VOR diesem Tag (abends entschieden,
+    am naechsten Tag gehalten). 'entschieden' sind gefuellte Zielgewichte auf dem EIGENEN Kalender der Regel.
+    Der darf anders sein als 'index': Eine Entscheidung an einem Tag, der in 'index' fehlt (zum Beispiel ein
+    Feiertag des Marktes), gilt ab dem naechsten Tag aus 'index'. Mit reindex() ginge sie verloren.
+    Vor der ersten Entscheidung: keine Zahl (NaN), wie nach shift(1)."""
+    stelle = entschieden.index.searchsorted(index, side="left") - 1
+    werte = entschieden.to_numpy(dtype=float)[np.clip(stelle, 0, None)]
+    werte[stelle < 0] = np.nan
+    return pd.DataFrame(werte, index=index, columns=entschieden.columns)
+
+
 def gewichte_der_testjahre(wf: WalkForwardErgebnis, gewichte_fuer: Callable[[dict], pd.DataFrame],
                            index: pd.DatetimeIndex) -> pd.DataFrame:
     """Die Zielgewichte so, wie der Walk-Forward sie wirklich gehandelt haette: in jedem Testfenster
@@ -1172,7 +1468,7 @@ def gewichte_der_testjahre(wf: WalkForwardErgebnis, gewichte_fuer: Callable[[dic
     gehalten, cache = [], {}
     for schluessel, von, bis in wf.fenster:
         if schluessel not in cache:              # abends entschieden -> am naechsten Tag gehalten
-            cache[schluessel] = gewichte_fuellen(gewichte_fuer(json.loads(schluessel)).reindex(index)).shift(1)
+            cache[schluessel] = _gehalten_am(gewichte_fuellen(gewichte_fuer(json.loads(schluessel))), index)
         gehalten.append(cache[schluessel].loc[von:bis])
     gehalten = pd.concat(gehalten)
     erster, letzter = index.get_loc(gehalten.index[0]), index.get_loc(gehalten.index[-1])

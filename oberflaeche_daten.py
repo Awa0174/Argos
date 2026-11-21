@@ -191,7 +191,9 @@ def abschnitt_risiko(demo: bool) -> dict:
 
 def abschnitt_signale(demo: bool) -> dict:
     """Gold-Signale (21-30): Lagebild heute + Verlauf jedes Signals mit Standard-Parametern.
-    Nur auf den Entwicklungsdaten - der Holdout (letzte 20 %) bleibt zu, wie in signale_validieren.py."""
+    Die Ergebnisse (Kurven, Tabelle) nur auf den Entwicklungsdaten - der Holdout (letzte 20 %) bleibt zu,
+    wie in signale_validieren.py. Das Lagebild liest dagegen alle Daten bis heute: Es zeigt, was die Signale
+    gerade melden, und nicht, wie gut sie im Holdout gewesen waeren."""
     import signale as s
     import validierung as v
     daten = s.demo_daten() if demo else s.lade_daten()
