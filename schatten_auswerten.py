@@ -115,8 +115,10 @@ def stimmen_lesen(datei: Path | None = None) -> pd.DataFrame:
             f"gewicht '{beispiel['gewicht']}'). Erlaubt sind nur JJJJ-MM-TT und TT.MM.JJJJ.")
     ohne_uhrzeit = int((lauf.isna() & ~unlesbar).sum())
     if ohne_uhrzeit:
-        hinweise.append(f"{ohne_uhrzeit} Zeile(n) haben in der Spalte lauf keine lesbare Uhrzeit. Gab es an einem "
-                        "Tag mehrere Laeufe, zaehlt dort die Zeile, die in der Datei weiter hinten steht.")
+        hinweise.append(f"{ohne_uhrzeit} Zeile(n) haben in der Spalte lauf keine lesbare Uhrzeit. Sie zaehlen ab "
+                        "ihrem Datum, also vielleicht schon, bevor es sie gab, und koennen die Auswertung besser "
+                        "aussehen lassen. Gab es an einem Tag mehrere Laeufe, zaehlt dort die Zeile, die in der "
+                        "Datei weiter hinten steht.")
     deutsch = int(((datum_deutsch | lauf_deutsch) & ~unlesbar).sum())
     if deutsch:
         hinweise.append(

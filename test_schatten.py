@@ -307,6 +307,18 @@ class TestWirksamAbDemLauf(unittest.TestCase):
         g = sa.gewichte_je_regel(gelesen)["A"]["GLD"]
         self.assertEqual(g.to_dict(), {pd.Timestamp("2026-09-01"): 0.0, pd.Timestamp("2026-09-07"): 1.0})
 
+    def test_zeile_ohne_lesbare_uhrzeit_sagt_dass_sie_ab_ihrem_datum_zaehlt(self):
+        """Fund der Gegenpruefung vom 21.11.2026: Ohne lesbaren Lauf zaehlt eine Zeile ab ihrem Datum, kann
+        also vor ihrem Schreiben wirken. Der Hinweis nannte nur die Reihenfolge bei mehreren Laeufen."""
+        t = pd.bdate_range("2026-09-01", periods=10)
+        schreibe(self.datei, [zeile(t[0], lauf="2026-09-07T22:15:00"), zeile(t[1])])
+        gelesen = sa.stimmen_lesen(self.datei)
+        self.assertEqual(gelesen["wirksam"].dt.strftime("%Y-%m-%d").tolist(), ["2026-09-01", "2026-09-02"])
+        hinweis, = gelesen.attrs["hinweise"]
+        self.assertIn("1 Zeile(n) haben in der Spalte lauf keine lesbare Uhrzeit. Sie zaehlen ab ihrem Datum",
+                      hinweis)
+        self.assertIn("besser aussehen lassen", hinweis)
+
     def test_lauf_am_wochenende_zaehlt_ab_montag_und_ist_damit_einen_tag_zu_vorsichtig(self):
         """Bewusst so: Ohne Boersenkalender weiss die Auswertung nicht, dass am Samstag kein Handel war.
         Die Stimme steht am Samstag, gilt ab der Zeile vom Montag und wird am Dienstag gehandelt."""
