@@ -109,6 +109,17 @@ class TestAbendbericht(unittest.TestCase):
         with self.assertRaises(ValueError):
             abendbericht.baue([])
 
+    def test_kopf_nennt_regeln_aus_einem_frueheren_prueflauf(self):
+        buch = ab.Auftragsbuch(None, "L-2")
+        buch.schreibe("LAUF", modus="handeln", tag="2026-11-19", freigabe={
+            "geprueft_am": "2026-11-20T22:00", "laufzettel": "P261120-210000-abcd", "freigegeben": ["A", "B"],
+            "aus_frueheren_laeufen": {"B": "P261101-090000-0001"}})
+        buch.schreibe("LAUF_ENDE", positionen={}, orderfehler_in_folge=0, notaus=False, zustand_gespeichert=True)
+        text = abendbericht.als_text(abendbericht.baue(buch.eintraege))
+        self.assertIn("(Laufzettel P261120-210000-abcd): 2 Regel(n) freigegeben (A, B)", text)
+        self.assertIn("  Diesmal nicht neu geprueft, Eintrag aus einem frueheren Prueflauf: B (Laufzettel "
+                      "P261101-090000-0001)", text)
+
     def test_speichern_und_kommandozeile(self):
         with tempfile.TemporaryDirectory() as ordner:
             ordner = Path(ordner)

@@ -391,9 +391,23 @@ class TestPaperTrading(unittest.TestCase):
         with mock.patch.object(rg, "freigabe_laden", return_value=liste):
             stand = pt.freigabe_stand()
         self.assertEqual((stand["laufzettel"], stand["freigegeben"]), ("P261120-210000-abcd", ["A"]))
+        self.assertEqual(stand["aus_frueheren_laeufen"], {})
         del liste["laufzettel"]
         with mock.patch.object(rg, "freigabe_laden", return_value=liste):
             self.assertIsNone(pt.freigabe_stand()["laufzettel"])
+
+    def test_kopf_nennt_regeln_aus_einem_frueheren_prueflauf(self):
+        """Konnte eine freigegebene Regel im letzten Prueflauf nicht neu geprueft werden, stammt ihre Variante
+        aus einem frueheren. Dann steht dessen Kennung da (Fund der Gegenpruefung vom 21.11.2026)."""
+        liste = {"geprueft_am": "2026-11-20T22:00", "laufzettel": "P261120-210000-abcd",
+                 "regeln": {"A": {"freigegeben": True, "laufzettel": "P261120-210000-abcd"},
+                            "B": {"freigegeben": True, "laufzettel": "P261101-090000-0001",
+                                  "nicht_neu_geprueft_seit": "2026-11-20"},
+                            "C": {"freigegeben": True, "nicht_neu_geprueft_seit": "2026-11-20"},
+                            "D": {"freigegeben": False, "laufzettel": "P261101-090000-0001"}}}
+        with mock.patch.object(rg, "freigabe_laden", return_value=liste):
+            stand = pt.freigabe_stand()
+        self.assertEqual(stand["aus_frueheren_laeufen"], {"B": "P261101-090000-0001", "C": "unbekannt"})
 
     def test_verfallene_freigabe_stimmt_abends_nicht_mehr_mit(self):
         """Der Abendlauf laesst eine Freigabe selbst verfallen, auch wenn kein Gesamt-Lauf mehr laeuft."""

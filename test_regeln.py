@@ -3073,6 +3073,65 @@ class TestLaufzettel(unittest.TestCase):
         self.assertIn("HINWEIS: Der Laufzettel liess sich nicht schreiben", text)
         self.assertNotIn("sind festgehalten", text)
 
+    def test_uebernommene_regel_nennt_ihren_eigenen_lauf_und_wird_nicht_verglichen(self):
+        """Fund der Gegenpruefung vom 21.11.2026: Konnte eine freigegebene Regel nicht neu geprueft werden,
+        stand ihr alter Eintrag mit den Werten des frueheren Laufs im Ergebnis des neuen Laufzettels. Die
+        Nachrechnung meldete dann eine Abweichung, obwohl sie den Lauf genau wiederholt hatte. Und die Liste
+        nannte fuer die Regel den neuen Lauf, obwohl ihre Variante aus dem alten stammte."""
+        k1 = self.lauf("--zufall", "10")["laufzettel"]
+        liste = json.loads((self.d / "f.json").read_text(encoding="utf-8"))
+        self.assertEqual(liste["regeln"][self.NAME]["laufzettel"], k1)
+        liste["regeln"][self.NAME]["freigegeben"] = True         # damit der alte Eintrag stehen bleibt
+        (self.d / "f.json").write_text(json.dumps(liste), encoding="utf-8")
+        kurz = self.regel(4, tage=600)                           # diesmal zu wenig Daten
+        rg.sammeln = lambda demo=False, nur=None: ([kurz], [])
+        inhalt = self.lauf("--zufall", "10")
+        k2, e = inhalt["laufzettel"], inhalt["regeln"][self.NAME]
+        self.assertIn("nicht neu geprueft seit", e["urteil"])                 # Vorbedingung
+        self.assertNotEqual(k2, k1)
+        self.assertEqual(e["laufzettel"], k1)
+        ende = self.zettel()[k2]["ende"]["regeln"][self.NAME]
+        self.assertEqual((ende["uebernommen"], ende["laufzettel"], "werte" in ende), (True, k1, False))
+        self.lauf("--kurse-von", k2)
+        text = "\n".join(rp.bericht)
+        self.assertNotIn("Abweichend", text)
+        self.assertIn(f"    {self.NAME}: Eintrag aus Lauf {k1}", text)
+        self.assertIn("Der Lauf hat keine Regel selbst geprueft. Es gibt nichts nachzurechnen.", text)
+        self.assertNotIn("damit nachgerechnet", text)
+
+    def test_ergebnis_kommt_erst_nach_der_liste_und_ein_fehler_dabei_steht_im_bericht(self):
+        """Fund der Gegenpruefung vom 21.11.2026: Liess sich das Ergebnis nicht schreiben, schwieg der Bericht,
+        und der Lauf, nach dem gehandelt wird, sah aus wie abgebrochen. Umgekehrt hatte ein Lauf, der beim
+        Schreiben der Freigabe-Liste abbrach, schon ein Ergebnis im Zettel."""
+        import auftragsbuch as ab
+        echt = ab.Auftragsbuch.schreibe
+
+        def schreibe(buch, art, **felder):
+            if art != lz.ENDE:
+                return echt(buch, art, **felder)
+            alt, buch.datei = buch.datei, self.d                # ein Ordner: Schreiben scheitert mit OSError
+            try:
+                return echt(buch, art, **felder)
+            finally:
+                buch.datei = alt
+        with mock.patch.object(ab.Auftragsbuch, "schreibe", schreibe):
+            k = self.lauf("--zufall", "10")["laufzettel"]
+        self.assertIsNone(self.zettel()[k]["ende"])
+        self.assertEqual(json.loads((self.d / "f.json").read_text(encoding="utf-8"))["laufzettel"], k)
+        self.assertIn(f"Der Lauf {k} hat zu Ende gerechnet, steht im Laufzettel aber als 'ohne Ergebnis'.",
+                      "\n".join(rp.bericht))
+        # Bricht der Lauf beim Schreiben der Liste ab, hat sein Zettel kein Ergebnis
+        echt_sicher = v.schreibe_sicher
+
+        def sicher(pfad, text, *a, **k):
+            if Path(pfad).name == "f.json":
+                raise PermissionError("gesperrt")
+            return echt_sicher(pfad, text, *a, **k)
+        with mock.patch.object(v, "schreibe_sicher", sicher), self.assertRaises(SystemExit):
+            self.lauf("--zufall", "10")
+        neu = [z for kennung, z in self.zettel().items() if kennung != k]
+        self.assertEqual([z["ende"] for z in neu], [None])
+
     def test_demo_und_teil_lauf(self):
         """Kuenstliche Kurse kommen in eine eigene Datei und werden nicht eingefroren. Auch ein Teil-Lauf hat
         einen Zettel."""

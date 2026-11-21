@@ -331,10 +331,16 @@ def freigabe_stand() -> dict:
         return {"fehlt": True, "fehler": str(fehler)}
     if not freigabe:
         return {"fehlt": True}
-    frei = {name: r.get("params") for name, r in sorted(freigabe.get("regeln", {}).items())
-            if isinstance(r, dict) and r.get("freigegeben")}
+    regeln = {name: r for name, r in sorted(freigabe.get("regeln", {}).items())
+              if isinstance(r, dict) and r.get("freigegeben")}
+    frei = {name: r.get("params") for name, r in regeln.items()}
+    # Konnte eine Regel im letzten Prueflauf nicht neu geprueft werden, stammt ihr Eintrag aus einem frueheren
+    frueher = {name: r.get("laufzettel") or "unbekannt" for name, r in regeln.items()
+               if r.get("nicht_neu_geprueft_seit")
+               or ("laufzettel" in r and r["laufzettel"] != freigabe.get("laufzettel"))}
     return {"geprueft_am": freigabe.get("geprueft_am"), "kuenstlich": bool(freigabe.get("kuenstlich")),
-            "laufzettel": freigabe.get("laufzettel"), "freigegeben": list(frei), "einstellungen": frei}
+            "laufzettel": freigabe.get("laufzettel"), "freigegeben": list(frei), "einstellungen": frei,
+            "aus_frueheren_laeufen": frueher}
 
 
 def lauf_kopf(buch: ab.Auftragsbuch, modus: str, heute: dt.date, konto, risiko: RisikoManager) -> None:

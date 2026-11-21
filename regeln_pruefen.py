@@ -892,19 +892,49 @@ def laufzettel_beginnen(args, regeln: list, seed: int, teil_lauf: bool):
         return None
 
 
+def uebernommen(e: dict) -> bool:
+    """Stammt der Eintrag einer Regel aus einem FRUEHEREN Lauf? Das sind Regeln, die diesmal nicht neu geprueft
+    werden konnten (ausgefallene_uebernehmen), und Regeln, die mit --vergessen entfernt wurden und nur wegen
+    ihrer Schlusspruefung in der Liste bleiben. Ihre Variante und ihre Kennzahlen hat dieser Lauf nicht gerechnet."""
+    return bool(e.get("nicht_neu_geprueft_seit") or e.get("entfernt_am"))
+
+
+def laufzettel_eintragen(zettel, ergebnisse: dict) -> None:
+    """Je Regel festhalten, aus welchem Prueflauf ihr Eintrag stammt. Uebernommene Eintraege behalten die
+    Kennung des Laufs, der sie zuletzt wirklich geprueft hat (Fund der Gegenpruefung vom 21.11.2026: Vorher
+    nannte die Liste fuer jede Regel den heutigen Lauf, auch wenn deren Variante aus einem frueheren stammte)."""
+    for e in ergebnisse.values():
+        if not uebernommen(e):
+            e["laufzettel"] = zettel.lauf_id if zettel is not None else None
+
+
 def laufzettel_beenden(zettel, ergebnisse: dict, huerde: float, versuche: int) -> None:
-    """Das Ergebnis des Laufs in den Laufzettel schreiben: je Regel Variante, Punkte, Urteil und Kennzahlen."""
+    """Das Ergebnis des Laufs in den Laufzettel schreiben: je Regel Variante, Punkte, Urteil und Kennzahlen.
+    Uebernommene Eintraege (siehe uebernommen) stehen dort mit 'uebernommen' und ohne Kennzahlen: Sie wurden in
+    diesem Lauf nicht gerechnet, und eine Nachrechnung vergleicht sie deshalb nicht.
+    Laeuft erst, NACHDEM die Freigabe-Liste geschrieben ist: Ein Ergebnis im Zettel heisst so, dass der Lauf zu
+    Ende kam. Laesst sich das Ergebnis nicht schreiben, steht das im Bericht."""
     if zettel is None:
         return
+    regeln = {}
+    for n, e in ergebnisse.items():
+        if uebernommen(e):
+            regeln[n] = {"uebernommen": True, "laufzettel": e.get("laufzettel"), "params": e.get("params"),
+                         "freigegeben": bool(e.get("freigegeben")), "urteil": e.get("urteil")}
+        else:
+            regeln[n] = {"params": e.get("params"), "punkte": e.get("punkte"),
+                         "freigegeben": bool(e.get("freigegeben")), "urteil": e.get("urteil"),
+                         "holdout_start": e.get("holdout_start"), "werte": e.get("werte") or {}}
+    vorher = len(zettel.nicht_geschrieben)
     try:
         zettel.schreibe(lz.ENDE, freigegeben=sorted(n for n, e in ergebnisse.items() if e.get("freigegeben")),
-                        huerde=round(float(huerde), 3), versuche=int(versuche),
-                        regeln={n: {"params": e.get("params"), "punkte": e.get("punkte"),
-                                    "freigegeben": bool(e.get("freigegeben")), "urteil": e.get("urteil"),
-                                    "holdout_start": e.get("holdout_start"), "werte": e.get("werte") or {}}
-                                for n, e in ergebnisse.items()})
+                        huerde=round(float(huerde), 3), versuche=int(versuche), regeln=regeln)
     except Exception as ex:                          # noqa: BLE001
         sag(f"HINWEIS: Das Ergebnis liess sich nicht in den Laufzettel schreiben ({type(ex).__name__}: {ex}).")
+        return
+    if len(zettel.nicht_geschrieben) > vorher:
+        sag(f"HINWEIS: Das Ergebnis liess sich nicht in den Laufzettel schreiben ({zettel.nicht_geschrieben[-1]}). "
+            f"Der Lauf {zettel.lauf_id} hat zu Ende gerechnet, steht im Laufzettel aber als 'ohne Ergebnis'.")
 
 
 def vorlage_lesen(kennung: str) -> dict:
@@ -959,6 +989,9 @@ def nachrechnung_vergleichen(vorlage: dict, ergebnisse: dict, kennung: str,
         return [f"  Der Lauf {kennung} hat kein Ergebnis geschrieben (abgebrochen?). Es gibt nichts zu vergleichen."]
     nicht_eingesetzt = nicht_eingesetzt or {}
     damals_alle = ende.get("regeln") or {}
+    # Eintraege, die der Lauf von damals selbst nur aus einem frueheren Lauf uebernommen hat, hat er nicht gerechnet
+    frueher = {n: d for n, d in damals_alle.items() if d.get("uebernommen")}
+    damals_alle = {n: d for n, d in damals_alle.items() if n not in frueher}
     gleich, anders, fehlt = [], [], []
     for n, d in damals_alle.items():
         e = ergebnisse.get(n)
@@ -988,6 +1021,13 @@ def nachrechnung_vergleichen(vorlage: dict, ergebnisse: dict, kennung: str,
         zeilen += ["  Abweichend:"] + anders
     if fehlt:
         zeilen += ["  Nicht nachgerechnet:"] + fehlt
+    if frueher:
+        zeilen += ["  Hat der Lauf damals nicht selbst geprueft (aus einem frueheren Lauf uebernommen), deshalb "
+                   "nicht verglichen:"]
+        zeilen += [f"    {n}: Eintrag aus Lauf {d.get('laufzettel') or 'unbekannt'}" for n, d in frueher.items()]
+    if not damals_alle:
+        zeilen.append("  Der Lauf hat keine Regel selbst geprueft. Es gibt nichts nachzurechnen.")
+        return zeilen
     code = lz.code_vergleich(start.get("code") or {}, lz.code_abdruck())
     umgebung = lz.umgebung()
     pakete = sorted(f"{k} {w} statt {umgebung.get(k, 'fehlt')}" for k, w in (start.get("umgebung") or {}).items()
@@ -1340,7 +1380,7 @@ def main(argv=None):
               "stand_datei": None if args.demo else STAND,
               "laufzettel": zettel.lauf_id if zettel is not None else None,
               "regeln": ergebnisse, "hinweise": [h.__dict__ for h in hinweise]}
-    laufzettel_beenden(zettel, ergebnisse, huerde, max(len(buch), stand.anzahl))
+    laufzettel_eintragen(zettel, ergebnisse)
     name = ("regeln_bericht_demo.txt" if args.demo else "regeln_bericht_nachrechnung.txt" if nachrechnung
             else "regeln_bericht_teil.txt" if teil_lauf else "regeln_bericht.txt")
     # Erst die Freigabe-Liste, dann der Bericht: Der Abendlauf liest die Liste. Stuende im Bericht schon
@@ -1351,6 +1391,8 @@ def main(argv=None):
         except PermissionError as ex:
             raise SystemExit(f"\nAbbruch: {ex}\nDie alte Freigabe-Liste gilt weiter. {name} wurde NICHT neu "
                              "geschrieben, damit Bericht und Liste zusammenpassen.") from ex
+    # Erst jetzt das Ergebnis in den Laufzettel: Bricht der Lauf beim Schreiben der Liste ab, hat er keines
+    laufzettel_beenden(zettel, ergebnisse, huerde, max(len(buch), stand.anzahl))
     try:
         (rg.ORDNER / name).write_text("\n".join(bericht), encoding="utf-8")
     except OSError as ex:                             # der Bericht ist nur zum Nachlesen, die Liste zaehlt

@@ -297,6 +297,10 @@ def als_text(b: dict) -> str:
                  + (f" (Laufzettel {freigabe['laufzettel']})" if freigabe.get("laufzettel") else "")
                  + (" (aus einem --demo-Lauf, wird ignoriert)" if freigabe.get("kuenstlich") else "")
                  + f": {len(namen)} Regel(n) freigegeben" + (f" ({', '.join(namen)})" if namen else ""))
+        frueher = freigabe.get("aus_frueheren_laeufen") or {}
+        if frueher:
+            z.append("  Diesmal nicht neu geprueft, Eintrag aus einem frueheren Prueflauf: "
+                     + ", ".join(f"{n} (Laufzettel {k})" for n, k in sorted(frueher.items())))
     heute = b.get("regeln_heute")
     if heute is not None:
         z.append("Heute entschieden haben: " + (", ".join(heute["entschieden"]) if heute.get("entschieden")
