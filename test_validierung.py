@@ -24,6 +24,7 @@ import pandas as pd
 
 import validierung as v
 from vorhersagen import VorhersageGedaechtnis
+import vorhersagen as vh
 
 
 def kurse(tage=1500, drift=0.0003, vola=0.01, seed=1, ticker=("A", "B")):
@@ -1693,6 +1694,66 @@ class TestVorhersagen(unittest.TestCase):     # 18
         text = self.g.datei.read_text(encoding="utf-8").replace(";1;0.6000;", ";-1;0.6000;", 1)
         self.g.datei.write_text(text, encoding="utf-8")
         self.assertTrue(self.g.pruefe_integritaet())
+
+    def test_halbe_zeile_am_ende_zaehlt_nicht_und_bricht_nichts(self):
+        """Fund der Bestandsaufnahme vom 21.11.2026: Brach ein Lauf mitten im Schreiben ab, klebte der naechste
+        Eintrag an der halben Zeile, und danach liess sich die Datei nicht mehr lesen."""
+        erste = self.speichere(+1)
+        ganz = self.g.datei.read_bytes()
+        self.speichere(-1)
+        zweite_zeile = self.g.datei.read_bytes()[len(ganz):]
+        for schnitt in (5, len(zweite_zeile) - 8, len(zweite_zeile) - 3):   # mitten drin, im Pruefwert, davor
+            with self.subTest(schnitt=schnitt):
+                self.g.datei.write_bytes(ganz + zweite_zeile[:schnitt])
+                self.g.ausgang_datei.unlink(missing_ok=True)
+                self.assertEqual(list(self.g.alle()["id"]), [erste])           # die halbe Zeile zaehlt nicht
+                neue = self.speichere(+1, ziel="2027-01-15")
+                self.assertEqual(list(self.g.alle()["id"]), [erste, neue])
+                fehler = self.g.pruefe_integritaet()
+                self.assertEqual(len(fehler), 1, fehler)                       # nur die halbe Zeile, keine Kette
+                self.assertRegex(fehler[0], r"^Zeile 3 \(V0.*\): unvollstaendig oder kaputt")
+                kurse = {"SPY": pd.Series([100.0, 105.0, 99.0],
+                                          index=pd.to_datetime(["2026-11-17", "2026-12-17", "2027-01-15"]))}
+                self.assertEqual(self.g.auswerten(kurse), 2)
+                self.assertEqual(self.g.statistik()["ausgewertet"], 2)
+        # Fehlen nur die Zeichen fuer das Zeilenende, ist die Zeile ganz und zaehlt
+        self.g.datei.write_bytes(ganz + zweite_zeile.rstrip(b"\r\n"))
+        self.assertEqual(len(self.g.alle()), 2)
+        self.speichere(+1, ziel="2027-01-15")
+        self.assertEqual((len(self.g.alle()), self.g.pruefe_integritaet()), (3, []))
+
+    def test_leere_datei_bekommt_eine_kopfzeile(self):
+        self.g.datei.write_bytes(b"")
+        self.g.ausgang_datei.write_bytes(b"")
+        self.assertEqual(len(self.g.alle()), 0)
+        self.assertEqual(self.g.statistik(), {"ausgewertet": 0, "offen": 0})
+        self.speichere(+1)
+        self.assertEqual(self.g.datei.read_text(encoding="utf-8").splitlines()[0], ";".join(vh.FELDER))
+        self.assertEqual(self.g.pruefe_integritaet(), [])
+        kurse = {"SPY": pd.Series([100.0, 105.0], index=pd.to_datetime(["2026-11-17", "2026-12-17"]))}
+        self.assertEqual(self.g.auswerten(kurse), 1)
+        self.assertEqual(self.g.ausgang_datei.read_text(encoding="utf-8").splitlines()[0],
+                         ";".join(vh.AUSGANG_FELDER))
+        self.assertEqual(self.g.statistik()["Trefferquote"], 1.0)
+
+    def test_halbe_zeile_bei_den_ausgaengen(self):
+        self.speichere(+1)
+        self.speichere(-1, ziel="2027-01-15")
+        kurse = {"SPY": pd.Series([100.0, 105.0], index=pd.to_datetime(["2026-11-17", "2026-12-17"]))}
+        self.assertEqual(self.g.auswerten(kurse), 1)
+        text = self.g.ausgang_datei.read_bytes()
+        self.g.ausgang_datei.write_bytes(text[:-6])                  # der Ausgang wurde nur halb geschrieben
+        self.assertEqual(len(self.g.ausgaenge()), 0)
+        self.assertEqual(self.g.auswerten(kurse), 1)                 # also noch einmal auswerten
+        kurse["SPY"].loc[pd.Timestamp("2027-01-15")] = 99.0
+        self.assertEqual(self.g.auswerten(kurse), 1)
+        self.assertEqual(sorted(self.g.ausgaenge()["treffer"]), ["1", "1"])
+
+    def test_kommentar_mit_anfuehrungszeichen_und_zeilenumbruch(self):
+        self.g.speichern("SMA200", "SPY", "2026-11-17", 100.0, "2026-12-17", 1, jetzt=self.jetzt,
+                         kommentar='Stop "eng";\r\nzweite Zeile')
+        self.assertEqual(self.g.alle()["kommentar"].iloc[0], "Stop 'eng',  zweite Zeile")
+        self.assertEqual(self.g.pruefe_integritaet(), [])
 
 
 if __name__ == "__main__":
