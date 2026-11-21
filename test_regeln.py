@@ -2681,6 +2681,91 @@ class TestHoldoutTuer(unittest.TestCase):
         tresor.unlink()
         self.assertEqual(rg.gepruefte_fassung(tresor, self.NAME, spuren, {"sma": 200}, 0.95), unklar)
 
+    def test_nachgebauter_tresor_sagt_nie_gleich(self):
+        """Fund der Gegenpruefung vom 21.11.2026: Nach einem verlorenen Tresor wird der Eintrag mit den Spuren
+        von HEUTE nachgebaut. Der Vergleich sah dann den heutigen Code mit sich selbst, sagte 'gleich' (1,0)
+        und loeschte ein 'anders', das der Lauf davor richtig gefunden hatte."""
+        self.freigabe(sharpe_test=0.6)
+        self.assertTrue(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")["bestanden"])
+
+        def umgebaut(daten, params):                 # dieselben Parameter, aber der Code rechnet etwas anderes
+            return 1.0 - v.sma_strategie(daten, {"sma": 30})
+        regel = rg.Regel(self.NAME, "Grundregel", "GLD", umgebaut, [{"sma": 200}], {"sma": 200}, self.kurse)
+        e = self.gesamt_lauf(regel)
+        self.assertEqual(e["holdout_fassung"]["urteil"], "anders")              # Vorbedingung, Tresor noch da
+        (self.d / rp.TRESOR).unlink()
+        e = self.gesamt_lauf(regel)
+        self.assertTrue(v.HoldoutTresor(self.d / rp.TRESOR).bisherige_blicke()[0].get("nachgebaut"))
+        self.assertEqual(e["holdout_fassung"], {"urteil": "unklar", "gleichlauf": None})
+        self.assertIn(f" | {rp.FASSUNG_UNKLAR}", e["urteil"])
+        self.assertFalse(e["urteil"].endswith(" | Holdout bestanden"))
+        # Das bleibt so in jedem weiteren Lauf. Nur "anders" laesst sich noch erkennen: Hier laeuft der Code
+        # von heute anders als der vom Tag des Nachbaus.
+        self.assertEqual(self.gesamt_lauf(regel)["holdout_fassung"]["urteil"], "unklar")
+        regel = rg.Regel(self.NAME, "Grundregel", "GLD", v.sma_strategie, [{"sma": 200}], {"sma": 200}, self.kurse)
+        self.assertEqual(self.gesamt_lauf(regel)["holdout_fassung"]["urteil"], "anders")
+
+    def test_eigener_bestandener_blick_verdeckt_keine_geerbte_sperre(self):
+        """Fund der Gegenpruefung vom 21.11.2026 (bestand schon vorher): Regel X hat ihren eigenen Blick
+        bestanden und waehlt spaeter genau die Wette, mit der Regel Y durchgefallen ist. Ohne eigenen Blick waere
+        X gesperrt 'als Y'. Mit eigenem Blick wurde gar nicht erst gefragt, und X blieb freigegeben."""
+        oeffnen = dict(eingabe=lambda frage: "OEFFNEN")
+        self.freigabe(sharpe_test=1.4)                           # Y = SMA 200 faellt durch
+        self.assertFalse(rp.holdout_oeffnen(self.NAME, **oeffnen)["bestanden"])
+        x = "SMA 200 (mit zweitem Filter)"
+        self.andere_regel(x, strategie=mit_zweitem_filter, params={"kurz": 20}, sharpe_test=-1.0)
+        self.assertTrue(rp.holdout_oeffnen(x, **oeffnen)["bestanden"])         # X besteht mit kurz=20
+
+        def regel(gitter):
+            return rg.Regel(x, "Grundregel", "GLD", mit_zweitem_filter, gitter, gitter[0], self.kurse)
+        # Lauf 1: X waehlt kurz=0, also genau SMA 200 = die durchgefallene Wette von Y
+        e = self.gesamt_lauf(regel([{"kurz": 0}]))
+        self.assertFalse(e["freigegeben"])
+        self.assertEqual((e["holdout_geerbt"]["wie"], e["holdout_geerbt"]["gleichlauf"]), (self.NAME, 1.0))
+        self.assertIn(f' | {rp.GEERBT_TROTZ_BESTANDEN} "{self.NAME}": gesperrt', e["urteil"])
+        self.assertNotIn("FREIGEGEBEN", e["urteil"])
+        self.assertTrue(e["holdout"]["bestanden"])               # der eigene Blick bleibt, wie er war
+        self.assertNotIn("wie", e["holdout"])
+        self.assertEqual(rg.blicke_ohne_tresor(self.gespeichert_als_liste(), self.d / rp.TRESOR), [])
+        # Einen zweiten Blick gibt es weiter nicht
+        self.assertIsNone(rp.holdout_oeffnen(x, **oeffnen))
+        # Lauf 2: zurueck zur geprueften Variante: Die geerbte Sperre faellt weg, wie bei jeder geerbten Sperre
+        e = self.gesamt_lauf(regel([{"kurz": 20}]))
+        self.assertTrue(e["freigegeben"])
+        self.assertNotIn("holdout_geerbt", e)
+        self.assertTrue(e["urteil"].endswith(" | Holdout bestanden"))
+        self.assertIn(f'Geerbte Sperre aufgehoben: {x} (war gesperrt als "{self.NAME}")', "\n".join(rp.bericht))
+        # Lauf 3: wieder kurz=0, dann laesst sich der Tresor nicht lesen: Die Sperre haelt
+        self.gesamt_lauf(regel([{"kurz": 0}]))
+        (self.d / rp.TRESOR).unlink()
+        e = self.gesamt_lauf(regel([{"kurz": 20}]))
+        self.assertFalse(e["freigegeben"])
+        self.assertEqual(e["holdout_geerbt"]["wie"], self.NAME)
+
+    def gespeichert_als_liste(self):
+        return json.loads((self.d / "f.json").read_text(encoding="utf-8"))
+
+    def test_ohne_spuren_und_mit_anderen_parametern_ist_die_fassung_unklar(self):
+        """Fund der Gegenpruefung vom 21.11.2026: Eine Liste von vor dem Update kennt keine 'holdout_fassung'.
+        Konnte die Regel diesmal nicht geprueft werden und waehlt sie laut Liste eine andere Variante als die
+        gepruefte, stand dort weiter das einfache 'Holdout bestanden'."""
+        self.freigabe(sharpe_test=0.6)
+        self.assertTrue(rp.holdout_oeffnen(self.NAME, eingabe=lambda frage: "OEFFNEN")["bestanden"])
+        liste = self.gespeichert_als_liste()
+        liste["regeln"][self.NAME]["params"] = {"sma": 20}
+        (self.d / "f.json").write_text(json.dumps(liste), encoding="utf-8")
+        kurz = {t: df.iloc[:600] for t, df in self.kurse.items()}           # diesmal zu wenig Daten
+        regel = rg.Regel(self.NAME, "Grundregel", "GLD", v.sma_strategie, [{"sma": 20}], {"sma": 20}, kurz)
+        e = self.gesamt_lauf(regel)
+        self.assertIn("nicht neu geprueft seit", e["urteil"])                # Vorbedingung
+        self.assertEqual(e["holdout_fassung"], {"urteil": "unklar", "gleichlauf": None})
+        self.assertIn(f" | {rp.FASSUNG_UNKLAR}", e["urteil"])
+
+    def test_gleichlauf_knapp_unter_der_grenze_steht_mit_drei_stellen_da(self):
+        e = {"urteil": "5/5 -> FREIGEGEBEN fuer Paper Trading"}
+        rp.holdout_eintragen(e, {"bestanden": True}, {"urteil": "anders", "gleichlauf": 0.947})
+        self.assertTrue(e["urteil"].endswith(f"{rp.FASSUNG_ANDERS} (Gleichlauf 0.947)"))
+
     WARNUNG = "ACHTUNG: In diesem Ordner gab es noch keinen Gesamt-Lauf (die Freigabe-Liste f.json fehlt)."
 
     def test_erster_lauf_ohne_gedaechtnis_dateien_warnt(self):

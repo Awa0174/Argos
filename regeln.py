@@ -798,7 +798,10 @@ def gepruefte_fassung(tresor: Path, name: str, spuren, params: dict | None, schw
       "gleich"  die gewaehlte Variante laeuft wie die gepruefte (Gleichlauf ab 'schwelle')
       "anders"  vergleichbar, laeuft aber anders: Fuer die heutige Fassung gibt es keinen Beleg aus dem Holdout
       "unklar"  nicht entscheidbar: kein Eintrag im Tresor, die gepruefte Variante ist nicht bekannt (alter
-                Eintrag), eine der beiden Spuren fehlt, oder es gibt zu wenig gemeinsame Wochen"""
+                Eintrag), eine der beiden Spuren fehlt, oder es gibt zu wenig gemeinsame Wochen
+    Ein NACHGEBAUTER Eintrag (Tresor verloren, siehe validierung.HoldoutTresor.nachbauen) sagt nie "gleich":
+    Seine Spuren stammen aus dem Code vom Tag des Nachbaus, nicht aus dem geprueften. Der Vergleich saehe sonst
+    nur den heutigen Code mit sich selbst (Fund der Gegenpruefung vom 21.11.2026). "anders" bleibt moeglich."""
     eintrag = _erste_blicke(tresor).get(name)
     unklar = {"urteil": "unklar", "gleichlauf": None}
     if eintrag is None or eintrag.get("variante_unsicher"):
@@ -808,7 +811,7 @@ def gepruefte_fassung(tresor: Path, name: str, spuren, params: dict | None, schw
     if gewaehlt is None or geprueft is None:
         return unklar
     g = v.gleichlauf(gewaehlt, geprueft)
-    if g is None:
+    if g is None or (g >= schwelle and eintrag.get("nachgebaut")):
         return unklar
     return {"urteil": "gleich" if g >= schwelle else "anders", "gleichlauf": round(float(g), 3)}
 

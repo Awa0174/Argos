@@ -472,27 +472,40 @@ def holdout_blicke(tresor: Path) -> dict[str, dict]:
 
 FASSUNG_ANDERS = "Holdout bestanden nur mit einer frueheren Fassung, die heutige ist dort NICHT geprueft"
 FASSUNG_UNKLAR = "Holdout bestanden, ob mit der heutigen Fassung, laesst sich nicht pruefen"
+GEERBT_TROTZ_BESTANDEN = "Holdout bestanden, die heutige Fassung ist aber dieselbe Wette wie die durchgefallene"
 
 
-def holdout_eintragen(e: dict, h: dict, fassung: dict | None = None) -> None:
+def holdout_eintragen(e: dict, h: dict, fassung: dict | None = None, geerbt: dict | None = None) -> None:
     """Das Ergebnis einer Schlusspruefung in den Eintrag einer Regel schreiben. Wer im Holdout
     durchgefallen ist, verliert die Freigabe und bleibt gesperrt - egal, was die fuenf Pruefungen sagen.
 
     fassung (nur bei einem bestandenen eigenen Blick, siehe regeln.gepruefte_fassung): Laeuft die heute
     gewaehlte Variante wie die damals gepruefte? Wenn nicht, sagt das Urteil das dazu. Das 'bestanden' gilt
-    fuer die gepruefte Fassung, nicht fuer den Namen. Ohne Angabe bleibt es beim einfachen 'bestanden'."""
+    fuer die gepruefte Fassung, nicht fuer den Namen. Ohne Angabe bleibt es beim einfachen 'bestanden'.
+    geerbt (nur bei einem bestandenen eigenen Blick): Die heutige Variante ist dieselbe Wette wie eine
+    ANDERE Regel, die im Holdout durchgefallen ist. Dann ist sie gesperrt wie jede Regel, die diese Sperre
+    erbt. Der eigene Blick bleibt unter 'holdout' stehen, die geerbte Sperre steht daneben."""
     e["holdout"] = h
     e.pop("holdout_fassung", None)
+    e.pop("holdout_geerbt", None)
     basis, _, vermerk = str(e.get("urteil", "")).partition(" | nicht neu geprueft")
     basis = basis.split(" | Holdout")[0]
     vermerk = " | nicht neu geprueft" + vermerk if vermerk else ""      # siehe ausgefallene_uebernehmen()
     wie = f' (als "{h["wie"]}")' if h.get("wie") else ""                # Sperre von derselben Wette geerbt
-    if h["bestanden"]:
+    if h["bestanden"] and geerbt:
+        e["holdout_geerbt"] = geerbt
+        if fassung:
+            e["holdout_fassung"] = fassung
+        e["freigegeben"] = False
+        e["urteil"] = (basis.replace(" -> FREIGEGEBEN fuer Paper Trading", "")
+                       + f' | {GEERBT_TROTZ_BESTANDEN} "{geerbt["wie"]}": gesperrt' + vermerk)
+    elif h["bestanden"]:
         text = "Holdout bestanden"
         if fassung:
             e["holdout_fassung"] = fassung
             if fassung.get("urteil") == "anders":
-                text = f"{FASSUNG_ANDERS} (Gleichlauf {fassung['gleichlauf']:.2f})"
+                # drei Stellen: 0,947 ist "anders", mit zwei Stellen stuende dort die Grenze 0,95
+                text = f"{FASSUNG_ANDERS} (Gleichlauf {fassung['gleichlauf']:.3f})"
             elif fassung.get("urteil") == "unklar":
                 text = FASSUNG_UNKLAR
         e["urteil"] = f"{basis} | {text}{wie}{vermerk}"
@@ -1182,14 +1195,32 @@ def main(argv=None):
         if h:
             # 'Bestanden' gilt fuer die Fassung, die damals geprueft wurde, nicht fuer den Namen: Waehlt die Regel
             # inzwischen eine Variante, die anders laeuft, steht das im Urteil. Die Sperre bleibt am Namen.
-            fassung = None
+            fassung, geerbt = None, None
             if h.get("bestanden") and not h.get("wie"):
-                spuren = zwischen.get(n, {}).get("_spuren")
-                fassung = (rg.gepruefte_fassung(tresor, n, spuren, zwischen[n].get("params"), HOLDOUT_GLEICHLAUF)
-                           if spuren else alt.get("regeln", {}).get(n, {}).get("holdout_fassung"))
+                spuren, gewaehlt = zwischen.get(n, {}).get("_spuren"), zwischen.get(n, {}).get("params")
+                alt_e = alt.get("regeln", {}).get(n, {})
+                if spuren:
+                    fassung = rg.gepruefte_fassung(tresor, n, spuren, gewaehlt, HOLDOUT_GLEICHLAUF)
+                else:                    # diesmal nicht geprueft: das Urteil von damals, sonst die Parameter
+                    fassung = alt_e.get("holdout_fassung")
+                    if fassung is None and (e.get("params") is None or e.get("params") != h.get("params")):
+                        fassung = {"urteil": "unklar", "gleichlauf": None}
                 if fassung and fassung.get("urteil") != "gleich":
                     andere_fassung.append((n, fassung))
-            holdout_eintragen(e, h, fassung)
+                # Ein eigener bestandener Blick schuetzt nicht vor der Sperre einer ANDEREN Regel, die dieselbe
+                # Wette ist und durchgefallen ist (Fund der Gegenpruefung vom 21.11.2026). Wie oben wird diese
+                # Sperre in jedem Gesamt-Lauf neu abgeleitet, und sie haelt, wenn sich das nicht pruefen laesst.
+                doppelt = rg.aehnlicher_blick(tresor, n, spuren, HOLDOUT_GLEICHLAUF, gewaehlt, durchgefallen=True)
+                alt_geerbt = alt_e.get("holdout_geerbt")
+                if doppelt:
+                    geerbt = {**{k: w for k, w in doppelt[0]["ergebnis"].items() if k not in ("tuer", "params")},
+                              "wie": doppelt[0]["strategie"], "gleichlauf": round(doppelt[1], 3)}
+                elif alt_geerbt and rg.geerbte_sperre_haelt(tresor, alt_geerbt["wie"], spuren, gewaehlt,
+                                                             HOLDOUT_GLEICHLAUF):
+                    geerbt = alt_geerbt
+                elif alt_geerbt:
+                    aufgehoben.append((n, alt_geerbt["wie"]))
+            holdout_eintragen(e, h, fassung, geerbt)
     behalten = [n for n in behalten if ergebnisse[n]["freigegeben"]]
 
     huerde = v.huerde_mit_hoechststand(alle_sharpes, gruppen, mindest_huerde)
