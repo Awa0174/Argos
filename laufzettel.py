@@ -32,6 +32,7 @@ import hashlib
 import io
 import platform
 import re
+import zlib
 from pathlib import Path
 
 import pandas as pd
@@ -125,7 +126,7 @@ def einfrieren(daten: dict, archiv: Path | None) -> dict[str, dict]:
                         eintrag["ersetzt"] = "beschaedigte Datei im Archiv neu geschrieben"
                 if grund:
                     eintrag["nicht_abgelegt"] = grund
-            except (OSError, ValueError) as fehler:
+            except Exception as fehler:              # noqa: BLE001 - eine Tabelle kostet nie den ganzen Zettel
                 eintrag["nicht_abgelegt"] = f"{type(fehler).__name__}: {fehler}"
         ergebnis[name] = eintrag
     return ergebnis
@@ -160,7 +161,7 @@ def auftauen(name: str, eintrag: dict, archiv: Path) -> pd.DataFrame | pd.Series
         raise ArchivFehler(f"{datei.name} fehlt im Ordner {Path(archiv).name}")
     try:
         roh = gzip.decompress(datei.read_bytes())
-    except (OSError, EOFError) as fehler:
+    except (OSError, EOFError, zlib.error) as fehler:   # zlib.error: mitten im gepackten Inhalt beschaedigt
         raise ArchivFehler(f"{datei.name} laesst sich nicht lesen ({type(fehler).__name__})") from fehler
     if hashlib.sha256(roh).hexdigest()[:16] != eintrag["abdruck"]:
         raise ArchivFehler(f"{datei.name} wurde veraendert: Der Fingerabdruck passt nicht mehr zum Laufzettel")
@@ -180,7 +181,7 @@ def auftauen(name: str, eintrag: dict, archiv: Path) -> pd.DataFrame | pd.Series
         if eintrag.get("reihe"):
             tabelle = tabelle.iloc[:, 0]
             tabelle.name = eintrag["spalten"][0]
-    except (ValueError, IndexError, TypeError) as fehler:
+    except Exception as fehler:                      # noqa: BLE001 - jede Art, an der Tabelle zu scheitern
         raise ArchivFehler(f"{datei.name} laesst sich nicht als Tabelle lesen ({type(fehler).__name__})") from fehler
     return tabelle
 

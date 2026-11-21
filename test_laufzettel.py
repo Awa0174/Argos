@@ -163,6 +163,31 @@ class TestArchiv(unittest.TestCase):
         self.assertEqual(datei.read_bytes(), gut)
         pd.testing.assert_frame_equal(lz.auftauen("SPY", wieder, self.archiv), a, check_exact=True, check_freq=False)
 
+    def test_jedes_umgekippte_byte_wird_erkannt_und_ersetzt(self):
+        """Fund der Pruefung der Reparaturen vom 21.11.2026: Mitten im gepackten Inhalt beschaedigt (Kopie vom
+        USB-Stick, Bitfehler) warf das Lesen zlib.error. Das wurde nicht abgefangen: Der ganze Laufzettel des
+        Laufs fiel aus, und die Datei wurde nie ersetzt."""
+        a = kurse(seed=4)
+        eintrag = lz.einfrieren({"SPY": a}, self.archiv)["SPY"]
+        datei = self.archiv / eintrag["datei"]
+        gut = datei.read_bytes()
+        # Kopf und Ende ganz, dazwischen jedes 13. Byte (alle Bytes dauern eine Minute)
+        stellen = sorted(set(range(64)) | set(range(64, len(gut) - 64, 13)) | set(range(len(gut) - 64, len(gut))))
+        for stelle in stellen:
+            with self.subTest(stelle=stelle):
+                kaputt = bytearray(gut)
+                kaputt[stelle] ^= 0xFF
+                datei.write_bytes(bytes(kaputt))
+                if 4 <= stelle <= 9:                  # Zeit, Packstufe und System im gzip-Kopf: Inhalt bleibt gleich
+                    pd.testing.assert_frame_equal(lz.auftauen("SPY", eintrag, self.archiv), a, check_exact=True,
+                                                  check_freq=False)
+                    continue
+                with self.assertRaises(lz.ArchivFehler):
+                    lz.auftauen("SPY", eintrag, self.archiv)
+                wieder = lz.einfrieren({"SPY": a}, self.archiv)["SPY"]
+                self.assertNotIn("nicht_abgelegt", wieder)
+                self.assertEqual(datei.read_bytes(), gut)
+
     def test_veraenderte_fehlende_oder_kaputte_datei_faellt_auf(self):
         a = kurse()
         eintrag = lz.einfrieren({"SPY": a}, self.archiv)["SPY"]
