@@ -5,6 +5,7 @@ Start: python -m unittest ereignisse.test_ereignisse
 from __future__ import annotations
 
 import csv
+import datetime as dt
 import json
 import tempfile
 import unittest
@@ -40,12 +41,25 @@ class TestKalender(unittest.TestCase):
             self.assertTrue(kalender.ist_handelstag(t), t)
         self.assertFalse(kalender.ist_handelstag("2016-11-26"))      # Samstag
 
-    def test_kurze_tage_vorsichtig(self):
-        for t in ["2018-11-23", "2018-12-24", "2019-07-03", "2020-07-02", "2015-07-02"]:
+    def test_kurze_tage_nach_nyse(self):
+        # Verkuerzt laut NYSE-Kalender (exchange_calendars XNYS 4.13.3), darunter die Einzelfaelle 1997, 1999, 2003
+        kurz = ["2018-11-23", "2018-12-24", "2019-07-03", "2002-07-05", "2008-07-03", "2013-07-03", "2017-07-03",
+                "1997-12-26", "1999-12-31", "2003-12-26", "2021-11-26", "2025-07-03"]
+        # Voll gehandelt: Tage neben dem 4. Juli ohne Fruehschluss, 26.12.2008 und 2014, Silvester sonst
+        voll = ["2018-11-21", "2018-12-27", "2019-07-08", "2015-07-02", "2020-07-02", "2016-07-05", "2019-07-05",
+                "2021-07-02", "2022-07-01", "2002-07-03", "2013-07-05", "2008-12-26", "2014-12-26", "2021-12-31",
+                "2001-07-05"]
+        for t in kurz:
             self.assertTrue(kalender.ist_kurzer_tag(t), t)
-        for t in ["2018-11-21", "2018-12-27", "2019-07-08"]:
+        for t in voll:
             self.assertFalse(kalender.ist_kurzer_tag(t), t)
         self.assertEqual(kalender.schluss("2018-12-24").hour, 13)
+        self.assertEqual(kalender.schlusszeit("1992-11-27"), dt.time(14, 0))       # bis 1992 um 14:00
+        self.assertEqual(kalender.schlusszeit("1991-12-24"), dt.time(14, 0))
+        self.assertEqual(kalender.schlusszeit("1991-11-29"), dt.time(16, 0))       # Black Friday erst ab 1992
+        self.assertEqual(kalender.annahmeschluss("2003-12-26").strftime("%H:%M"), "12:50")
+        with self.assertRaises(ValueError):
+            kalender.schlusszeit("2018-12-25")
 
     def test_erster_handel_eroeffnung_schluss_naechster_tag(self):
         self.assertEqual(kalender.erster_handel(ny("2016-11-30 09:15")), (pd.Timestamp("2016-11-30"), "eroeffnung"))
@@ -69,8 +83,15 @@ class TestKalender(unittest.TestCase):
         self.assertEqual(kalender.bezugstag(ny("2016-11-30 16:01")), pd.Timestamp("2016-11-30"))
         self.assertEqual(kalender.bezugstag(ny("2016-11-30 16:00")), pd.Timestamp("2016-11-29"))
         self.assertEqual(kalender.bezugstag(ny("2020-04-12 14:00")), pd.Timestamp("2020-04-09"))   # Karfreitag zu
-        # Vielleicht verkuerzter Tag: Der Schluss koennte um 16:00 gewesen sein, also gilt der Tag davor
-        self.assertEqual(kalender.bezugstag(ny("2018-12-24 14:00")), pd.Timestamp("2018-12-21"))
+        # Verkuerzter Tag: Schluss um 13:00, eine Nachricht um 14:00 kam danach
+        self.assertEqual(kalender.bezugstag(ny("2018-12-24 14:00")), pd.Timestamp("2018-12-24"))
+        self.assertEqual(kalender.bezugstag(ny("2018-12-24 13:00")), pd.Timestamp("2018-12-21"))
+        # 26.12.2003 war verkuerzt: Nachricht um 13:00, der Schlusskurs ab 12:36 ist der naechste Tag
+        self.assertEqual(kalender.erster_handel(ny("2003-12-26 12:35")), (pd.Timestamp("2003-12-26"), "schluss"))
+        self.assertEqual(kalender.erster_handel(ny("2003-12-26 12:36")), (pd.Timestamp("2003-12-29"), "eroeffnung"))
+        # 05.07.2019 war ein voller Tag: bis 15:35 zum Schluss desselben Tages
+        self.assertEqual(kalender.erster_handel(ny("2019-07-05 15:35")), (pd.Timestamp("2019-07-05"), "schluss"))
+        self.assertEqual(kalender.bezugstag(ny("2019-07-05 14:00")), pd.Timestamp("2019-07-03"))
 
     def test_zeit_ohne_zone_und_ausserhalb(self):
         with self.assertRaises(ValueError):
@@ -137,6 +158,38 @@ class TestRegister(unittest.TestCase):
                         encoding="utf-8")
         with self.assertRaises(register.RegisterFehler):
             register.lade(pfad, {"A"})
+
+    def test_zeilennummer_mit_leerzeilen_und_mehrzeiligem_feld(self):
+        pfad = self.ordner / "r.csv"
+        gut = ";".join(zeile(id="A1").values())
+        mehrzeilig = ";".join(f'"{v}\nweiter"' if k == "begruendung" else v for k, v in zeile(id="A2").items())
+        schlecht = ";".join(zeile(id="A3", konsens="ja").values())
+        # Zeile 1 Kopf, 2 gut, 3 und 4 leer, 5 und 6 ein Eintrag mit Zeilenumbruch, 7 der fehlerhafte Eintrag
+        pfad.write_text("\n".join([";".join(register.SPALTEN), gut, "", "", mehrzeilig, schlecht]) + "\n",
+                        encoding="utf-8")
+        with self.assertRaises(register.RegisterFehler) as ctx:
+            register.lade(pfad, {"A"})
+        self.assertIn("Zeile 7: konsens", str(ctx.exception))
+
+    def test_falsche_kodierung_und_fehlende_datei(self):
+        pfad = self.ordner / "r.csv"
+        text = ";".join(register.SPALTEN) + "\n" + ";".join(zeile(titel="K\u00fcrzung").values()) + "\n"
+        for kodierung, wort in (("cp1252", "Zeile 2"), ("utf-16", "UTF-16")):
+            pfad.write_bytes(text.encode(kodierung))
+            with self.assertRaises(register.RegisterFehler) as ctx:
+                register.lade(pfad, {"A"})
+            self.assertIn(wort, str(ctx.exception))
+            self.assertIn("UTF-8", str(ctx.exception))
+        with self.assertRaises(register.RegisterFehler) as ctx:
+            register.lade(self.ordner / "gibt_es_nicht.csv", {"A"})
+        self.assertIn("gibt es nicht", str(ctx.exception))
+
+    def test_nur_kopfzeile_ist_leer_aber_gueltig(self):
+        pfad = self.ordner / "r.csv"
+        pfad.write_text(";".join(register.SPALTEN) + "\n", encoding="utf-8")
+        tab = register.zeitpunkte(register.lade(pfad, {"A"}))
+        self.assertEqual(len(tab), 0)
+        self.assertEqual(len(register.abstand_regel(tab)), 0)
 
     def test_verworfene(self):
         spalten = register.SPALTEN_VERWORFEN

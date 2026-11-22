@@ -12,14 +12,17 @@ Was hier steht:
     Freitag oder Montag, wenn der Tag auf ein Wochenende faellt. Faellt Neujahr auf einen Samstag, bleibt die
     Boerse am Freitag davor offen (Regel der NYSE).
   - die besonderen Schliessungen seit 1990 (zum Beispiel 11. bis 14.09.2001, Hurrikan Sandy 2012, Trauertage).
-  - verkuerzte Tage (Schluss 13:00). Welche Tage genau verkuerzt waren, hat die NYSE in einzelnen Jahren anders
-    entschieden. Deshalb gilt hier VORSICHTIG jeder Tag als verkuerzt, an dem es die NYSE ueblicherweise tut
-    oder getan hat: der Freitag nach Thanksgiving, der 24. Dezember und der Handelstag direkt vor oder nach dem
-    Feiertag zum 4. Juli. War ein solcher Tag in Wahrheit ein voller Tag, verlangt die Studie nur, dass die
-    Nachricht frueher da war, als noetig. Einen Kurs, der VOR der Nachricht lag, nimmt sie so nie.
+  - die verkuerzten Tage nach den Regeln der NYSE (Schluss 13:00, bis 1992 14:00):
+      der Freitag nach Thanksgiving (ab 1992),
+      der 24. Dezember, wenn er auf Montag bis Donnerstag faellt,
+      der 3. Juli an einem Montag, Dienstag oder Donnerstag (ab 1995), an einem Mittwoch erst ab 2013,
+      der 5. Juli an einem Freitag (1995 bis 2012),
+      dazu einzeln: 26.12.1997, 31.12.1999 und 26.12.2003.
+    Quelle: der NYSE-Kalender (XNYS) des Pakets exchange_calendars, Fassung 4.13.3. Voll gehandelt wurde zum
+    Beispiel am 02.07.2015, am 05.07.2019 und am 26.12.2008.
 
 Uhrzeiten (New York): Eroeffnung 9:30, Schluss 16:00 (verkuerzt 13:00). Orders zum Schlusskurs nimmt die NYSE
-bis 15:50 an (verkuerzt 12:50).
+bis 10 Minuten vor dem Schluss an: 15:50 (verkuerzt 12:50).
 
 Die Zeitregel der Studien (HYPOTHESEN.md, "Studie: Oel-Angebotsschocks"):
   bezugstag(bekannt_ab)            letzter Handelstag, dessen Schluss VOR dem Beginn des Nachrichtenfensters lag
@@ -41,8 +44,8 @@ LETZTES_JAHR = 2035
 EROEFFNUNG = dt.time(9, 30)
 SCHLUSS = dt.time(16, 0)
 SCHLUSS_KURZ = dt.time(13, 0)
-ANNAHME_SCHLUSSKURS = dt.time(15, 50)        # letzte Annahme fuer Orders zum Schlusskurs
-ANNAHME_SCHLUSSKURS_KURZ = dt.time(12, 50)
+SCHLUSS_KURZ_BIS_1992 = dt.time(14, 0)
+ANNAHME_VOR_SCHLUSS = dt.timedelta(minutes=10)   # Orders zum Schlusskurs: Annahme bis 15:50 (verkuerzt 12:50)
 REAKTION = pd.Timedelta(minutes=15)          # so lange braucht man mindestens, um auf eine Nachricht zu handeln
 
 # Besondere Schliessungen der NYSE seit 1990 (ganze Tage, ausserhalb der festen Feiertage)
@@ -58,6 +61,13 @@ SONDER_GESCHLOSSEN = {
     dt.date(2012, 10, 30): "Hurrikan Sandy",
     dt.date(2018, 12, 5): "Trauertag George H. W. Bush",
     dt.date(2025, 1, 9): "Trauertag Jimmy Carter",
+}
+
+# Verkuerzte Tage, die keiner festen Regel folgen (Schluss 13:00)
+SONDER_KURZ = {
+    dt.date(1997, 12, 26): "Tag nach Weihnachten",
+    dt.date(1999, 12, 31): "Silvester vor dem Jahr 2000",
+    dt.date(2003, 12, 26): "Tag nach Weihnachten",
 }
 
 
@@ -125,17 +135,30 @@ def handelstage(von, bis) -> pd.DatetimeIndex:
     return pd.DatetimeIndex([t for t in alle if ist_handelstag(t)])
 
 
-def ist_kurzer_tag(wert) -> bool:
-    """Vorsichtig: Gilt der Tag als verkuerzt (Schluss 13:00)? Siehe Erklaerung oben."""
+def schlusszeit(wert) -> dt.time:
+    """Uhrzeit des Schlusses an diesem Handelstag (New York): 16:00, an verkuerzten Tagen 13:00 (bis 1992 14:00)."""
     tag = _als_tag(wert)
     if not ist_handelstag(tag):
-        return False
-    if tag.month == 11 and tag == _n_ter_wochentag(tag.year, 11, 3, 4) + dt.timedelta(days=1):
-        return True
-    if tag.month == 12 and tag.day == 24:
-        return True
-    juli4 = _verschoben(dt.date(tag.year, 7, 4))
-    return tag in (_naechster(juli4, -1), _naechster(juli4, +1))
+        raise ValueError(f"{tag} ist kein Handelstag der NYSE.")
+    kurz = SCHLUSS_KURZ if tag.year >= 1993 else SCHLUSS_KURZ_BIS_1992
+    if tag in SONDER_KURZ:
+        return SCHLUSS_KURZ
+    if tag.month == 11 and tag.year >= 1992 and tag == _n_ter_wochentag(tag.year, 11, 3, 4) + dt.timedelta(days=1):
+        return kurz
+    if (tag.month, tag.day) == (12, 24) and tag.weekday() <= 3:
+        return kurz
+    if (tag.month, tag.day) == (7, 3) and tag.year >= 1995 and \
+            (tag.weekday() in (0, 1, 3) or (tag.weekday() == 2 and tag.year >= 2013)):
+        return SCHLUSS_KURZ
+    if (tag.month, tag.day) == (7, 5) and 1995 <= tag.year <= 2012 and tag.weekday() == 4:
+        return SCHLUSS_KURZ
+    return SCHLUSS
+
+
+def ist_kurzer_tag(wert) -> bool:
+    """Schloss die NYSE an diesem Tag frueher als um 16:00? Regeln siehe oben."""
+    tag = _als_tag(wert)
+    return ist_handelstag(tag) and schlusszeit(tag) != SCHLUSS
 
 
 def _naechster(tag: dt.date, schritt: int) -> dt.date:
@@ -155,15 +178,14 @@ def eroeffnung(wert) -> pd.Timestamp:
 
 
 def schluss(wert) -> pd.Timestamp:
-    """Schluss dieses Tages, vorsichtig: an Tagen, die vielleicht verkuerzt waren, schon um 13:00."""
+    """Schluss dieses Handelstages (16:00, an verkuerzten Tagen frueher)."""
     tag = _als_tag(wert)
-    return _zeitpunkt(tag, SCHLUSS_KURZ if ist_kurzer_tag(tag) else SCHLUSS)
+    return _zeitpunkt(tag, schlusszeit(tag))
 
 
 def annahmeschluss(wert) -> pd.Timestamp:
-    """Bis wann eine Order zum Schlusskurs dieses Tages angenommen wird."""
-    tag = _als_tag(wert)
-    return _zeitpunkt(tag, ANNAHME_SCHLUSSKURS_KURZ if ist_kurzer_tag(tag) else ANNAHME_SCHLUSSKURS)
+    """Bis wann eine Order zum Schlusskurs dieses Tages angenommen wird (10 Minuten vor dem Schluss)."""
+    return schluss(wert) - ANNAHME_VOR_SCHLUSS
 
 
 def _zeit_mit_zone(wert) -> pd.Timestamp:
@@ -177,12 +199,10 @@ def _zeit_mit_zone(wert) -> pd.Timestamp:
 
 def bezugstag(bekannt_ab) -> pd.Timestamp:
     """Letzter Handelstag, dessen Schlusskurs VOR 'bekannt_ab' feststand (die Nachricht war da noch nicht bekannt).
-    Vorsichtig gerechnet mit dem spaetesten moeglichen Schluss (16:00), auch an Tagen, die vielleicht verkuerzt
-    waren: Sonst koennte der Bezugskurs schon nach der Nachricht liegen.
     Rueckgabe: der Tag (ohne Uhrzeit, ohne Zeitzone)."""
     t = _zeit_mit_zone(bekannt_ab)
     tag = t.date()
-    if not (ist_handelstag(tag) and _zeitpunkt(tag, SCHLUSS) < t):
+    if not (ist_handelstag(tag) and schluss(tag) < t):
         tag = _naechster(tag, -1)
     return pd.Timestamp(tag)
 

@@ -74,25 +74,74 @@ def _zeit(text: str) -> pd.Timestamp | None:
         return None
 
 
-def _lesen(pfad: Path, spalten: tuple[str, ...]) -> list[dict]:
+class _Zeilenzaehler:
+    """Gibt die Zeilen einer Datei weiter und zaehlt mit. So stimmt die Zeilennummer in jeder Meldung auch dann,
+    wenn Leerzeilen dazwischen stehen oder ein Feld in Anfuehrungszeichen ueber mehrere Zeilen geht."""
+
+    def __init__(self, text: str):
+        self._zeilen = io.StringIO(text, newline="")
+        self.gelesen = 0
+
+    def __iter__(self):
+        return self
+
+    def __next__(self) -> str:
+        zeile = next(self._zeilen)
+        self.gelesen += 1
+        return zeile
+
+
+def _text(pfad: Path) -> str:
+    """Inhalt als Text. Erlaubt ist nur UTF-8 (mit oder ohne BOM am Anfang, wie ihn der Windows-Editor schreibt)."""
+    if not pfad.is_file():
+        raise RegisterFehler(f"Das Register {pfad} gibt es nicht. Es muss eine Textdatei mit ';' als Trennzeichen "
+                             "sein, die erste Zeile sind die Spaltennamen.")
     roh = pfad.read_bytes()
-    text = roh.decode("utf-8-sig")       # ein BOM am Anfang (Windows-Editor) stoert nicht
-    leser = csv.DictReader(io.StringIO(text, newline=""), delimiter=TRENNER)
-    kopf = tuple(c.strip() for c in (leser.fieldnames or ()))
+    if roh.startswith((b"\xff\xfe", b"\xfe\xff")):
+        raise RegisterFehler(f"{pfad.name} ist als UTF-16 gespeichert (das macht zum Beispiel Windows PowerShell "
+                             "mit '>'). Bitte im Texteditor mit 'Speichern unter' als UTF-8 speichern.")
+    try:
+        return roh.decode("utf-8-sig")
+    except UnicodeDecodeError as fehler:
+        zeile = roh[:fehler.start].count(b"\n") + 1
+        raise RegisterFehler(f"{pfad.name}, Zeile {zeile}: Die Datei ist nicht als UTF-8 gespeichert (zum Beispiel "
+                             "von Excel als 'CSV'). Bitte im Texteditor mit 'Speichern unter' als UTF-8 speichern."
+                             ) from None
+
+
+def _lesen(pfad: Path, spalten: tuple[str, ...]) -> list[dict]:
+    zaehler = _Zeilenzaehler(_text(pfad))
+    leser = csv.reader(zaehler, delimiter=TRENNER)
+    kopf: tuple[str, ...] = ()
+    for roh_kopf in leser:
+        if any(c.strip() for c in roh_kopf):
+            kopf = tuple(c.strip() for c in roh_kopf)
+            break
     fehlen = [s for s in spalten if s not in kopf]
     zu_viel = [s for s in kopf if s not in spalten]
-    if fehlen or zu_viel:
+    doppelt = sorted({s for s in kopf if kopf.count(s) > 1})
+    if fehlen or zu_viel or doppelt:
         teile = ([f"es fehlen die Spalten {', '.join(fehlen)}"] if fehlen else []) + \
-                ([f"unbekannte Spalten {', '.join(zu_viel)}"] if zu_viel else [])
+                ([f"unbekannte Spalten {', '.join(zu_viel)}"] if zu_viel else []) + \
+                ([f"doppelte Spalten {', '.join(doppelt)}"] if doppelt else [])
         raise RegisterFehler(f"{pfad.name}: {'; '.join(teile)}. Erlaubt sind genau: {', '.join(spalten)}.")
     zeilen = []
-    for nummer, zeile in enumerate(leser, start=2):
-        if None in zeile:                # mehr Felder als Spalten: ein ';' zu viel im Text
+    while True:
+        nummer = zaehler.gelesen + 1           # die Zeile, in der der naechste Eintrag beginnt
+        try:
+            felder = next(leser)
+        except StopIteration:
+            break
+        except csv.Error as fehler:
+            raise RegisterFehler(f"{pfad.name}, Zeile {nummer}: {fehler} (ein Anfuehrungszeichen zu viel "
+                                 "oder zu wenig?)") from None
+        if not any(f.strip() for f in felder):
+            continue
+        if len(felder) > len(kopf):            # mehr Felder als Spalten: ein ';' zu viel im Text
             raise RegisterFehler(f"{pfad.name}, Zeile {nummer}: mehr Felder als Spalten (ein ';' im Text? "
                                  "Dann das Feld in Anfuehrungszeichen setzen).")
-        werte = {k.strip(): (v or "").strip() for k, v in zeile.items()}
-        if not any(werte.values()):
-            continue
+        felder = felder + [""] * (len(kopf) - len(felder))
+        werte = {k: v.strip() for k, v in zip(kopf, felder)}
         werte["_zeile"] = nummer
         zeilen.append(werte)
     return zeilen
@@ -179,10 +228,11 @@ def zeitpunkte(tab: pd.DataFrame) -> pd.DataFrame:
     """Zu jedem Ereignis: Bezugstag (letzter Schluss vor der Nachricht), Einstiegstag und Art des ersten handelbaren
     Kurses (eroeffnung oder schluss). Regel: ereignisse/kalender.py."""
     tab = tab.copy()
-    tab["bezugstag"] = [kalender.bezugstag(t) for t in tab["bekannt_ab"]]
     erster = [kalender.erster_handel(t) for t in tab["bekannt_bis"]]
-    tab["einstieg_tag"] = [e[0] for e in erster]
-    tab["einstieg_art"] = [e[1] for e in erster]
+    # Feste Datentypen, auch wenn das Register noch leer ist (sonst scheitert spaeter jeder Vergleich mit einem Tag)
+    tab["bezugstag"] = pd.DatetimeIndex([kalender.bezugstag(t) for t in tab["bekannt_ab"]], dtype="datetime64[ns]")
+    tab["einstieg_tag"] = pd.DatetimeIndex([e[0] for e in erster], dtype="datetime64[ns]")
+    tab["einstieg_art"] = pd.Series([e[1] for e in erster], index=tab.index, dtype=object)
     return tab
 
 
@@ -203,6 +253,6 @@ def abstand_regel(tab: pd.DataFrame, min_tage: int = 20) -> pd.DataFrame:
                 grund[i] = (f"nur {abstand} Handelstage nach {tab['id'].iloc[j]} (mindestens {min_tage}), "
                             "es zaehlt das fruehere")
                 break
-    tab["zaehlt"] = zaehlt
-    tab["grund"] = grund
+    tab["zaehlt"] = pd.Series(zaehlt, index=tab.index, dtype=bool)
+    tab["grund"] = pd.Series(grund, index=tab.index, dtype=object)
     return tab
