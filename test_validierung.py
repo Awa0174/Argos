@@ -18,7 +18,8 @@ import tempfile
 import textwrap
 import unittest
 import zoneinfo
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -661,15 +662,32 @@ class TestMelder(unittest.TestCase):
                         pass
                 datei.read_text()                                    # das eigene Merkmal zaehlt weiter
             self.assertEqual(gelesen, [str(datei)])
-        # Die Ordner von Linux gelten auch unter Windows, der Windows-Ordner nur dort
-        for system, windows_ordner in (("nt", "C:\\Windows"), ("posix", None)):
-            for o in ("/proc", "/sys", "/dev", "/etc"):
-                self.assertIn(Path(o), v._system_ordner(system, windows_ordner), system)
+        # Wie unter Windows: Ein Pfad von Linux gilt dort als System, wenn nichts da liegt (ein Versuch wie oben).
+        # Liegt dort etwas, zaehlt er weiter (/dev/merkmal.csv ist unter Windows C:\dev\merkmal.csv)
+        da = [p for p in ("/proc/self/status", "/etc/hosts", "/dev/null") if os.path.lexists(p)]
+        for windows in (True, False):
+            system = v._system_ordner("nt" if windows else "posix", "C:\\Windows")
+            with mock.patch.object(v, "_WINDOWS", windows), mock.patch.object(v, "_SYSTEM_ORDNER", system):
+                self.assertTrue(v._datei_einer_bibliothek("/sys/fs/cgroup/gibt_es_nicht_7f3a"), windows)
+                self.assertFalse(v._datei_einer_bibliothek("/dev/shm/merkmal.csv"), windows)   # dort schreibt jeder
+                self.assertFalse(v._datei_einer_bibliothek(str(Path(tempfile.gettempdir()) / "merkmal.csv")), windows)
+                for pfad in da:                                      # unter Windows gibt es meist keinen
+                    self.assertEqual(v._datei_einer_bibliothek(pfad), not windows, (pfad, windows))
         self.assertIn(Path("C:\\Windows"), v._system_ordner("nt", "C:\\Windows"))
+        self.assertNotIn(Path("/sys"), v._system_ordner("nt", "C:\\Windows"))
+        self.assertIn(Path("/sys"), v._system_ordner("posix", "C:\\Windows"))
         self.assertNotIn(Path("C:\\Windows"), v._system_ordner("posix", "C:\\Windows"))
-        # Unter Windows ist nur der Pfad ohne Laufwerk gemeint: C:\etc\merkmal.csv zaehlt weiter
-        self.assertTrue(PureWindowsPath("/sys/fs/cgroup/cpu.max").is_relative_to(PureWindowsPath("/sys")))
-        self.assertFalse(PureWindowsPath("C:/etc/merkmal.csv").is_relative_to(PureWindowsPath("/etc")))
+
+    @unittest.skipUnless(os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK), "kein /dev/shm")
+    def test_dateien_beobachten_sieht_merkmal_im_geteilten_speicher(self):
+        # Fund der Gegenpruefung (22.11.2026): /dev/shm zaehlte als System. Dort kann aber jedes Programm schreiben,
+        # auch joblib.Memory: Ein Merkmal, das dort liegt, blieb unsichtbar
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as ordner:
+            datei = Path(ordner) / "merkmal.csv"
+            pd.DataFrame({"x": [1.0, 2.0]}).to_csv(datei)
+            with v.dateien_beobachten() as gelesen:
+                pd.read_csv(datei)
+            self.assertEqual(gelesen, [str(datei)])
 
 
 class TestWochenSpur(unittest.TestCase):
