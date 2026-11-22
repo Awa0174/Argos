@@ -271,9 +271,17 @@ def abstand_regel(tab: pd.DataFrame, min_tage: int = 20) -> pd.DataFrame:
                                                           tab["einstieg_art"].iloc[i] == "schluss",
                                                           _sortier(tab["bekannt_bis"].iloc[i]), tab["id"].iloc[i]))
     zaehlt, grund = [True] * len(tab), [""] * len(tab)
+    tage = [pd.Timestamp(t).normalize() for t in tab["einstieg_tag"]]
+    nummer = {t: n for n, t in enumerate(kalender.handelstage(min(tage), max(tage)))} if tage else {}
+
+    def abstand_tage(j: int, i: int) -> int:          # Handelstage von j bis i, wie len(handelstage(j, i)) - 1
+        if tage[j] in nummer and tage[i] in nummer:
+            return max(nummer[tage[i]] - nummer[tage[j]], -1)
+        return len(kalender.handelstage(tage[j], tage[i])) - 1
+
     for nr, i in enumerate(reihenfolge):
         for j in reihenfolge[:nr]:
-            abstand = len(kalender.handelstage(tab["einstieg_tag"].iloc[j], tab["einstieg_tag"].iloc[i])) - 1
+            abstand = abstand_tage(j, i)
             if abstand < min_tage:
                 zaehlt[i] = False
                 grund[i] = (f"nur {abstand} Handelstage nach {tab['id'].iloc[j]} (mindestens {min_tage}), "

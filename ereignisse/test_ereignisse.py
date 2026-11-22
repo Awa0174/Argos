@@ -637,5 +637,30 @@ class TestOelStudie(unittest.TestCase):
             self.assertEqual(o.main(["--nur-pruefen", "--register", str(reg)]), 2)
 
 
+class TestEchtesRegister(unittest.TestCase):
+    """Die mitgelieferten Listen ereignisse/oel_register.csv und oel_verworfen.csv laden ohne Fehler und halten die
+    pruefbaren Teile der Regel ein. Es werden keine Kurse gelesen."""
+
+    def test_listen_laden_und_passen_zur_regel(self):
+        from ereignisse import oel_studie as o
+        if not o.REGISTER.exists():
+            self.skipTest("oel_register.csv fehlt")
+        reg, verw = o.register_laden()
+        self.assertEqual(o.regel_pruefen(reg, o.REGISTER.name), [])
+        self.assertEqual(set(reg["familie"]) - set(o.FAMILIEN) - {o.FALL}, set())
+        self.assertEqual(list(reg.loc[reg["familie"] == o.FALL, "id"]), [o.FALL_ID])
+        self.assertTrue(set(verw["familie"]) <= register.VERWORFEN_FAMILIEN)
+        ids = list(reg["id"]) + list(verw["id"])
+        self.assertEqual(len(ids), len(set(ids)), "eine id steht doppelt")
+        for tab in (reg, verw):
+            self.assertTrue(tab["quelle"].str.startswith("http").all())
+        teile = o.vorbereiten(reg, verw)
+        self.assertEqual(len(teile["fall"]), 1)
+        self.assertGreater(int(teile["haupt"]["zaehlt"].sum()), 0)
+        with mock.patch.object(o, "kurse_echt", side_effect=AssertionError("keine Kurse lesen")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(o.main(["--nur-pruefen"]), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
