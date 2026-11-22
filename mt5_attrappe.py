@@ -56,9 +56,13 @@ class FakeMT5:
         rng = np.random.default_rng(3)
         n = 600
         close = 4000 * np.exp(np.cumsum(rng.normal(0.002 * trend, 0.008, n)))
-        t0 = int(dt.datetime(2024, 1, 1).timestamp())
+        # Wie MT5: Sekunden seit 1970, die Zeit des Brokers so geschrieben, als waere sie UTC (paper_trading_mt5
+        # liest sie mit pd.to_datetime(unit="s") zurueck). Bis zum 22.11.2026 rechnete die Attrappe hier mit der
+        # Zeitzone des Rechners: Auf dem Laptop (Berlin) begann die letzte Kerze am Vortag um 23 Uhr, und zwei
+        # Tests scheiterten nur dort (Fund vom Laptop).
+        t0 = int(dt.datetime(2024, 1, 1, tzinfo=dt.timezone.utc).timestamp())
         if letzte_kerze is not None:
-            t0 = int(dt.datetime.combine(letzte_kerze, dt.time()).timestamp()) - (n - 1) * 86400
+            t0 = int(dt.datetime.combine(letzte_kerze, dt.time(), tzinfo=dt.timezone.utc).timestamp()) - (n - 1) * 86400
         self.rates = np.zeros(n, dtype=[("time", "i8"), ("open", "f8"), ("high", "f8"), ("low", "f8"),
                                         ("close", "f8"), ("tick_volume", "i8"), ("spread", "i4"),
                                         ("real_volume", "i8")])

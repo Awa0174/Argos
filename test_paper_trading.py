@@ -10,6 +10,7 @@ import io
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -292,6 +293,27 @@ class TestPaperTrading(unittest.TestCase):
             self.assertEqual((aktionen, f.gesendet), ([], []))
             self.assertIn("(letzte vom 20.10.2026, 30 Tage alt) -> uebersprungen", text)
             self.assertEqual(self._zustand()["offen"], ["US500"])            # sie gilt weiter als offen
+
+    def test_kerzen_der_attrappe_haengen_nicht_an_der_zeitzone_des_rechners(self):
+        """Fund vom Laptop (22.11.2026): Die Attrappe rechnete die Kerzen mit der Zeitzone des Rechners. In Berlin
+        begann die letzte Kerze am Vortag um 23 Uhr, und zwei Tests scheiterten nur dort. MT5 liefert die Zeit des
+        Brokers so, als waere sie UTC, tageskerzen() liest sie so zurueck: Der Tag muss ueberall derselbe sein."""
+        tag = dt.date(2026, 11, 1)
+        zonen = ("Europe/Berlin", "America/New_York", "Pacific/Kiritimati", "UTC")
+        if not hasattr(time, "tzset"):
+            zonen = (None,)
+        for zone in zonen:                                    # unter Windows nur die Zeitzone dieses Rechners
+            try:
+                with mock.patch.dict(os.environ, {"TZ": zone} if zone else {}):
+                    if zone:
+                        time.tzset()
+                    pt.mt5 = FakeMT5(letzte_kerze=tag)
+                    kerzen = pt.tageskerzen("US500")
+            finally:
+                if zone:
+                    time.tzset()                              # TZ ist wieder wie vorher: das auch Python sagen
+            self.assertEqual(kerzen.index[-1], pd.Timestamp(tag), zone)
+            self.assertTrue((kerzen.index == kerzen.index.normalize()).all(), zone)     # jede Kerze um 0 Uhr
 
     def test_status_zeile_erklaert_warum_nichts_passiert(self):
         import contextlib, io
