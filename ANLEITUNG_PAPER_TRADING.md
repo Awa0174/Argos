@@ -169,6 +169,14 @@ python paper_trading_mt5.py --orderfehler-zuruecksetzen
 Die Kaufsperre ist nicht der Notaus. Der Notaus (`NOTAUS.txt`) würde auch das Setzen eines fehlenden Stops verbieten.
 Genau das soll nach Orderfehlern möglich bleiben.
 
+Seit dem 22.11.2026 gibt es dieselbe Kaufsperre auch nach einem **Alarm**: nach drei technischen Fehlern in Folge und
+wenn der Verfalls-Check „abschalten“ meldet. Dann legt das Programm die Datei `KAUFSPERRE.txt` an und schreibt den
+Grund hinein. Ein weiterer Alarm hängt seinen Grund als neue Zeile an. Sie bleibt, bis du sie löschst. Lösche sie
+erst, wenn du den Grund kennst (er steht in der Datei und im Abendbericht). `--orderfehler-zuruecksetzen` hebt nur
+die Sperre nach Orderfehlern auf, nicht die aus einem Alarm. Liegt `KAUFSPERRE.txt` oder `NOTAUS.txt` noch im Ordner,
+sagt es das mit ACHTUNG. Liegen `NOTAUS.txt` und `KAUFSPERRE.txt` zugleich, nennen Ausgabe, Abendbericht und
+Oberfläche beide. Wer nur `NOTAUS.txt` löscht, hat danach noch die Kaufsperre.
+
 **Der Abendbericht** entsteht nach jedem Lauf nur aus dem Auftragsbuch. Er nennt Lauf-ID, Zeit, Datenstand je Symbol,
 die Regeln des Abends, die Fassung der Risiko-Schicht, jede beabsichtigte Aktion, die Antwort des Brokers, den
 Abgleich und den Endzustand. Auffälligkeiten stehen oben mit „ACHTUNG“ oder „HINWEIS“. Hinter jeder Angabe steht ein
@@ -194,6 +202,7 @@ kauft das Programm auf dem Demokonto die kleinste Menge mit Stop, ändert den St
 wieder. Jeder der drei Schritte läuft durch das Auftragsbuch. Das kostet auf dem Demokonto den Spread der kleinsten
 Menge. Keine Regel löst das aus, und `paper_zustand.json` bleibt unberührt. Ist der Markt geschlossen (Wochenende),
 lehnt der Broker ab. Auch das ist ein brauchbarer Probelauf, weil er zeigt, wie ein echtes MT5 eine Ablehnung meldet.
+Liegt `KAUFSPERRE.txt` im Ordner, bricht die Probe vor dem Kauf ab und sendet nichts.
 Schick mir danach bitte die Ausgabe von `python abendbericht.py`.
 
 **Was noch nicht belegt ist:** Alles hier ist gegen einen nachgebauten Broker getestet. Ob ein echtes MT5 die
@@ -220,6 +229,7 @@ Dazu gehören seit dem 21.11.2026 `test_auftragsbuch.py` und `test_abendbericht.
 
 ## Sofort stoppen und Rückgängig machen
 
-- **Sofort stoppen:** Lege im Ordner eine Datei `NOTAUS.txt` an. Dann sendet das Programm gar nichts mehr an den Broker: Es kauft nicht, es verkauft nicht und es setzt keinen Stop. Offene Positionen bleiben also offen, ihr Stop liegt weiter beim Broker. Der Lauf sagt das jeden Abend in der Ausgabe („NOTAUS ist aktiv“) und schreibt weiter alles mit. Willst du eine Position loswerden, schließe sie in MT5 von Hand (nächster Punkt). Zum Entsperren löschst du die Datei. Bis zum 20.11.2026 brach der Lauf mit einer Fehlermeldung ab, sobald er bei aktivem Notaus eine Position schließen wollte. Das ist etwas anderes als die „Notbremse“ in `ANLEITUNG_RISIKO.md`. Die ist eine Fassung der Risiko-Schicht mit festem Stop.
+- **Nichts Neues kaufen:** Lege im Ordner eine Datei `KAUFSPERRE.txt` an. Dann kauft das Programm nichts Neues, schließt aber weiter Positionen und setzt fehlende Stops. Das Programm legt diese Datei auch selbst an, wenn der Verfalls-Check Alarm schlägt oder drei technische Fehler in Folge passieren. Zum Entsperren löschst du die Datei.
+- **Sofort stoppen:** Lege im Ordner eine Datei `NOTAUS.txt` an. Das tust nur du, das Programm legt sie nicht mehr selbst an. Dann sendet das Programm gar nichts mehr an den Broker: Es kauft nicht, es verkauft nicht und es setzt keinen Stop. Offene Positionen bleiben also offen, ihr Stop liegt weiter beim Broker. Der Lauf sagt das jeden Abend in der Ausgabe („NOTAUS ist aktiv“) und schreibt weiter alles mit. Willst du eine Position loswerden, schließe sie in MT5 von Hand (nächster Punkt). Zum Entsperren löschst du die Datei. Bis zum 20.11.2026 brach der Lauf mit einer Fehlermeldung ab, sobald er bei aktivem Notaus eine Position schließen wollte. Das ist etwas anderes als die „Notbremse“ in `ANLEITUNG_RISIKO.md`. Die ist eine Fassung der Risiko-Schicht mit festem Stop.
 - **Alles schließen:** In MT5 im Fenster „Handel“ mit Rechtsklick auf die Position → Schließen.
 - **Rückgängig machen:** Lösche `paper_trading_mt5.py`, `test_paper_trading.py`, `ANLEITUNG_PAPER_TRADING.md` und die `paper_*`-Dateien. Am Rest ändert sich nichts.

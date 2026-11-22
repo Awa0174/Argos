@@ -231,7 +231,7 @@ def eingriffe(protokoll: list[str]) -> dict[str, int]:
                   "Gesamtrisiko": "Risiko-Budget gekuerzt", "Klumpenrisiko": "Klumpen-Budget gekuerzt",
                   "halbe Groesse": "halbe Groesse (Verlustphase)", "Slippage-Schutz": "Limit nicht erreicht",
                   "Tagesverlust": "Pause nach Tagesverlust", "neue Trades gesperrt": "Drawdown-Sperre",
-                  "Event-Sperre": "Termin-Sperre", "NOTAUS": "Notaus"}
+                  "Event-Sperre": "Termin-Sperre", "NOTAUS": "Notaus", "KAUFSPERRE": "Kaufsperre"}
     zaehler: dict[str, int] = {}
     for zeile in protokoll:
         for wort, name in stichworte.items():

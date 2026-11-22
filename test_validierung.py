@@ -1615,11 +1615,17 @@ class TestVerfall(unittest.TestCase):         # 20
         self.assertEqual(v.verfall_pruefen(live, self.backtest, max_dd_grenze=0.15).status, "abschalten")
 
     def test_meldet_an_risiko_schicht(self):
-        from risiko import RisikoManager
+        """Awas Entscheidung vom 22.11.2026: Der Alarm sperrt nur Kaeufe (Kaufsperre), er loest keinen Notaus aus."""
+        from risiko import Order, RisikoManager
         rm = RisikoManager()
+        rm.update(dt.date(2026, 11, 19), 10_000)
         live = pd.Series(self.rng.normal(-0.002, 0.01, 1000))
         v.verfall_an_risiko_melden(v.verfall_pruefen(live, self.backtest), rm)
-        self.assertTrue(rm.ist_notaus())
+        self.assertFalse(rm.ist_notaus())
+        self.assertTrue(rm.kaufsperre)
+        self.assertTrue(rm.kaufsperre_grund.startswith("Strategy Decay: CUSUM"))
+        verkauf = Order("SPY", -1, 100, oeffnet=False)
+        self.assertTrue(rm.pruefe_order(verkauf, dt.date(2026, 11, 19), {}, 10_000).erlaubt)
 
     def test_ohne_vorteil_der_vorlage_gelten_drawdown_grenze_und_rollender_sharpe_weiter(self):
         """Fund der Gegenpruefung zu Etappe 3: 'nicht pruefbar' schaltete auch die Drawdown-Grenze und den
@@ -1653,6 +1659,7 @@ class TestVerfall(unittest.TestCase):         # 20
             rm = RisikoManager()
             v.verfall_an_risiko_melden(e, rm)
             self.assertFalse(rm.ist_notaus())
+            self.assertFalse(rm.kaufsperre)                     # und seit 22.11.2026 auch keine Kaufsperre
         self.assertTrue(str(e).startswith("NICHT PRUEFBAR: "))
 
     def test_sehr_gute_vorlage_bricht_nicht_mit_rechenfehler_ab(self):

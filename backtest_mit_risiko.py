@@ -74,7 +74,7 @@ def _angleichen(daten: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
 
 def _kurz(grund: str) -> str:
     """Ablehnungsgrund der Risiko-Schicht -> kurzer Name fuer die Statistik."""
-    for wort, name in (("Notaus", "Notaus"), ("Drawdown-Sperre", "Drawdown-Sperre"),
+    for wort, name in (("Notaus", "Notaus"), ("Kaufsperre", "Kaufsperre"), ("Drawdown-Sperre", "Drawdown-Sperre"),
                        ("Tagesverlust-Sperre", "Tagesverlust-Pause"), ("Event-Sperre", "Termin-Sperre"),
                        ("Spread", "Spread-Schutz")):
         if wort in grund:
@@ -267,7 +267,7 @@ def auswertung(df: pd.DataFrame, daten: dict[str, pd.DataFrame], risiko: RisikoM
     for zeile in risiko.protokoll:
         for stichwort in ["Exposure-Budget", "Gesamtrisiko", "Klumpenrisiko", "halbe Groesse", "Event-Sperre",
                           "Tagesverlust", "neue Trades gesperrt", "Spread", "Slippage-Schutz",
-                          "Stop bei", "NOTAUS", "Technischer Fehler"]:
+                          "Stop bei", "NOTAUS", "KAUFSPERRE", "Technischer Fehler"]:
             if stichwort in zeile:
                 zaehler[stichwort] = zaehler.get(stichwort, 0) + 1
     print("\nWas die Risiko-Schicht getan hat:", zaehler or "nichts")

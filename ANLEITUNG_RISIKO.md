@@ -20,9 +20,10 @@ Positionen schließen ist immer erlaubt, nur neues Risiko wird gebremst. Ausnahm
 Reihenfolge in `pruefe_order()`:
 1. Notaus aktiv? (10) → alles ablehnen
 2. Schließt die Order nur? → erlauben
-3. Kein Stop angegeben? → ablehnen
-4. Event-Sperre (8), Tagesverlust-Sperre (2), Drawdown-Sperre (4), Spread zu hoch (6) → ablehnen
-5. Größe berechnen (1), bei Drawdown über 10 % halbieren (4)
+3. Kaufsperre aktiv? (10, nach Orderfehlern oder aus einem Alarm) → Kauf ablehnen
+4. Kein Stop angegeben? → ablehnen
+5. Event-Sperre (8), Tagesverlust-Sperre (2), Drawdown-Sperre (4), Spread zu hoch (6) → ablehnen
+6. Größe berechnen (1), bei Drawdown über 10 % halbieren (4)
 6. Durch Exposure-Budgets kürzen (9), dann durch Klumpenrisiko (5)
 7. Ausführung als Limit-Order (7); Stop nach Volatilität (3)
 
@@ -39,15 +40,16 @@ Reihenfolge in `pruefe_order()`:
 | 7 | Slippage Protection | Kauf nur bis 1 % über dem erwarteten Kurs (Limit-Order). Schlechtere Ausführung zählt als technischer Fehler. | `max_slippage = 0.01` |
 | 8 | Event Risk Lock | Am Tag vor einem Termin aus `termine.csv` und am Termintag selbst: keine neuen Trades. | `event_tage_vorher = 1` |
 | 9 | Exposure Budgeting | Alle Positionen zusammen max. 100 % des Kontos, pro Markt 60 %, pro Strategie 100 %, alle Stop-Risiken zusammen max. 5 %. | `max_exposure_*`, `max_offenes_risiko` |
-| 10 | Emergency Kill Switch | 3 technische Fehler in Folge (kaputte Kurse, Kurssprung über 25 %, Broker-Fehler) → Notaus. Mit Datei: Liegt `NOTAUS.txt` im Ordner, ist alles gestoppt. Du kannst sie auch selbst anlegen. | `max_fehler_in_folge = 3` |
+| 10 | Emergency Kill Switch | 3 technische Fehler in Folge (kaputte Kurse, Kurssprung über 25 %, Broker-Fehler) → **Kaufsperre**: nichts Neues kaufen, Schließen und Stops gehen weiter. Mit Datei: Liegt `KAUFSPERRE.txt` im Ordner, wird nichts gekauft. Der **Notaus** kommt nur noch von dir: Liegt `NOTAUS.txt` im Ordner, ist alles gestoppt. | `max_fehler_in_folge = 3` |
 
 **Ehrlich zum Notaus (Baustein 10) im Abendlauf.** Die kleine Gegenprüfung am 20.11.2026 hat zwei Dinge gezeigt:
 
 - **„Alles gestoppt“ heißt wirklich alles.** Liegt `NOTAUS.txt` im Ordner, kauft der Abendlauf nicht, er verkauft nicht und er setzt keinen Stop. Offene Positionen behalten ihren Stop beim Broker. Der Lauf endet trotzdem ordentlich: Er sagt in der Statuszeile, was er nicht getan hat, und schreibt Zustand, Kontostand und Protokoll. Bis dahin brach er mit einer Fehlermeldung ab, sobald er bei aktivem Notaus eine Position schließen oder einen fehlenden Stop setzen wollte, und schrieb nichts mit. Willst du bei aktivem Notaus eine Position loswerden, schließe sie in MetaTrader 5 von Hand.
 - **Orderfehler haben seit dem 21.11.2026 eine eigene Serie.** Eine abgelehnte Order, eine Order ohne Antwort des Brokers und eine Abweichung beim Abgleich mit dem Broker zählen als Orderfehler. Die Serie steht in `paper_zustand.json`, gilt über mehrere Abende und endet nur mit einer ausgeführten und beim Broker bestätigten Order. Ein gültiger Kurs setzt sie nicht zurück. Nach 3 Orderfehlern in Folge (`max_fehler_in_folge`) gilt eine **Kaufsperre**: keine neuen Käufe, Schließen und Stops gehen weiter. Aufheben: `python paper_trading_mt5.py --orderfehler-zuruecksetzen`. Bewusst kein Notaus, weil der Notaus auch das Setzen eines fehlenden Stops verbieten würde. Der Backtest kennt keine Orderfehler, dort ändert sich nichts.
-- **Der Zähler „3 Fehler in Folge“ für technische Fehler (kaputte Kurse, Kurssprung) löst im Abendlauf weiter praktisch nie aus.** Er zählt nur innerhalb eines Laufs, und jeder plausible Kurs setzt ihn auf null zurück. Mit zwei Symbolen kommt er nicht über 1. Nachgestellt: Acht Abende hintereinander, an denen jede Order scheitert (16 Versuche), ergeben keinen Notaus. Im Abendlauf wirkt der Notaus also nur über die Datei, die du selbst anlegst, und über den Verfalls-Check (ab 60 Paper-Tagen). Was du dafür bekommst: Eine gescheiterte Order steht jetzt jeden Abend als „NICHT AUSGEFUEHRT“ mit Grund in der Statuszeile.
+- **Der Zähler „3 Fehler in Folge“ für technische Fehler (kaputte Kurse, Kurssprung) löst im Abendlauf weiter praktisch nie aus.** Er zählt nur innerhalb eines Laufs, und jeder plausible Kurs setzt ihn auf null zurück. Mit zwei Symbolen kommt er nicht über 1. Nachgestellt: Acht Abende hintereinander, an denen jede Order scheitert (16 Versuche), ergeben keine Sperre. Was du dafür bekommst: Eine gescheiterte Order steht jetzt jeden Abend als „NICHT AUSGEFUEHRT“ mit Grund in der Statuszeile.
+- **Seit dem 22.11.2026 sperrt ein Alarm nur noch Käufe (Awas Entscheidung).** Drei technische Fehler in Folge und ein Alarm des Verfalls-Checks („abschalten“, ab 60 Paper-Tagen) lösen die **Kaufsperre** aus, nicht mehr den Notaus. Das Programm legt dann `KAUFSPERRE.txt` an und schreibt den Grund hinein. Kommt ein weiterer Alarm dazu, hängt es seinen Grund als neue Zeile an, der frühere bleibt stehen. Ab da kauft der Abendlauf nichts Neues, er schließt aber weiter Positionen und setzt weiter fehlende Stops. Der Grund für den Umbau: Der Verfalls-Alarm schlägt auch ohne echten Verfall oft an (etwa 40 % über fünf Jahre), und der Notaus hätte offene Positionen festgehalten. Die Sperre bleibt, bis du `KAUFSPERRE.txt` löschst. Lösche sie erst, wenn du den Grund kennst. Lässt sich die Datei nicht schreiben, gilt die Sperre nur in diesem Lauf, und Ausgabe und Abendbericht sagen das mit ACHTUNG. Im Backtest gibt es keine Datei. Dort gilt die Sperre bis zum Ende der Rechnung, Verkäufe laufen weiter. In der Diagnose vom 20.11.2026 hat dieser Baustein nie ausgelöst (weder Notaus noch Sperre), ihre Zahlen ändern sich also nicht.
 
-Offen und deine Entscheidung: Soll der Zähler über mehrere Abende zählen? Dann würde auch eine harmlose Ursache, zum Beispiel drei Abende mit geschlossenem Markt, das Programm stilllegen, bis du die Datei löschst. Ich habe das deshalb nicht von mir aus geändert.
+Offen und deine Entscheidung: Soll der Zähler über mehrere Abende zählen? Dann würde auch eine harmlose Ursache, zum Beispiel drei Abende mit geschlossenem Markt, die Käufe sperren, bis du `KAUFSPERRE.txt` löschst. Ich habe das deshalb nicht von mir aus geändert.
 
 ## Testen (im Ordner `trading_ki`, PowerShell)
 
@@ -227,6 +229,7 @@ gerade pausiert, ist danach wieder nach der alten Regel gesperrt (bis die Regeln
 - In `risiko.py` in `RisikoEinstellungen` einen Wert ändern, z. B. `risiko_pro_trade = 0.005`, und den Backtest neu starten. Was passiert mit Drawdown und Rendite?
 - In `termine.csv` eine Zeile mit einem Datum hinzufügen, z. B. CPI-Termine (US-Inflationsdaten, siehe bls.gov). Format: `2026-12-10;CPI USA;hoch`
 - Notaus testen: eine Datei `NOTAUS.txt` anlegen. Der `RisikoManager` muss dafür mit `notaus_datei="NOTAUS.txt"` erstellt werden (im Backtest absichtlich aus).
+- Kaufsperre testen: eine Datei `KAUFSPERRE.txt` anlegen und `python paper_trading_mt5.py` (Trockenlauf) starten. Die Ausgabe nennt die Kaufsperre, ein Kaufsignal wird abgelehnt, ein Verkaufssignal nicht. Danach die Datei wieder löschen.
 
 ## Rückgängig machen
 

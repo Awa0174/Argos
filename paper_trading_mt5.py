@@ -32,7 +32,12 @@ Einmal pro Tag laufen lassen, am besten abends nach Handelsschluss (z. B. 22:30 
 Das Programm verweigert die Arbeit, wenn das eingeloggte Konto KEIN Demokonto ist.
 
 Sicherheit: Liegt eine Datei NOTAUS.txt im Ordner, sendet das Programm NICHTS mehr an den Broker: kein Kauf,
-kein Verkauf, kein Stop (Baustein 10). Offene Positionen behalten ihren Stop beim Broker.
+kein Verkauf, kein Stop (Baustein 10). Offene Positionen behalten ihren Stop beim Broker. NOTAUS.txt legst nur du
+von Hand an.
+Liegt eine Datei KAUFSPERRE.txt im Ordner, wird nichts Neues gekauft. Schliessen und Stops setzen gehen weiter.
+Das Programm legt sie selbst an, wenn der Verfalls-Check Alarm schlaegt oder drei technische Fehler in Folge
+passieren (Awas Entscheidung vom 22.11.2026: ein Alarm sperrt nur Kaeufe). Entsperren: die Datei loeschen, erst
+wenn du den Grund kennst.
 """
 from __future__ import annotations
 
@@ -155,6 +160,7 @@ def fuellart(info):
 
 # ---- Zustand zwischen den Tagen ------------------------------------------------
 ZUSTAND = ORDNER / "paper_zustand.json"
+KAUFSPERRE_DATEI = "KAUFSPERRE.txt"     # Kaufsperre aus einem Alarm (risiko.py), bleibt bis du sie loeschst
 
 
 def zustand_laden(risiko: RisikoManager) -> dict:
@@ -365,6 +371,8 @@ def lauf_ende(buch: ab.Auftragsbuch, risiko: RisikoManager, zustand_gespeichert:
         equity = None
     buch.schreibe("LAUF_ENDE", positionen=endzustand(), equity=equity,
                   orderfehler_in_folge=risiko.orderfehler_in_folge, kaufsperre=risiko.kaufsperre,
+                  kaufsperre_grund=risiko.kaufsperre_grund,
+                  kaufsperre_nicht_gespeichert=risiko.alarm_nicht_gespeichert or None,
                   notaus=risiko.ist_notaus(), notaus_grund=risiko.notaus_grund,
                   zustand_gespeichert=zustand_gespeichert, abgebrochen=abgebrochen,
                   auftragsbuch_luecken=len(buch.nicht_geschrieben), risiko_zeilen=list(risiko.protokoll))
@@ -444,7 +452,7 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
     termine = ORDNER / "termine.csv"
     risiko = RisikoManager(RisikoEinstellungen(ganze_stuecke=False, **FASSUNGEN[RISIKO_FASSUNG]),
                            termine=lade_termine(termine) if termine.exists() else [],
-                           notaus_datei=ORDNER / "NOTAUS.txt")
+                           notaus_datei=ORDNER / "NOTAUS.txt", kaufsperre_datei=ORDNER / KAUFSPERRE_DATEI)
     pause_tage = risiko.e.sperre_nach_stop_tage      # None = Standard: gesperrt, bis die Regeln einmal "raus" sagten
     if FASSUNGEN[RISIKO_FASSUNG]:
         print(f'Risiko-Schicht: Fassung "{RISIKO_FASSUNG}" ist eingeschaltet ('
@@ -752,11 +760,8 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
             print(f"  Offen bleibt: {', '.join(offen)}. Die Position bleibt, bis ihr Stop beim Broker greift oder du "
                   "sie in MT5 selbst schliesst.")
         print("  Entsperren: die Datei NOTAUS.txt loeschen - erst, wenn du den Grund kennst.")
-    elif risiko.kaufsperre:
-        print(f"\n  KAUFSPERRE: {risiko.orderfehler_in_folge} Orderfehler in Folge. Es wird nichts Neues gekauft.")
-        print("  Schliessen und Stops setzen geht weiter. Die Sperre endet mit der naechsten ausgefuehrten und")
-        print("  bestaetigten Order, oder von Hand, wenn du den Grund kennst:")
-        print("    python paper_trading_mt5.py --orderfehler-zuruecksetzen")
+    if risiko.kaufsperre:
+        kaufsperre_zeigen(risiko, risiko.ist_notaus())
 
     if handeln:
         merken()                                     # zuerst der Zustand, dann erst die Protokolle
@@ -820,13 +825,36 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
     return aktionen
 
 
+def kaufsperre_zeigen(risiko: RisikoManager, notaus: bool = False) -> None:
+    """Am Ende des Laufs: Welche Kaufsperre gilt, warum, und wie man sie aufhebt. Gilt zugleich der Notaus,
+    sagt sie, dass sie bleibt, wenn NOTAUS.txt geloescht wird."""
+    if notaus:
+        print(f"\n  Ausserdem gilt die KAUFSPERRE: {risiko.kaufsperre_grund}.")
+        print("  Sie bleibt, wenn du NOTAUS.txt loeschst: Dann wird weiter nichts Neues gekauft, Schliessen und Stops")
+        print("  setzen gehen wieder.")
+    else:
+        print(f"\n  KAUFSPERRE: {risiko.kaufsperre_grund}. Es wird nichts Neues gekauft.")
+        print("  Schliessen und Stops setzen geht weiter.")
+    if risiko.ist_alarm_sperre():
+        if risiko.alarm_nicht_gespeichert and not (ORDNER / KAUFSPERRE_DATEI).exists():
+            print(f"  ACHTUNG: {KAUFSPERRE_DATEI} liess sich nicht schreiben ({risiko.alarm_nicht_gespeichert}).")
+            print(f"  Die Sperre gilt nur in diesem Lauf. Bitte {KAUFSPERRE_DATEI} selbst im Ordner anlegen.")
+        else:
+            print(f"  Entsperren: die Datei {KAUFSPERRE_DATEI} loeschen, erst wenn du den Grund kennst.")
+    if risiko.orderfehler_sperre:
+        print("  Die Sperre nach Orderfehlern endet mit der naechsten ausgefuehrten und bestaetigten Order,")
+        print("  oder von Hand, wenn du den Grund kennst:")
+        print("    python paper_trading_mt5.py --orderfehler-zuruecksetzen")
+
+
 def verfall_check(equity: pd.Series, kerzen: dict, risiko: RisikoManager) -> dict:
     """20: Laeuft Paper schlechter als der Backtest auf denselben MT5-Daten?
     Rueckgabe: status und text fuer das Auftragsbuch. Ein Fehler in der Rechnung bricht den Abendlauf nicht
     ab: Er steht als status "fehler" im Ergebnis, und der Lauf schreibt danach sein Ende wie immer.
-    Laesst sich nach einem echten Alarm NOTAUS.txt nicht schreiben, bleibt der Status "abschalten": Der Notaus
-    gilt dann in diesem Lauf, ist aber nicht gespeichert. Lag unter dem Namen schon etwas (alte gesperrte Datei,
-    Ordner), bleibt das liegen und stoppt weiter. Beides steht im Text und im Abendbericht."""
+    Ein echter Alarm ('abschalten') loest die Kaufsperre aus (KAUFSPERRE.txt): ab dem naechsten Lauf wird nichts
+    Neues gekauft, Schliessen und Stops gehen weiter. Laesst sich KAUFSPERRE.txt nicht schreiben, bleibt der
+    Status "abschalten": Die Sperre gilt dann nur in diesem Lauf. Lag unter dem Namen schon etwas (alte
+    gesperrte Datei, Ordner), bleibt das liegen und sperrt weiter. Beides steht im Text und im Abendbericht."""
     try:
         r = equity.pct_change().dropna()
         if len(r) < 60 or not kerzen:
@@ -841,25 +869,38 @@ def verfall_check(equity: pd.Series, kerzen: dict, risiko: RisikoManager) -> dic
     print(f"\n20: {ergebnis}")
     eintrag = {"status": ergebnis.status, "text": "; ".join(ergebnis.gruende) or "keine Auffaelligkeit",
                "paper_tage": len(r), "vorlage_tage": len(bt)}
+    if ergebnis.status != "abschalten":
+        return eintrag
+    fehler = ""
     try:                                     # getrennt von der Rechnung: Der Check hat gerechnet, was er fand, gilt
+        risiko.alarm_nicht_gespeichert = ""
         v.verfall_an_risiko_melden(ergebnis, risiko)
-    except Exception as e:                                   # noqa: BLE001 - z. B. NOTAUS.txt gesperrt
-        datei = getattr(risiko, "notaus_datei", None)
-        # Dieselbe Frage wie beim Start jedes Laufs (RisikoManager): Liegt dort etwas, stoppt es weiter
-        if datei is not None and Path(datei).exists():
-            hinweis = (f"NOTAUS.txt liess sich nicht schreiben ({type(e).__name__}: {e}). Was unter dem Namen "
-                       "schon liegt, bleibt und stoppt auch die naechsten Laeufe, nur der neue Grund steht nicht darin")
-        else:
-            hinweis = (f"NOTAUS.txt liess sich nicht schreiben ({type(e).__name__}: {e}). Der Notaus gilt nur in "
-                       "diesem Lauf und ist morgen nicht mehr da. Bitte NOTAUS.txt selbst anlegen")
-        print(f"  ACHTUNG: {hinweis}.")
-        eintrag.update(text=f"{eintrag['text']}; {hinweis}", notaus_nicht_gespeichert=True)
+        fehler = risiko.alarm_nicht_gespeichert               # KAUFSPERRE.txt liess sich nicht schreiben
+    except Exception as e:                                   # noqa: BLE001 - lieber melden als abbrechen
+        fehler = f"{type(e).__name__}: {e}"
+        risiko.alarm_sperre, risiko.alarm_grund = True, "Strategy Decay: " + "; ".join(ergebnis.gruende)
+    if not fehler:
+        print(f"  KAUFSPERRE ausgeloest ({KAUFSPERRE_DATEI}): Ab jetzt wird nichts Neues gekauft. Schliessen und "
+              "Stops gehen weiter.")
+        print(f"  Entsperren: die Datei {KAUFSPERRE_DATEI} loeschen, erst wenn du den Grund kennst.")
+        eintrag["text"] += f"; Kaufsperre ausgeloest ({KAUFSPERRE_DATEI})"
+        return eintrag
+    # Dieselbe Frage wie beim Start jedes Laufs (RisikoManager): Liegt dort etwas, sperrt es weiter
+    if (ORDNER / KAUFSPERRE_DATEI).exists():
+        hinweis = (f"{KAUFSPERRE_DATEI} liess sich nicht schreiben ({fehler}). Was unter dem Namen schon liegt, "
+                   "bleibt und sperrt auch die naechsten Laeufe, nur der neue Grund steht nicht darin")
+    else:
+        hinweis = (f"{KAUFSPERRE_DATEI} liess sich nicht schreiben ({fehler}). Die Kaufsperre gilt nur in diesem "
+                   f"Lauf und ist morgen nicht mehr da. Bitte {KAUFSPERRE_DATEI} selbst anlegen")
+    print(f"  ACHTUNG: {hinweis}.")
+    eintrag.update(text=f"{eintrag['text']}; {hinweis}", kaufsperre_nicht_gespeichert=True)
     return eintrag
 
 
 def orderfehler_zuruecksetzen() -> None:
-    """Die Serie der Orderfehler auf 0 stellen und damit die Kaufsperre aufheben. Nur von Hand, und erst,
-    wenn der Grund der Fehler bekannt ist. Braucht kein MetaTrader."""
+    """Die Serie der Orderfehler auf 0 stellen und damit die Kaufsperre nach Orderfehlern aufheben. Nur von Hand,
+    und erst, wenn der Grund der Fehler bekannt ist. Braucht kein MetaTrader. Eine Kaufsperre aus einem Alarm
+    (KAUFSPERRE.txt) und der Notaus (NOTAUS.txt) bleiben: Sie enden nur, wenn du die Datei loeschst."""
     if not ZUSTAND.exists():
         print(f"{ZUSTAND.name} gibt es noch nicht. Es ist nichts zurueckzusetzen.")
         return
@@ -873,7 +914,13 @@ def orderfehler_zuruecksetzen() -> None:
     alt = z.get("orderfehler_in_folge", 0)
     z["orderfehler_in_folge"] = 0
     v.schreibe_sicher(ZUSTAND, json.dumps(z, indent=2))
-    print(f"Orderfehler in Folge: {alt} -> 0. Eine Kaufsperre ist damit aufgehoben.")
+    print(f"Orderfehler in Folge: {alt} -> 0. Die Kaufsperre nach Orderfehlern ist damit aufgehoben.")
+    if (ORDNER / KAUFSPERRE_DATEI).exists():
+        print(f"ACHTUNG: {KAUFSPERRE_DATEI} liegt noch im Ordner. Diese Kaufsperre aus einem Alarm gilt weiter: Es wird "
+              "nichts Neues gekauft, bis du die Datei loeschst. Den Grund nennt die Datei.")
+    if (ORDNER / "NOTAUS.txt").exists():
+        print("ACHTUNG: NOTAUS.txt liegt noch im Ordner. Der Notaus gilt weiter: Es wird nichts gesendet, bis du die "
+              "Datei loeschst.")
 
 
 def probeorder(symbol: str) -> bool:
@@ -881,7 +928,8 @@ def probeorder(symbol: str) -> bool:
     aendern, die Position wieder schliessen. Jeder der drei Schritte laeuft durch das Auftragsbuch. So zeigt
     sich am Demokonto, ob Antwort und Abgleich des Brokers so aussehen, wie Argos es erwartet (bisher ist das
     nur gegen einen nachgebauten Broker geprueft). Keine Regel loest das aus. Der Zustand des Abendlaufs
-    (paper_zustand.json) und seine Serie der Orderfehler bleiben unberuehrt.
+    (paper_zustand.json) und seine Serie der Orderfehler bleiben unberuehrt. Liegt KAUFSPERRE.txt im Ordner,
+    bricht die Probe vor dem Kauf ab und sendet nichts. Den Notaus prueft das Risiko-Modul bei jeder Order.
     Rueckgabe: True, wenn alle drei Schritte ausgefuehrt und bestaetigt sind."""
     if symbol not in SYMBOLE:
         print(f"Bitte ein Symbol aus der Liste nennen: {', '.join(SYMBOLE)}. "
@@ -890,13 +938,15 @@ def probeorder(symbol: str) -> bool:
     konto = verbinden()
     heute = dt.date.today()
     risiko = RisikoManager(RisikoEinstellungen(ganze_stuecke=False, **FASSUNGEN[RISIKO_FASSUNG]),
-                           notaus_datei=ORDNER / "NOTAUS.txt")
+                           notaus_datei=ORDNER / "NOTAUS.txt", kaufsperre_datei=ORDNER / KAUFSPERRE_DATEI)
     buch = ab.Auftragsbuch(ORDNER / ab.DATEI)
     lauf_kopf(buch, "probeorder", heute, konto, risiko)
     print(f"PROBEORDER {symbol} auf dem Demokonto: kleinste Menge kaufen, Stop aendern, schliessen.")
     k, info, tick = tageskerzen(symbol), mt5.symbol_info(symbol), mt5.symbol_info_tick(symbol)
     lesbar, schon_da = ab.position_lesen(mt5, symbol, MAGIC)
-    grund = ("keine Kursdaten" if k is None or info is None or tick is None or len(k) < risiko.e.atr_tage + 2
+    grund = (f"die Kaufsperre gilt ({risiko.alarm_grund}), die Probe kauft nicht. Erst {KAUFSPERRE_DATEI} "
+             "loeschen, wenn du den Grund kennst" if risiko.ist_alarm_sperre()
+             else "keine Kursdaten" if k is None or info is None or tick is None or len(k) < risiko.e.atr_tage + 2
              else "der Broker nennt die Positionen nicht" if not lesbar
              else f"es gibt schon eine Position von Argos in {symbol}, die Probe fasst sie nicht an"
              if schon_da is not None else "")

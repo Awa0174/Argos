@@ -27,7 +27,7 @@ Absicht auf dem Laptop.
 | Im Schatten zählt nur das Datum der Stimme. Ein verspätet verarbeiteter Lauf wirkt rückwirkend | `schatten_auswerten.py` | erledigt in Etappe 3 |
 | „Holdout bestanden“ hängt am Namen der Regel, nicht an der geprüften Fassung | `regeln_pruefen.py` (Gesamt-Lauf) | erledigt in Etappe 3 |
 | `vorhersagen.csv` verträgt keine halbe Zeile und keine leere Datei: Der nächste Eintrag klebt an der halben Zeile, danach lässt sich die Datei nicht mehr lesen. Seit Etappe 2 bricht der Abendlauf dadurch nicht mehr ab, er warnt nur. Die Vorhersagen fehlen dann aber, bis die Datei repariert ist | `vorhersagen.py` | erledigt in Etappe 3 |
-| Der Zähler für technische Fehler sieht einen fehlenden Kurs, alte Kerzen und eine gescheiterte Abfrage der Positionen nicht. Umgekehrt lösen drei unplausible Kurse in einem Lauf den Notaus aus | `paper_trading_mt5.py`, `risiko.py` | verschoben, siehe Etappe 3 „Offen“ |
+| Der Zähler für technische Fehler sieht einen fehlenden Kurs, alte Kerzen und eine gescheiterte Abfrage der Positionen nicht. Umgekehrt lösen drei unplausible Kurse in einem Lauf seit dem 22.11.2026 die Kaufsperre aus, vorher den Notaus | `paper_trading_mt5.py`, `risiko.py` | verschoben, siehe Etappe 3 „Offen“ |
 | Kein Laufzettel: Stand der Kurse, des Codes und der Pakete, Kosten und Zeitfenster eines Prüflaufs werden nicht gespeichert | `regeln_pruefen.py` | erledigt in Etappe 3 |
 | Die Ereignisstudie rechnet nur mit Schlusskursen. Steckt die Reaktion in der Kurslücke über Nacht, meldet sie +5,7 %, handelbar ab der nächsten Eröffnung waren +0,7 % | `alternativ/basis.py` (`ereignis_studie`) | Schritt 3 |
 | Der p-Wert der Ereignisstudie schlägt ohne Effekt in 6 % der Läufe an, bei doppelter Schwankung nach dem Ereignis in 25 % | `alternativ/basis.py` | Schritt 3 |
@@ -137,13 +137,14 @@ dort kein Remote Control läuft. Geprüft ist alles nur mit künstlichen Kursen 
 mit echten Kursen und Laufzettel steht noch aus.
 
 **Offen:**
-- Ein echter CUSUM-Alarm des Verfalls-Checks löst weiter den Notaus aus. Der stoppt alles, auch das Schließen. Der
-  Check schlägt so eingestellt über fünf Jahre bei etwa jeder dritten bis zweiten Strategie ohne Verfall an (Probe
-  mit künstlichen Kursen: 105 von 253), und seine Vorlage ist nur etwa 400 Tage lang. Ob er stattdessen nur die
-  Kaufsperre auslösen soll, entscheidet Awa.
-- Der Fund zum Zähler für technische Fehler ist verschoben. Ihn zu beheben heißt festzulegen, was künftig den Notaus
-  auslöst. Das ist eine Änderung an der Risiko-Schicht und braucht Awas Entscheidung. Mit den zwei Symbolen in
-  `SYMBOLE` können drei unplausible Kurse in einem Lauf derzeit nicht vorkommen.
+- Erledigt am 22.11.2026 (Awas Entscheidung, siehe Etappe 4): Ein echter CUSUM-Alarm des Verfalls-Checks löst nur
+  noch die Kaufsperre aus, nicht mehr den Notaus. Der Check schlägt so eingestellt über fünf Jahre bei etwa jeder
+  dritten bis zweiten Strategie ohne Verfall an (Probe mit künstlichen Kursen: 105 von 253), und seine Vorlage ist
+  nur etwa 400 Tage lang.
+- Der Fund zum Zähler für technische Fehler ist verschoben. Seit dem 22.11.2026 löst er die Kaufsperre aus, nicht den
+  Notaus. Offen bleibt, ob ein fehlender Kurs, alte Kerzen und eine gescheiterte Abfrage der Positionen mitzählen und
+  ob er über mehrere Abende zählt. Das braucht Awas Entscheidung. Mit den zwei Symbolen in `SYMBOLE` können drei
+  unplausible Kurse in einem Lauf derzeit nicht vorkommen.
 - Schatten: Ein Lauf am Wochenende wird einen Tag später gehandelt als möglich. Genauer geht es erst mit einem
   Börsenkalender (Schritt 3).
 - Laufzettel: Der Makro-Score und der Konflikt-Index werden schon vor der Prüfung gebaut und nicht eingefroren. Diese
@@ -240,13 +241,58 @@ mitgelieferten Listen lädt und die prüfbaren Teile der Regel ohne Kurse prüft
 endgültigen Liste. `python -m ereignisse.oel_studie --nur-pruefen` lädt beide Listen ohne Fehler. Mit echten Kursen
 ist nichts gerechnet. Das ist Absicht: Die Liste sollte fertig sein, bevor jemand einen Kurs sieht.
 
+**Ergebnis (22.11.2026, Laptop): widerlegt.** Lauf S261122-150456-e221 mit den Yahoo-Kursen vom 22.11.2026, der
+Holdout vor der Rechnung abgeschnitten. Hauptzahl: Familie A, XLE, 5 Tage, nach Kosten -1,26 % im Mittel bei
+17 Ereignissen, p = 0,343. Ohne Kosten -0,74 %, Median +0,66 %, 10 von 17 über null, das schlechteste Ereignis
+-15,1 %, das beste +7,0 %. Die Lücke bei XLE lag im Mittel bei +0,05 %. Keine Nebenzahl liegt nach Holm unter 0,05.
+Der Vorlauf S261122-150316-04d2 mit den Kursen vom 21.11.2026 ergab dieselben Zahlen und zählt mit ihm als ein
+Versuch. Bericht, Zahlen und Charts liegen in `ereignisse/ergebnisse/`, das Ergebnis steht in `HYPOTHESEN.md`. Aus der
+Studie wird keine Handelsregel gebaut. Der Holdout bleibt zu.
+
+**Gegenprüfung des Rechenwegs (nach dem Lauf):** Drei Prüfer haben unabhängig den ganzen Weg von der Archivdatei bis
+zur Hauptzahl nachgerechnet: künstliche Kurse im Yahoo-Format über den echten Abruf ins Archiv, mit eingepflanztem
+Effekt (+3 % ergibt +2,46 % netto, -3 % ergibt -3,57 %, beides auf 1e-16 wie die eigene Rechnung), Dividenden in und
+neben den Fenstern, Splits, drei Arten Zeitzone und Unsinn ab 05.07.2022 (die Zahlen bleiben bitgleich). Eingebaute
+Fehler wie fehlende Dividenden, falscher Tag oder umgedrehte Richtung fallen auf. Kein Fund verfälscht die Zahlen.
+Die ersten zwei Funde haben je zwei Gegenprüfer nachgestellt und für diesen Lauf als ohne Wirkung bestätigt, der
+dritte betrifft nur den Bericht:
+- Fällt Yahoo beim Abruf aus, springt Stooq ein. Dessen Kurse haben keine Dividenden, und die Studie sagt das nicht.
+  Beide echten Läufe hatten nachweislich Yahoo-Kurse: Ihre Zahlen weichen nur um 1e-7 ab, ein Stooq-Ersatz hätte
+  1000-mal mehr verschoben. Für künftige Studien sollte `kurse_echt` abbrechen oder warnen, wenn `Adj Close` fehlt.
+- Eine fremde Änderung an `validierung.py`, auch nur an einem Kommentar, ändert den Fingerabdruck des Codes. Der
+  nächste Lauf zählt dann als neuer Versuch. Das ist streng, aber kein Rechenfehler.
+- Abweichungen vom Börsenkalender stehen nur auf dem Bildschirm, nicht im Bericht. Die Zahl der Kurstage passt im
+  echten Lauf genau zum Kalender.
+
+Nicht prüfbar ohne echte Kurse: ob Yahoos frühe Eröffnungskurse (vor 2005) echt sind. Wären sie nur der Schluss des
+Vortags, verschöbe sich bei 6 der 17 Ereignisse die Aufteilung in Lücke und handelbaren Teil. In der Nachstellung mit
+künstlichen Kursen änderte das die Hauptzahl um etwa 0,45 Punkte. Das Urteil kippt dadurch nicht (-1,26 % bei
+p = 0,343).
+
+**Entschieden (Awa, 22.11.2026):** Ein Alarm sperrt nur noch Käufe. Drei technische Fehler in Folge und ein Alarm des
+Verfalls-Checks („abschalten“) lösen die Kaufsperre aus, nicht mehr den Notaus. Das Programm legt `KAUFSPERRE.txt`
+an. Der Abendlauf kauft dann nichts Neues, er schließt aber weiter Positionen und setzt weiter fehlende Stops. Die
+Sperre bleibt, bis Awa die Datei löscht. `NOTAUS.txt` stoppt weiter alles, kommt aber nur noch von Hand. Umgesetzt mit
+Tests in `risiko.py`, `validierung.py`, `paper_trading_mt5.py`, `abendbericht.py`, Backtest, Diagnose und Oberfläche.
+Eine Gegenprüfung des Umbaus fand sieben Punkte, alle behoben und mit Test: Die Probeorder kauft nicht, solange
+`KAUFSPERRE.txt` liegt (vorher hielt der Notaus sie auf). `--orderfehler-zuruecksetzen` sagt genau, welche Sperre
+endet, und warnt, wenn `KAUFSPERRE.txt` oder `NOTAUS.txt` noch liegt. Liegen Notaus und Kaufsperre zugleich, nennen
+Ausgabe, Abendbericht und Oberfläche beide. Ein weiterer Alarm hängt seinen Grund an, statt den ersten zu
+überschreiben. Dazu kamen Anleitungen und fehlende Prüfungen in drei Tests. In der Diagnose vom 20.11.2026 hat
+dieser Baustein nie ausgelöst, ihre Zahlen ändern sich nicht. Die volle Reihe lief danach einmal: 956 Tests bestanden
+(Cloud, Python 3.13.18, 418 Sekunden). Auch das ist nur gegen den nachgebauten Broker geprüft.
+
 **Offen:**
-- Die Studie rechnet erst auf dem Laptop mit echten Kursen, nach dem Merge dieser Etappe:
-  `python -m echtdaten.starten --nur kurse`, dann `python -m ereignisse.oel_studie`.
 - Die meisten Beschlüsse haben nur ein Datum und keine Uhrzeit. Das Fenster ist dann der ganze Tag in Ortszeit, und der
   Einstieg liegt oft einen Handelstag später als möglich. Das macht den handelbaren Teil eher kleiner, nie zu groß.
 - Einige Pressemitteilungen sind in Wiedergaben gelesen (etwa Euro-Petrole oder Scoop), nicht auf opec.org selbst.
 - Die Familie L ist klein und entscheidet nichts. Viele Ausfälle stehen als unklar, weil die Menge der EIA oder IEA
   fehlt.
 - Der Holdout bleibt zu. Seine Liste steht schon, damit sie später nicht nach den Kursen angepasst werden kann.
-- Aus Etappe 3 offen: die Entscheidung zum Notaus des Verfalls-Checks.
+- Aus Etappe 3 offen: ob ein fehlender Kurs, alte Kerzen und eine gescheiterte Abfrage der Positionen als technischer
+  Fehler zählen und ob der Zähler über mehrere Abende zählt.
+- Am Abend des Alarms wird noch gekauft, weil der Verfalls-Check am Ende des Laufs rechnet. Die Sperre gilt ab dem
+  nächsten Lauf. Löscht Awa `KAUFSPERRE.txt`, während der Check weiter anschlägt, kauft der nächste Abend einmal, dann
+  kommt die Sperre zurück.
+- Auf dem Laptop liegen die Dateien von Etappe 3 und die Kaufsperre noch nicht. Dort gilt der alte Stand: Ein Alarm
+  des Verfalls-Checks würde den Notaus auslösen. Der Check rechnet aber erst ab 60 Abenden im Demokonto.

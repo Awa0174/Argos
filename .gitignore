@@ -13,6 +13,7 @@ zugangsdaten*
 
 # Ergebnisse und Zustaende aus Laeufen (entstehen lokal neu)
 NOTAUS.txt
+KAUFSPERRE.txt
 holdout_tresor*.json
 holdout_bericht*.txt
 tresor.json

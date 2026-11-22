@@ -119,6 +119,7 @@ export interface Validierung {
 
 export interface Paper {
   notaus: boolean;
+  kaufsperre?: boolean;
   konto: KurvenPunkt[];
   protokoll: Record<string, string | number | null>[];
   zustand: Record<string, unknown> | null;

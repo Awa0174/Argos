@@ -1746,7 +1746,7 @@ def verfall_pruefen(live_renditen: pd.Series, backtest_renditen: pd.Series,
     Ohne versprochenen Vorteil laesst sich nicht messen, ob einer verloren ging. Signal 2 und 3 haengen nicht
     an der Vorlage und gelten weiter. Schlaegt keines von beiden an, ist das Ergebnis 'nicht_pruefbar'.
     Frueher hiess eine solche Vorlage sofort 'abschalten'. Das sagte aber nichts ueber die neuen Renditen und
-    loeste im Abendlauf den Notaus aus.
+    loeste im Abendlauf den Notaus aus (heute waere es die Kaufsperre).
     """
     mu, sigma = backtest_renditen.mean(), backtest_renditen.std()
     r = live_renditen.dropna()
@@ -1793,11 +1793,13 @@ def verfall_pruefen(live_renditen: pd.Series, backtest_renditen: pd.Series,
 
 
 def verfall_an_risiko_melden(ergebnis: VerfallErgebnis, risiko) -> None:
-    """Verbindung zu risiko.py: Bei 'abschalten' wird der Notaus (Baustein 10) ausgeloest. Der Notaus stoppt
-    im Abendlauf alles, auch das Schliessen: Offene Positionen bleiben mit ihrem Stop beim Broker liegen.
+    """Verbindung zu risiko.py: Bei 'abschalten' gilt die Kaufsperre (Baustein 10, KAUFSPERRE.txt): Es wird
+    nichts Neues gekauft, Schliessen und Stops setzen geht weiter. Bis zum 22.11.2026 loeste der Alarm den Notaus
+    aus, der auch das Schliessen verbot. Awa hat entschieden, dass ein Alarm nur Kaeufe sperrt: Der Alarm schlaegt
+    auch ohne echten Verfall oft an (etwa 40 % ueber fuenf Jahre).
     'nicht_pruefbar' und 'beobachten' loesen nichts aus."""
     if ergebnis.status == "abschalten":
-        risiko.notaus_ausloesen("Strategy Decay: " + "; ".join(ergebnis.gruende))
+        risiko.kaufsperre_ausloesen("Strategy Decay: " + "; ".join(ergebnis.gruende))
 
 
 # ===========================================================================
