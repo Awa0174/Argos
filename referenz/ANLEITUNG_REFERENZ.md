@@ -1,0 +1,77 @@
+# Vergleichsstudien: eine Regel gegen eine Referenz
+
+Dieser Ordner beantwortet eine Frage: **Bringt eine Regel nach Kosten mehr als das, was man ohne sie einfach halten
+könnte?** Die erste Studie vergleicht den Trend-Korb (`trendkorb.py`) mit demselben Korb ohne Trendregel. Was sie
+misst und was sie entscheidet, steht in `HYPOTHESEN.md` unter „Studie: Trend-Korb gegen gehaltenen Korb“. Es stand
+dort, bevor der Trend-Korb einen echten Kurs gesehen hat.
+
+## Was die Dateien tun
+
+| Datei | Aufgabe |
+|---|---|
+| `trendkorb_studie.py` | Liest die Kurse, prüft sie, rechnet die drei Körbe und schreibt den Bericht. |
+| `test_trendkorb_studie.py` | Tests mit künstlichen Kursen. Sie schreiben nur in einen Ordner auf Zeit. |
+| `ergebnisse/` | Berichte (`.md`), Charts (`.png`) und Zahlen (`.json`). Probeläufe heißen `trendkorb_demo` und bleiben auf dem Rechner. |
+
+## Die drei Körbe
+
+1. **Trend-Korb:** zehn Märkte zu je einem Zehntel. Am ersten Handelstag jedes Monats bleibt ein Markt nur
+   investiert, wenn sein Schlusskurs über dem 200-Tage-Schnitt liegt. Sonst ist sein Zehntel bis zum nächsten
+   Monatsersten Cash.
+2. **Gehaltener Korb:** dieselben zehn Märkte zu je einem Zehntel, immer investiert.
+3. **Mischung:** 70 % gehaltener Korb, 30 % Cash. Sie schwankt ungefähr so wie der Trend-Korb und zeigt, ob er nur
+   deshalb weniger verliert, weil er seltener investiert ist.
+
+Entscheidend ist allein der **Sharpe-Unterschied** zwischen Trend-Korb und gehaltenem Korb nach Kosten (Ertrag pro
+Schwankung, auf das Jahr gerechnet). Er muss größer als null sein, und sein p-Wert muss unter 0,05 liegen. Sonst gilt
+die Idee als widerlegt. Ein Nein heißt „kein belegter Vorteil“, nicht „kein Vorteil“: Bei rund 15 Jahren ist der
+Test schwach.
+
+## Starten (aus `trading_ki`, mit aktivierter .venv)
+
+```
+python -m referenz.trendkorb_studie --demo
+```
+Probelauf mit **künstlichen** Kursen. Er zeigt nur, dass alles läuft, und dauert wenige Sekunden. Sein Bericht
+steht groß als künstlich markiert in `referenz/ergebnisse/trendkorb_demo.md` und zählt nie als Versuch.
+
+```
+python -m referenz.trendkorb_studie
+```
+Der echte Lauf. Er nimmt je Markt den neuesten Kursabruf aus `echtdaten/`, der bis einschließlich 21.11.2026 geholt
+wurde. Das ist vorab so festgelegt. Ein neuer Abruf hilft deshalb nicht, wenn einer fehlt: Er wird nie genommen. Die
+Abrufe liegen nur auf dem Laptop (`echtdaten/rohdaten/`), also läuft die Studie dort. Der Bericht heißt
+`referenz/ergebnisse/trendkorb_S....md`, die Kennung steht am Ende der Ausgabe. Bericht und Zahlen (`.json`) bitte
+nicht löschen oder verschieben: Sie belegen, welcher Lauf zuerst fertig war.
+
+```
+python -m referenz.trendkorb_studie --kurse-von S261122-...
+```
+Rechnet einen früheren Lauf mit seinen eingefrorenen Kursen noch einmal. Kommt dasselbe heraus, steht im Bericht
+„Gleich.“.
+
+## Was das Programm schützt
+
+- **Holdout:** Kurse ab dem 05.07.2022 schneidet es sofort nach dem Lesen ab, noch vor jeder Prüfung. Was dort steht,
+  kann weder das Ergebnis noch einen Abbruch beeinflussen. Diese Studie öffnet den Holdout nie.
+- **Abbruch vor dem Rechnen:** wenn ein Abruf nicht von Yahoo stammt (Stooq hat keine Dividenden), wenn an einem
+  genutzten Tag (06.02.2006 bis 04.07.2022) ein Kurs fehlt oder nicht größer als null ist, wenn mehr als 20
+  Handelstage fehlen oder wenn eine Tabelle einen Tag doppelt hat. Dann steht da „Nichts gerechnet, kein Laufzettel,
+  kein Versuch.“
+- **Versuche:** Jeder Lauf mit echten Kursen bekommt einen Laufzettel (`laufzettel_studien.jsonl`) und friert seine
+  Kurse in `kurse_archiv/` ein. Lässt sich der Laufzettel nicht schreiben (etwa weil ein anderes Programm die Datei
+  gerade offen hat), rechnet die Studie nicht. Entscheidend ist der erste vollständige Lauf. Ändern sich später Kurse,
+  Code oder Kosten, ist das ein neuer Versuch, und der Bericht sagt, was sich geändert hat. Zum Code zählen hier
+  `referenz/`, `trendkorb.py`, `validierung.py` und aus `ereignisse/` das Bereinigen der Kurse (`auswertung.py`) und
+  der Börsenkalender (`kalender.py`).
+- **Welcher Lauf zuerst fertig war,** steht im Laufzettel. Die Zahlen jedes Laufs (`.json`) entstehen vor seinem
+  Bericht und belegen es auch ohne Laufzettel, etwa wenn sein Ergebnis-Eintrag nicht geschrieben werden konnte oder
+  die Datei bei einem Umzug fehlt. Beim Umzug trotzdem `laufzettel_studien.jsonl` und `kurse_archiv/` mitnehmen.
+
+## Testen und zurück
+
+```
+python -m unittest referenz.test_trendkorb_studie
+```
+Läuft in etwa einer halben Minute. Geht nach einer Änderung etwas schief: Die Studie ändert keine Regel, keine Order
+und kein Risiko. Es reicht, die Dateien in `referenz/` durch die vorige Fassung zu ersetzen.
