@@ -2,7 +2,7 @@
 Chart und Bericht einer Ereignisstudie
 ======================================
 
-chart()       Tag -5 bis +20 je Fonds: Mittelwert je Familie, Median und mittlere Haelfte der Hauptfamilie.
+chart()       Tag -5 bis +20 je Fonds: Mittelwert und Median je Familie, mittlere Haelfte der Hauptfamilie.
               Die Luecke (Bezugskurs bis erster handelbarer Kurs) ist gestrichelt, denn sie war nicht handelbar.
 fall_chart()  ein einzelnes Ereignis (Fallbeispiel), alle Fonds in einem Bild
 tabelle_md()  Zahlen als Tabelle fuer den Bericht (Markdown)
@@ -113,7 +113,7 @@ def chart(pfade: dict, familien: dict, datei: str | Path, ueberschrift: str, hin
                 ordnung = sorted(range(len(xs)), key=lambda i: xs[i])
                 ax.fill_between([xs[i] for i in ordnung], [q1.iloc[i] for i in ordnung],
                                 [q3.iloc[i] for i in ordnung], color=farbe, alpha=0.12, linewidth=0)
-                _linie(ax, tab.median(), farbe, breite=1.2, stil=":")
+            _linie(ax, tab.median(), farbe, breite=1.2, stil=":")
             mittel = tab.mean()
             _linie(ax, mittel, farbe, label=f"{name} (Mittel)")
             enden.append((float(mittel[20]) if 20 in mittel.index else float(mittel.iloc[-1]), name, farbe))
@@ -129,7 +129,7 @@ def chart(pfade: dict, familien: dict, datei: str | Path, ueberschrift: str, hin
         fig.legend(griffe, namen, loc="lower center", ncol=len(namen), frameon=False, fontsize=8)
     fig.suptitle(ueberschrift, x=0.01, ha="left", fontsize=11, color=TEXT)
     unten = "Gestrichelt: L\u00fccke vom Bezugskurs bis zum ersten handelbaren Kurs (E), nicht handelbar. " \
-            "Punktiert: Median der Hauptfamilie, Fl\u00e4che: mittlere H\u00e4lfte der Hauptfamilie."
+            "Punktiert: Median je Familie, Fl\u00e4che: mittlere H\u00e4lfte der Hauptfamilie."
     fig.text(0.01, 0.005, (hinweis + "   " if hinweis else "") + unten, fontsize=7, color=TEXT_LEISE)
     fig.tight_layout(rect=(0, 0.08, 1, 0.94))
     datei = Path(datei)
@@ -176,10 +176,18 @@ def pz(x, stellen: int = 2, vorzeichen: bool = True) -> str:
     return f"{x * 100:{'+' if vorzeichen else ''}.{stellen}f} %".replace(".", ",")
 
 
-def pwert(p) -> str:
+def pwert(p, grenze: float = 0.05) -> str:
+    """p-Wert mit drei Stellen, sehr kleine als '< 0,001'. Wuerde das Runden einen Wert auf die andere Seite der
+    Grenze schieben (0,0498 als '0,050'), stehen so viele Stellen da, wie noetig sind."""
     if p is None or (isinstance(p, float) and math.isnan(p)):
         return "-"
-    return f"{p:.3f}".replace(".", ",")
+    if p < 0.0005:
+        return "< 0,001"
+    for stellen in range(3, 9):
+        text = f"{p:.{stellen}f}"
+        if (float(text) < grenze) == (p < grenze):
+            break
+    return text.replace(".", ",")
 
 
 def tabelle_md(zeilen: list[dict], spalten: list[tuple[str, str]]) -> str:

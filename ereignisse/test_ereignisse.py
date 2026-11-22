@@ -4,9 +4,12 @@ Start: python -m unittest ereignisse.test_ereignisse
 """
 from __future__ import annotations
 
+import contextlib
 import csv
 import datetime as dt
+import io
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,6 +18,7 @@ from unittest import mock
 import numpy as np
 import pandas as pd
 
+import laufzettel
 from ereignisse import auswertung, kalender, kuenstlich, register
 
 NY = "America/New_York"
@@ -109,6 +113,13 @@ def zeile(**aend) -> dict:
          "eingetragen_am": "2026-11-22"}
     w.update(aend)
     return w
+
+
+def register_zeilen(tage) -> list[dict]:
+    """Abwechselnd Familie A (Kuerzung) und G (Erhoehung), je mit passender Menge."""
+    return [zeile(id=f"P{i}", familie="AG"[i % 2], menge="-1.2" if i % 2 == 0 else "0.5",
+                  bekannt_ab=f"{t.date()}T14:00+01:00", bekannt_bis=f"{t.date()}T14:30+01:00")
+            for i, t in enumerate(tage)]
 
 
 def schreibe(pfad: Path, zeilen: list[dict], spalten=register.SPALTEN, bom: bool = False) -> Path:
@@ -375,11 +386,9 @@ class TestOelStudie(unittest.TestCase):
             d = Path(d)
             tage = kalender.handelstage("2001-01-01", "2023-12-31")
             zeilen = []
-            for i, t in enumerate(tage[::120]):
-                zeilen.append(zeile(id=f"P{i}", familie="AG"[i % 2], bekannt_ab=f"{t.date()}T14:00+01:00",
-                                    bekannt_bis=f"{t.date()}T14:30+01:00"))
+            zeilen = register_zeilen(tage[::120])
             zeilen.append(zeile(id=o.FALL_ID, familie="F", bekannt_ab="2022-02-24T05:00+02:00",
-                                bekannt_bis="2022-02-24T06:00+02:00"))
+                                bekannt_bis="2022-02-24T06:00+02:00", menge=""))
             reg = schreibe(d / "reg.csv", zeilen)
             verw = schreibe(d / "verw.csv", [{**zeile(id="V1", familie="unklar", bekannt_ab="2009-03-02T10:00Z",
                                                       bekannt_bis="2009-03-02T11:00Z"), "familie_wenn_gezaehlt": "A"}],
@@ -390,6 +399,8 @@ class TestOelStudie(unittest.TestCase):
             md = (d / "aus" / "oel_demo.md").read_text(encoding="utf-8")
             self.assertIn("K\u00dcNSTLICHE KURSE", md)
             self.assertIn("Kontrolle mit den verworfenen", md)
+            self.assertIn("Fassung 1 von 1", md)
+            self.assertIn("netto \u00fcber 0", md)
             daten = json.loads((d / "aus" / "oel_demo.json").read_text(encoding="utf-8"))
             # In die Kurse ist kein Nachlauf gelegt: Das Urteil muss "widerlegt" sein
             self.assertTrue(daten["urteil"]["text"].startswith("widerlegt"))
@@ -404,6 +415,139 @@ class TestOelStudie(unittest.TestCase):
             for e in daten["ereignisse"]:
                 if e["status"].startswith("XLE ja"):
                     self.assertLess(e["einstieg_tag"], "2022-07-05")
+            # Holm ueber ALLE Nebenzahlen: auch A gegen G und die Kontrolle
+            schluessel = set(daten["holm"])
+            self.assertTrue(any(k.startswith("A-G|") for k in schluessel))
+            self.assertTrue(any(k.startswith("Kontrolle|") for k in schluessel))
+            self.assertNotIn("A|XLE|handelbar_5", schluessel)
+            mit_n = sum(1 for z in daten["zahlen"] if z.get("n"))
+            self.assertEqual(len(schluessel), mit_n - 1 + len(daten["vergleich"]) +
+                             sum(1 for z in daten["kontrolle"]["zahlen"] if z.get("n")))
+            self.assertIn("A: Mittel / Median", md)
+            self.assertIn("Gegenbeispiele je Familie stehen oben", md)
+            haupt = next(x for x in daten["zahlen"] if (x["familie"], x["fonds"], x["groesse"]) == o.HAUPT_SCHLUESSEL)
+            self.assertAlmostEqual(haupt["netto_ueber_null"], 1 - len(haupt["gegenbeispiele"]) / haupt["n"])
+
+    def lauf_echt(self, o, d: Path, reg: Path, verw: Path, *args) -> tuple[int, str]:
+        """Ein Lauf ueber den Weg mit echten Kursen, aber mit kuenstlichen Kursen statt echtdaten/."""
+        ereignisse = o.vorbereiten(*o.register_laden(reg, verw))["haupt"]
+        with mock.patch.object(o, "kurse_echt", lambda: (o.kurse_kuenstlich(ereignisse), {})), \
+                mock.patch.object(o, "LAUFZETTEL", d / "lz.jsonl"), mock.patch.object(o, "ARCHIV", d / "archiv"), \
+                contextlib.redirect_stdout(io.StringIO()) as aus:
+            rc = o.main(["--register", str(reg), "--verworfen", str(verw), "--ausgabe", str(d / "aus"), *args])
+        return rc, aus.getvalue()
+
+    def test_versuche_aenderungen_und_nachrechnen(self):
+        """Aendert sich die Liste, steht das im Bericht und es ist ein neuer Versuch. Jeder Lauf hat einen eigenen
+        Bericht. Mit --kurse-von kommen mit den eingefrorenen Kursen dieselben Zahlen heraus."""
+        from ereignisse import oel_studie as o
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            tage = kalender.handelstage("2003-01-01", "2021-12-31")[::250]
+            reg = schreibe(d / "reg.csv", register_zeilen(tage))
+            verw = d / "verw.csv"
+            rc1, text1 = self.lauf_echt(o, d, reg, verw)
+            self.assertEqual(rc1, 0, text1)
+            schreibe(reg, register_zeilen(tage)[:-1] + [zeile(id="NEU", familie="A", bekannt_ab="2021-09-01T10:00Z",
+                                                              bekannt_bis="2021-09-01T11:00Z")])
+            rc2, text2 = self.lauf_echt(o, d, reg, verw)
+            self.assertEqual(rc2, 0, text2)
+            berichte = sorted((d / "aus").glob("oel_S*.md"))
+            self.assertEqual(len(berichte), 2)
+            laeufe = list(laufzettel.lese(d / "lz.jsonl"))
+            zweiter = (d / "aus" / f"oel_{laeufe[1]}.md").read_text(encoding="utf-8")
+            self.assertIn("Fassung 2 von 2", zweiter)
+            self.assertIn(f"Gegen\u00fcber Lauf {laeufe[0]}", zweiter)
+            self.assertIn("oel_register.csv, neu: NEU", zweiter)
+            self.assertIn(f"oel_register.csv, weggefallen: P{len(tage) - 1}", zweiter)
+            # Nachrechnen mit den eingefrorenen Kursen des zweiten Laufs: gleiche Zahlen, gleiche Fassung
+            rc3, text3 = self.lauf_echt(o, d, reg, verw, "--kurse-von", laeufe[1])
+            self.assertEqual(rc3, 0, text3)
+            laeufe = list(laufzettel.lese(d / "lz.jsonl"))
+            j2 = json.loads((d / "aus" / f"oel_{laeufe[1]}.json").read_text(encoding="utf-8"))
+            j3 = json.loads((d / "aus" / f"oel_{laeufe[2]}.json").read_text(encoding="utf-8"))
+            self.assertEqual(j2["zahlen"], j3["zahlen"])
+            self.assertEqual(j3["versuch"]["fassung_nr"], 2)
+            self.assertIn(f"Nachgerechnet mit den eingefrorenen Kursen aus Lauf {laeufe[1]}",
+                          (d / "aus" / f"oel_{laeufe[2]}.md").read_text(encoding="utf-8"))
+
+    def test_laufzettel_nicht_schreibbar_steht_im_bericht(self):
+        from ereignisse import oel_studie as o
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            reg = schreibe(d / "reg.csv", register_zeilen(kalender.handelstage("2003-01-01", "2021-12-31")[::400]))
+            ereignisse = o.vorbereiten(*o.register_laden(reg, d / "verw.csv"))["haupt"]
+            (d / "archiv").write_text("keine Ablage")                # ein Ordner, der eine Datei ist
+            with mock.patch.object(o, "kurse_echt", lambda: (o.kurse_kuenstlich(ereignisse), {})), \
+                    mock.patch.object(o, "LAUFZETTEL", d / "fehlt" / "lz.jsonl"), \
+                    mock.patch.object(o, "ARCHIV", d / "archiv"), contextlib.redirect_stdout(io.StringIO()) as aus:
+                self.assertEqual(o.main(["--register", str(reg), "--ausgabe", str(d / "aus")]), 0)
+            self.assertIn("HINWEIS: Der Laufzettel lie\u00df sich nicht schreiben", aus.getvalue())
+            md = next((d / "aus").glob("oel_S*.md")).read_text(encoding="utf-8")
+            self.assertIn("Der Laufzettel lie\u00df sich nicht schreiben", md)
+            self.assertIn("nicht in archiv/ einfrieren", md)
+
+    def test_leeres_register_und_auswahlregel(self):
+        from ereignisse import oel_studie as o
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            leer = schreibe(d / "leer.csv", [])
+            with contextlib.redirect_stdout(io.StringIO()) as aus:
+                self.assertEqual(o.main(["--nur-pruefen", "--register", str(leer)]), 0)
+                self.assertEqual(o.main(["--demo", "--register", str(leer), "--ausgabe", str(d / "aus")]), 2)
+            self.assertIn("noch kein Ereignis", aus.getvalue())
+            falsch = [zeile(id="A-KLEIN", menge="-0.05"), zeile(id="G-MINUS", familie="G", menge="-1",
+                                                                 bekannt_ab="2017-03-01T10:00Z",
+                                                                 bekannt_bis="2017-03-01T11:00Z"),
+                      zeile(id="A-1999", bekannt_ab="1999-03-23T10:00Z", bekannt_bis="1999-03-23T11:00Z"),
+                      zeile(id="L-KLEIN", familie="L", menge="-0.5", bekannt_ab="2018-03-01T10:00Z",
+                            bekannt_bis="2018-03-01T11:00Z"),
+                      zeile(id="A-OHNE", menge="", bekannt_ab="2019-03-01T10:00Z", bekannt_bis="2019-03-01T11:00Z"),
+                      zeile(id="A-EINHEIT", einheit="bpd", bekannt_ab="2020-03-01T10:00Z",
+                            bekannt_bis="2020-03-01T11:00Z")]
+            with self.assertRaises(register.RegisterFehler) as ctx:
+                o.register_laden(schreibe(d / "r.csv", falsch), d / "v.csv")
+            meldung = str(ctx.exception)
+            for zeile_nr in range(2, 8):
+                self.assertIn(f"Zeile {zeile_nr}:", meldung)
+            self.assertIn("erst ab dem 01.01.2000", meldung)
+            self.assertIn("braucht eine Menge", meldung)
+
+    def test_holdout_vor_dem_bereinigen_und_fehlende_pakete(self):
+        from ereignisse import oel_studie as o
+        tage = kalender.handelstage("2021-01-01", "2023-06-30")
+        roh = pd.DataFrame({"Open": 10.0, "Close": 10.0, "Adj Close": 9.0}, index=tage)
+        roh = pd.concat([roh, roh.loc[["2023-03-01"]]])           # doppelter Tag nur im Holdout
+        quellen = mock.Mock()
+        quellen.kurse_aus_archiv.return_value = (roh, {})
+        with mock.patch.dict(sys.modules, {"echtdaten": mock.Mock(quellen=quellen), "echtdaten.quellen": quellen}):
+            kurse, _ = o.kurse_echt()
+        self.assertLess(kurse["XLE"].index.max(), pd.Timestamp(o.HOLDOUT_AB))
+        fehlt = ModuleNotFoundError("No module named 'yfinance'", name="yfinance")
+        with mock.patch.dict(sys.modules, {"echtdaten": None}), \
+                mock.patch("builtins.__import__", side_effect=fehlt):
+            with self.assertRaises(SystemExit) as ctx:
+                o.kurse_echt()
+        self.assertIn("yfinance", str(ctx.exception))
+
+    def test_pwert_und_median_je_familie(self):
+        from ereignisse import bericht
+        self.assertEqual(bericht.pwert(204 / 4096), "0,0498")
+        self.assertEqual(bericht.pwert(0.05), "0,050")
+        self.assertEqual(bericht.pwert(0.0123), "0,012")
+        self.assertEqual(bericht.pwert(0.0001), "< 0,001")
+        spalten = list(range(-5, 1)) + ["E"] + list(range(1, 21))
+        rng = np.random.default_rng(1)
+        pfade = {"XLE": {f: pd.DataFrame(rng.normal(0, 0.01, (n, len(spalten))), columns=spalten)
+                         for f, n in (("A", 6), ("G", 3), ("L", 1))}}
+        aufrufe = []
+        echt = bericht._linie
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(bericht, "_linie", lambda ax, w, farbe, **kw: (aufrufe.append((farbe, kw)),
+                                                                                  echt(ax, w, farbe, **kw))):
+            bericht.chart(pfade, {"A": "A", "G": "G", "L": "L"}, Path(d) / "c.png", "Test")
+        punktiert = {farbe for farbe, kw in aufrufe if kw.get("stil") == ":"}
+        self.assertEqual(punktiert, set(bericht.FARBEN))
 
     def test_nur_pruefen_ohne_kurse(self):
         from ereignisse import oel_studie as o
