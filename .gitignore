@@ -74,3 +74,4 @@ kurse_archiv/
 echtdaten/rohdaten/
 # Ereignisstudien: Probelaeufe mit kuenstlichen Kursen (echte Ergebnisse gehoeren ins Repo)
 ereignisse/ergebnisse/*demo*
+referenz/ergebnisse/*demo*
