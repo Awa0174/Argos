@@ -401,7 +401,7 @@ class TestOelStudie(unittest.TestCase):
         import regeln as rg
         from ereignisse import oel_studie as o
         text = (Path(o.PROJEKT) / "HYPOTHESEN.md").read_text(encoding="utf-8")
-        eintrag = text.split(f"## {o.STUDIE}")[1]
+        eintrag = text.split(f"## {o.STUDIE}")[1].split("\n## ")[0]     # nur dieser Eintrag
         h = rg.hypothesen_laden()[o.STUDIE]
         self.assertTrue(h["vorab"] and h["vollstaendig"])
         self.assertAlmostEqual(o.kosten_rundreisen(), 0.0052, places=10)
