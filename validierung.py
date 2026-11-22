@@ -790,11 +790,13 @@ def _datei_einer_bibliothek(datei: str) -> bool:
     Seitdem gilt so ein Pfad unter Windows als System, wenn dort nichts liegt. Liegt dort etwas, zaehlt er weiter:
     /dev/merkmal.csv ist unter Windows C:\\dev\\merkmal.csv, und C:\\dev ist ein ueblicher Ordner fuer Code."""
     pfad = Path(datei)
-    if any(pfad.is_relative_to(ordner) for ordner in _GETEILTE_ORDNER):
-        return False
     if "site-packages" in pfad.parts or "dist-packages" in pfad.parts:
         return True
-    if any(pfad.is_relative_to(ordner) for ordner in (*_PYTHON_ORDNER, *_SYSTEM_ORDNER)):
+    if any(pfad.is_relative_to(ordner) for ordner in _PYTHON_ORDNER):
+        return True                                          # auch ein Python, das selbst in /dev/shm liegt
+    if any(pfad.is_relative_to(ordner) for ordner in _GETEILTE_ORDNER):
+        return False
+    if any(pfad.is_relative_to(ordner) for ordner in _SYSTEM_ORDNER):
         return True
     return _WINDOWS and any(pfad.is_relative_to(o) for o in _LINUX_ORDNER) and not os.path.lexists(datei)
 
