@@ -29,10 +29,10 @@ Die Bewegung vom Bezugskurs bis zum ersten handelbaren Kurs heißt **Lücke**. S
 
 ## Das Ereignisregister
 
-Eine Textdatei, eine Zeile je Ereignis, Trennzeichen `;`. Bitte **mit einem Texteditor bearbeiten, nicht mit Excel**: Excel schreibt Zeitangaben beim Speichern oft um. Die Spalten erklärt der Kopf von `register.py`. Die wichtigsten:
+Eine Textdatei, genau eine Zeile je Ereignis, Trennzeichen `;`. Steht ein `;` im Text, kommt das ganze Feld in Anführungszeichen. Ein Feld über mehrere Zeilen meldet das Programm als Fehler (meist fehlt dann ein schließendes Anführungszeichen). Bitte **mit einem Texteditor bearbeiten, nicht mit Excel**: Excel schreibt Zeitangaben beim Speichern oft um. Die Spalten erklärt der Kopf von `register.py`. Die wichtigsten:
 
 - `bekannt_ab` und `bekannt_bis`: das Zeitfenster, in dem die Nachricht öffentlich wurde, **immer mit Zeitzone**, zum Beispiel `2016-11-30T13:00+01:00`. Ist nur das Datum bekannt, reicht das Fenster von 00:00 bis 23:59 Ortszeit. Ein breites Fenster macht die Lücke größer und den Einstieg später, aber nie zu früh.
-- `menge` und `einheit`: für die Familien A, G und L Pflicht, in Millionen Barrel pro Tag (`mb/d`). Eine Kürzung oder ein Ausfall ist negativ. Das Programm prüft die Grenzen aus `HYPOTHESEN.md`: A höchstens −0,1, G mindestens +0,1, L höchstens −1, und A und G erst ab dem 01.01.2000.
+- `menge` und `einheit`: für die Familien A, G und L Pflicht, in Millionen Barrel pro Tag (`mb/d`), mit Dezimalpunkt und dem Minus der Tastatur, zum Beispiel `-1.2`. Eine Kürzung oder ein Ausfall ist negativ. Das Programm prüft die Grenzen aus `HYPOTHESEN.md`: A höchstens -0,1, G mindestens +0,1, L höchstens -1, und A und G erst ab dem 01.01.2000.
 - `quelle`: der Beleg im Netz, am liebsten die Pressemitteilung selbst.
 - `konsens`: was vorher erwartet wurde (`erwartet`, `teilweise`, `ueberraschend`, `unbekannt`).
 

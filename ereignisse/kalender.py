@@ -22,7 +22,8 @@ Was hier steht:
     Beispiel am 02.07.2015, am 05.07.2019 und am 26.12.2008.
 
 Uhrzeiten (New York): Eroeffnung 9:30, Schluss 16:00 (verkuerzt 13:00). Orders zum Schlusskurs nimmt die NYSE
-bis 10 Minuten vor dem Schluss an: 15:50 (verkuerzt 12:50).
+bis 15:50 an, an verkuerzten Tagen bis 12:50 (so steht es in HYPOTHESEN.md; an den verkuerzten Tagen vor 1993,
+die erst um 14:00 schlossen, ist 12:50 vorsichtig frueh).
 
 Die Zeitregel der Studien (HYPOTHESEN.md, "Studie: Oel-Angebotsschocks"):
   bezugstag(bekannt_ab)            letzter Handelstag, dessen Schluss VOR dem Beginn des Nachrichtenfensters lag
@@ -45,7 +46,8 @@ EROEFFNUNG = dt.time(9, 30)
 SCHLUSS = dt.time(16, 0)
 SCHLUSS_KURZ = dt.time(13, 0)
 SCHLUSS_KURZ_BIS_1992 = dt.time(14, 0)
-ANNAHME_VOR_SCHLUSS = dt.timedelta(minutes=10)   # Orders zum Schlusskurs: Annahme bis 15:50 (verkuerzt 12:50)
+ANNAHME_SCHLUSSKURS = dt.time(15, 50)        # letzte Annahme fuer Orders zum Schlusskurs
+ANNAHME_SCHLUSSKURS_KURZ = dt.time(12, 50)   # an verkuerzten Tagen (HYPOTHESEN.md), auch vor 1993
 REAKTION = pd.Timedelta(minutes=15)          # so lange braucht man mindestens, um auf eine Nachricht zu handeln
 
 # Besondere Schliessungen der NYSE seit 1990 (ganze Tage, ausserhalb der festen Feiertage)
@@ -184,8 +186,9 @@ def schluss(wert) -> pd.Timestamp:
 
 
 def annahmeschluss(wert) -> pd.Timestamp:
-    """Bis wann eine Order zum Schlusskurs dieses Tages angenommen wird (10 Minuten vor dem Schluss)."""
-    return schluss(wert) - ANNAHME_VOR_SCHLUSS
+    """Bis wann eine Order zum Schlusskurs dieses Tages angenommen wird: 15:50, an verkuerzten Tagen 12:50."""
+    tag = _als_tag(wert)
+    return _zeitpunkt(tag, ANNAHME_SCHLUSSKURS_KURZ if ist_kurzer_tag(tag) else ANNAHME_SCHLUSSKURS)
 
 
 def _zeit_mit_zone(wert) -> pd.Timestamp:

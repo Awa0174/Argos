@@ -140,6 +140,7 @@ def liste_stand(register_datei: Path, verworfen_datei: Path) -> dict:
         aus[teil] = hashlib.sha256(json.dumps(sorted(zeilen.items())).encode()).hexdigest()[:16] if zeilen \
             else "leer"
         aus[f"zeilen_{teil}"] = zeilen
+        aus[f"datei_{teil}"] = Path(pfad).name
     return aus
 
 
@@ -154,26 +155,37 @@ def _fassung(start: dict) -> tuple:
     return (start.get("register"), start.get("verworfen"), start.get("code_studie"), start.get("kosten"))
 
 
-def versuche(frueher: dict, jetzt: dict) -> dict:
-    """Der wievielte Versuch ist dieser Lauf, und was hat sich gegenueber dem letzten fertigen Lauf geaendert?
+def versuche(frueher: dict, jetzt: dict, bezug: str | None = None) -> dict:
+    """Der wievielte Versuch ist dieser Lauf, und was hat sich geaendert?
     frueher: laufzettel.lese(...) VOR diesem Lauf. jetzt: die Felder dieses Laufs (wie im Laufzettel).
+    bezug: Kennung des Laufs, mit dem verglichen wird (bei --kurse-von der nachgerechnete Lauf), sonst der letzte.
     Ein Versuch ist eine Fassung aus Liste, verworfenen Kandidaten, Code der Studie und Kosten (HYPOTHESEN.md:
-    'beide Fassungen zaehlen als Versuch'). Gezaehlt werden nur Laeufe mit Ergebnis."""
-    fertig = [(k, lauf["start"]) for k, lauf in frueher.items()
-              if lauf["ende"] is not None and lauf["start"].get("studie") == STUDIE]
+    'beide Fassungen zaehlen als Versuch'). Gezaehlt wird jeder begonnene Lauf, auch einer ohne Ergebnis-Eintrag:
+    Sein Bericht kann trotzdem Zahlen zeigen."""
+    begonnen = [(k, lauf) for k, lauf in frueher.items() if lauf["start"].get("studie") == STUDIE]
     fassungen = []
-    for _, s in fertig:
-        if _fassung(s) not in fassungen:
-            fassungen.append(_fassung(s))
+    for _, lauf in begonnen:
+        if _fassung(lauf["start"]) not in fassungen:
+            fassungen.append(_fassung(lauf["start"]))
     if _fassung(jetzt) not in fassungen:
         fassungen.append(_fassung(jetzt))
     aus = {"versuche": len(fassungen), "fassung_nr": fassungen.index(_fassung(jetzt)) + 1, "vorher": None,
            "aenderungen": []}
-    if not fertig:
+    vergleich = dict(begonnen).get(bezug) if bezug else (begonnen[-1][1] if begonnen else None)
+    if vergleich is None:
         return aus
-    kennung, s = fertig[-1]
-    aus["vorher"], aus["vorher_zeit"] = kennung, str(s.get("zeit", ""))[:16].replace("T", " ")
-    for teil, datei in (("register", REGISTER.name), ("verworfen", VERWORFEN.name)):
+    s = vergleich["start"]
+    aus["vorher"] = s.get("lauf_id", bezug)
+    aus["vorher_zeit"] = str(s.get("zeit", ""))[:16].replace("T", " ")
+    aus["vorher_fertig"] = vergleich["ende"] is not None
+    if vergleich["ende"] is not None:
+        aus["vorher_urteil"] = vergleich["ende"].get("urteil")
+    for teil in ("register", "verworfen"):
+        datei = jetzt.get(f"datei_{teil}", teil)
+        if f"zeilen_{teil}" not in s:
+            aus["aenderungen"].append(f"{datei}: Der Lauf {aus['vorher']} hat die Liste nicht zeilenweise "
+                                      "aufgeschrieben, \u00c4nderungen lassen sich nicht nennen")
+            continue
         alt, neu = s.get(f"zeilen_{teil}") or {}, jetzt.get(f"zeilen_{teil}") or {}
         dazu = sorted(set(neu) - set(alt))
         weg = sorted(set(alt) - set(neu))
@@ -181,11 +193,17 @@ def versuche(frueher: dict, jetzt: dict) -> dict:
         for wort, ids in (("neu", dazu), ("weggefallen", weg), ("ge\u00e4ndert", anders)):
             if ids:
                 aus["aenderungen"].append(f"{datei}, {wort}: {', '.join(ids)}")
-    if s.get("code_studie") != jetzt.get("code_studie"):
-        aus["aenderungen"].append("Code der Studie (ereignisse/ oder validierung.py) ge\u00e4ndert")
-    if s.get("kosten") != jetzt.get("kosten"):
-        aus["aenderungen"].append(f"Kosten ge\u00e4ndert: {bericht.pz(s.get('kosten'), vorzeichen=False)} -> "
-                                  f"{bericht.pz(jetzt.get('kosten'), vorzeichen=False)}")
+        if s.get(f"datei_{teil}") and s.get(f"datei_{teil}") != datei:
+            aus["aenderungen"].append(f"andere Datei: damals {s[f'datei_{teil}']}, jetzt {datei}")
+    for feld, text in (("code_studie", "Code der Studie (ereignisse/ oder validierung.py)"), ("kosten", "Kosten")):
+        if feld not in s:
+            aus["aenderungen"].append(f"{text}: beim Lauf {aus['vorher']} nicht aufgeschrieben")
+        elif s[feld] != jetzt.get(feld):
+            if feld == "kosten":
+                aus["aenderungen"].append(f"Kosten ge\u00e4ndert: {bericht.pz(s[feld], vorzeichen=False)} -> "
+                                          f"{bericht.pz(jetzt.get(feld), vorzeichen=False)}")
+            else:
+                aus["aenderungen"].append(f"{text} ge\u00e4ndert")
     return aus
 
 
@@ -313,6 +331,7 @@ def zahlen(je_fonds: dict, kosten: float) -> list[dict]:
                 z["p_tausch"] = auswertung.vorzeichen_tausch_p(netto)
                 z["p_vorzeichen"] = auswertung.vorzeichentest_p(netto)
                 z["gegenbeispiele"] = [str(i) for i, w in zip(t["id"], netto) if w <= 0]
+                z["ids"] = sorted(str(i) for i in t["id"])
                 zeilen.append(z)
     return zeilen
 
@@ -362,9 +381,17 @@ def nebenzahlen_holm(zeilen: list[dict], vergleich: list[dict], kontrolle: list[
     p = {(z["familie"], z["fonds"], z["groesse"]): z.get("p_tausch") for z in zeilen
          if z.get("n", 0) and (z["familie"], z["fonds"], z["groesse"]) != HAUPT_SCHLUESSEL}
     p.update({("A-G", v["fonds"], v["groesse"]): v["p"] for v in vergleich})
-    p.update({("Kontrolle", z["familie"], z["fonds"], z["groesse"]): z.get("p_tausch") for z in (kontrolle or [])
-              if z.get("n", 0)})
+    p.update({("Kontrolle", z["familie"], z["fonds"], z["groesse"]): z.get("p_tausch")
+              for z in kontrolle_geaendert(zeilen, kontrolle or [])})
     return auswertung.holm(p)
+
+
+def kontrolle_geaendert(zeilen: list[dict], kontrolle: list[dict]) -> list[dict]:
+    """Die Zeilen der Kontrolle, in denen die verworfenen Kandidaten etwas aendern (andere Ereignisse als ohne sie).
+    Alle anderen sind genaue Kopien der Zeilen oben, darunter vielleicht die Hauptzahl, und zaehlen nicht doppelt."""
+    oben = {(z["familie"], z["fonds"], z["groesse"]): z.get("ids") for z in zeilen if z.get("n", 0)}
+    return [z for z in kontrolle
+            if z.get("n", 0) and oben.get((z["familie"], z["fonds"], z["groesse"])) != z.get("ids")]
 
 
 # ---------------------------------------------------------------------------
@@ -457,12 +484,23 @@ def bericht_text(ergebnis: dict) -> str:
                    f"Fassung {v['fassung_nr']} von {v['versuche']} ({art}; jede andere Liste, jeder andere Code der "
                    "Studie und jede andere Kostenannahme ist ein eigener Versuch)."]
         if v.get("vorher") is None:
-            zeilen += ["Es gibt keinen fr\u00fcheren fertigen Lauf dieser Studie.", ""]
-        elif v["aenderungen"]:
-            zeilen += [f"Gegen\u00fcber Lauf {v['vorher']} ({v['vorher_zeit']} UTC) ge\u00e4ndert:", ""] + \
-                      [f"- {a}" for a in v["aenderungen"]] + [""]
+            zeilen += ["Es gibt keinen fr\u00fcheren Lauf dieser Studie.", ""]
         else:
-            zeilen += [f"Gegen\u00fcber Lauf {v['vorher']} ({v['vorher_zeit']} UTC) unver\u00e4ndert.", ""]
+            ohne = "" if v.get("vorher_fertig", True) else ", ohne Ergebnis-Eintrag im Laufzettel"
+            if v["aenderungen"]:
+                zeilen += [f"Gegen\u00fcber Lauf {v['vorher']} ({v['vorher_zeit']} UTC{ohne}) ge\u00e4ndert:", ""] \
+                    + [f"- {a}" for a in v["aenderungen"]] + [""]
+            else:
+                zeilen += [f"Gegen\u00fcber Lauf {v['vorher']} ({v['vorher_zeit']} UTC{ohne}): Liste, Code der Studie "
+                           "und Kosten unver\u00e4ndert.", ""]
+        if k.get("kurse_von"):
+            alt = v.get("vorher_urteil") or {}
+            gleich = alt.get("n") == u.get("n") and alt.get("netto_mittel") is not None and \
+                u.get("netto_mittel") is not None and abs(alt["netto_mittel"] - u["netto_mittel"]) < 1e-12
+            zeilen += [f"Hauptzahl damals: {bericht.pz(alt.get('netto_mittel'))} bei {alt.get('n', '-')} Ereignissen, "
+                       f"heute: {bericht.pz(u.get('netto_mittel'))} bei {u.get('n', 0)} Ereignissen. "
+                       + ("**Gleich.**" if gleich else "**Nicht gleich.** Mit denselben Kursen kommt etwas anderes "
+                          "heraus, weil sich Liste, Code oder Kosten ge\u00e4ndert haben (siehe oben)."), ""]
     zeilen += ["## Alle Zahlen", "", SPALTEN_TEXT, "", _zahlen_tabelle(k["zahlen"], k["holm"]), ""]
     if k["vergleich"]:
         zeilen += ["## Familie A gegen Familie G", "",
@@ -494,17 +532,25 @@ def bericht_text(ergebnis: dict) -> str:
         zeilen += ["## Kontrolle mit den verworfenen Kandidaten (Nebenzahlen)", "",
                    f"Dieselbe Rechnung, aber mit den {kz['dazu']} verworfenen Kandidaten, die eine Familie h\u00e4tten "
                    f"(Spalte familie_wenn_gezaehlt): {', '.join(kz['ids']) or '-'}. Die Abstandsregel gilt neu "
-                   "f\u00fcr alle zusammen. Diese Zahlen entscheiden nichts.", "", SPALTEN_TEXT, "",
-                   _zahlen_tabelle(kz["zahlen"], k["holm"], vorsatz=("Kontrolle",), hauptzahl=False), "",
-                   "Gegenbeispiele:", ""] + _gegenbeispiele(kz["zahlen"], hauptzahl=False) + [""]
+                   "f\u00fcr alle zusammen. Diese Zahlen entscheiden nichts. Es stehen nur die Zeilen da, die sich "
+                   "dadurch \u00e4ndern, alle anderen sind dieselben wie oben.", ""]
+        geaendert = kontrolle_geaendert(k["zahlen"], kz["zahlen"])
+        if geaendert:
+            zeilen += [SPALTEN_TEXT, "", _zahlen_tabelle(geaendert, k["holm"], vorsatz=("Kontrolle",),
+                                                         hauptzahl=False), "",
+                       "Gegenbeispiele:", ""] + _gegenbeispiele(geaendert, hauptzahl=False) + [""]
+        else:
+            zeilen += ["Keine Zahl \u00e4ndert sich (die Kandidaten fallen unter die Abstandsregel oder haben keine "
+                       "Kurse).", ""]
     zeilen += ["## Daten", ""]
     for t, s in k["stand"].items():
         zeilen.append(f"- {t}: {s.get('zeilen')} Tage, {s.get('von')} bis {s.get('bis')}, Abdruck {s.get('abdruck')}"
                       + (f", abgerufen {s['abruf_utc']}" if s.get("abruf_utc") else ""))
     li = k.get("liste") or {}
-    zeilen += ["", f"Liste: {REGISTER.name} {li.get('register', '-')} ({len(li.get('zeilen_register') or {})} "
-               f"Zeilen), {VERWORFEN.name} {li.get('verworfen', '-')} ({len(li.get('zeilen_verworfen') or {})} "
-               f"Zeilen). Code und Pakete stehen im Laufzettel {k['kennung']}.", ""]
+    zeilen += ["", f"Liste: {li.get('datei_register', REGISTER.name)} {li.get('register', '-')} "
+               f"({len(li.get('zeilen_register') or {})} Zeilen), {li.get('datei_verworfen', VERWORFEN.name)} "
+               f"{li.get('verworfen', '-')} ({len(li.get('zeilen_verworfen') or {})} Zeilen). Code und Pakete stehen "
+               f"im Laufzettel {k['kennung']}.", ""]
     return "\n".join(zeilen)
 
 
@@ -670,7 +716,7 @@ def main(argv=None) -> int:
     datei = LAUFZETTEL_DEMO if a.demo else LAUFZETTEL
     felder = {"studie": STUDIE, "kuenstlich": bool(a.demo), "holdout_ab": HOLDOUT_AB, **liste,
               "code_studie": code_studie(), "kosten": kosten_rundreisen(), "kurse_von": a.kurse_von}
-    versuch = versuche(laufzettel.lese(datei), felder)          # vor dem eigenen Eintrag lesen
+    versuch = versuche(laufzettel.lese(datei), felder, bezug=a.kurse_von)     # vor dem eigenen Eintrag lesen
     daten = laufzettel.einfrieren(kurse, None if a.demo else ARCHIV)
     zettel = laufzettel.neu(datei, vorsatz="S", **felder, regeln={STUDIE: {"daten": daten}})
     hinweise = _ablage_hinweise(zettel, daten, bool(a.demo))
@@ -681,8 +727,11 @@ def main(argv=None) -> int:
     vorher = len(zettel.nicht_geschrieben)
     zettel.schreibe(laufzettel.ENDE, urteil=ergebnis["urteil"], bericht=ergebnis["datei"])
     if len(zettel.nicht_geschrieben) > vorher:
-        print(f"  HINWEIS: Das Ergebnis lie\u00df sich nicht in den Laufzettel schreiben "
-              f"({zettel.nicht_geschrieben[-1]}). Dieser Lauf z\u00e4hlt dort nicht als fertig.")
+        text = (f"Das Ergebnis lie\u00df sich nicht in den Laufzettel schreiben ({zettel.nicht_geschrieben[-1]}). "
+                "Der Lauf steht dort ohne Ergebnis, z\u00e4hlt aber als Versuch.")
+        print("  HINWEIS:", text)
+        with open(ergebnis["datei"], "a", encoding="utf-8") as f:
+            f.write(f"\n## Hinweis nach dem Lauf\n\n- **{text}**\n")
     print(f"\nHauptzahl: {ergebnis['urteil']['text']}.")
     print(f"Versuch: Fassung {versuch['fassung_nr']} von {versuch['versuche']}"
           + (f", ge\u00e4ndert gegen\u00fcber {versuch['vorher']}: {'; '.join(versuch['aenderungen'])}"

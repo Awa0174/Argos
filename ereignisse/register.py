@@ -58,6 +58,10 @@ MAX_FENSTER = pd.Timedelta(days=3)       # ein breiteres Nachrichtenfenster ist 
 TRENNER = ";"
 _ID = re.compile(r"[A-Za-z0-9_-]+")
 _ZEIT = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?([+-]\d{2}:\d{2}|Z)")
+_ZAHL = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)")      # z. B. -1.2 oder 0.5: Ziffern, Punkt, Minus der Tastatur
+_BOMS = ((b"\x00\x00\xfe\xff", "UTF-32"), (b"\xff\xfe\x00\x00", "UTF-32"),     # zuerst: beginnt wie UTF-16
+         (b"\xff\xfe", "UTF-16"), (b"\xfe\xff", "UTF-16"))
+_UTF8_BOM = b"\xef\xbb\xbf"
 
 
 class RegisterFehler(ValueError):
@@ -96,14 +100,23 @@ def _text(pfad: Path) -> str:
     if not pfad.is_file():
         raise RegisterFehler(f"Das Register {pfad} gibt es nicht. Es muss eine Textdatei mit ';' als Trennzeichen "
                              "sein, die erste Zeile sind die Spaltennamen.")
-    roh = pfad.read_bytes()
-    if roh.startswith((b"\xff\xfe", b"\xfe\xff")):
-        raise RegisterFehler(f"{pfad.name} ist als UTF-16 gespeichert (das macht zum Beispiel Windows PowerShell "
-                             "mit '>'). Bitte im Texteditor mit 'Speichern unter' als UTF-8 speichern.")
     try:
-        return roh.decode("utf-8-sig")
+        roh = pfad.read_bytes()
+    except OSError as fehler:
+        raise RegisterFehler(f"{pfad.name} l\u00e4sst sich nicht lesen ({type(fehler).__name__}). Ist die Datei "
+                             "gerade in einem anderen Programm offen? Dann dort schlie\u00dfen.") from None
+    for bom, name in _BOMS:
+        if roh.startswith(bom):
+            raise RegisterFehler(f"{pfad.name} ist als {name} gespeichert (das macht zum Beispiel Windows "
+                                 "PowerShell mit '>'). Bitte im Texteditor mit 'Speichern unter' als UTF-8 speichern.")
+    if b"\x00" in roh:
+        raise RegisterFehler(f"{pfad.name} enth\u00e4lt Null-Zeichen, ist also vermutlich als UTF-16 oder UTF-32 "
+                             "gespeichert. Bitte im Texteditor mit 'Speichern unter' als UTF-8 speichern.")
+    inhalt = roh[len(_UTF8_BOM):] if roh.startswith(_UTF8_BOM) else roh
+    try:
+        return inhalt.decode("utf-8")
     except UnicodeDecodeError as fehler:
-        zeile = roh[:fehler.start].count(b"\n") + 1
+        zeile = inhalt[:fehler.start].count(b"\n") + 1
         raise RegisterFehler(f"{pfad.name}, Zeile {zeile}: Die Datei ist nicht als UTF-8 gespeichert (zum Beispiel "
                              "von Excel als 'CSV'). Bitte im Texteditor mit 'Speichern unter' als UTF-8 speichern."
                              ) from None
@@ -111,12 +124,19 @@ def _text(pfad: Path) -> str:
 
 def _lesen(pfad: Path, spalten: tuple[str, ...]) -> list[dict]:
     zaehler = _Zeilenzaehler(_text(pfad))
-    leser = csv.reader(zaehler, delimiter=TRENNER)
+    # strict: Ein Anfuehrungszeichen an falscher Stelle ist ein Fehler, nicht still ein anderes Feld
+    leser = csv.reader(zaehler, delimiter=TRENNER, strict=True)
     kopf: tuple[str, ...] = ()
-    for roh_kopf in leser:
-        if any(c.strip() for c in roh_kopf):
-            kopf = tuple(c.strip() for c in roh_kopf)
-            break
+    try:
+        for roh_kopf in leser:
+            if any(c.strip() for c in roh_kopf):
+                kopf = tuple(c.strip() for c in roh_kopf)
+                break
+    except csv.Error as fehler:
+        raise RegisterFehler(f"{pfad.name}, Kopfzeile: {fehler}") from None
+    if "" in kopf:
+        raise RegisterFehler(f"{pfad.name}: Die Kopfzeile hat eine Spalte ohne Namen (ein ';' am Zeilenende oder "
+                             f"zwei hintereinander?). Erlaubt sind genau: {', '.join(spalten)}.")
     fehlen = [s for s in spalten if s not in kopf]
     zu_viel = [s for s in kopf if s not in spalten]
     doppelt = sorted({s for s in kopf if kopf.count(s) > 1})
@@ -137,9 +157,15 @@ def _lesen(pfad: Path, spalten: tuple[str, ...]) -> list[dict]:
                                  "oder zu wenig?)") from None
         if not any(f.strip() for f in felder):
             continue
+        if any("\n" in f or "\r" in f for f in felder):
+            # Eine Zeile je Ereignis: Ein Feld ueber mehrere Zeilen ist fast immer ein vergessenes Anfuehrungszeichen,
+            # das sonst still die folgenden Ereignisse verschluckt
+            raise RegisterFehler(f"{pfad.name}, Zeile {nummer}: Ein Feld geht \u00fcber das Zeilenende hinaus. "
+                                 "Fehlt ein schlie\u00dfendes Anf\u00fchrungszeichen? Jedes Ereignis steht in "
+                                 "genau einer Zeile.")
         if len(felder) > len(kopf):            # mehr Felder als Spalten: ein ';' zu viel im Text
-            raise RegisterFehler(f"{pfad.name}, Zeile {nummer}: mehr Felder als Spalten (ein ';' im Text? "
-                                 "Dann das Feld in Anfuehrungszeichen setzen).")
+            raise RegisterFehler(f"{pfad.name}, Zeile {nummer}: mehr Felder als Spalten (ein ';' im Text oder am "
+                                 "Zeilenende? Ein ';' im Text muss in Anfuehrungszeichen stehen).")
         felder = felder + [""] * (len(kopf) - len(felder))
         werte = {k: v.strip() for k, v in zip(kopf, felder)}
         werte["_zeile"] = nummer
@@ -168,14 +194,14 @@ def _pruefe_zeile(w: dict, familien: set[str], name: str, verworfen: bool) -> li
             f.append(f"{ort}: bekannt_bis liegt vor bekannt_ab")
         elif bis - ab > MAX_FENSTER:
             f.append(f"{ort}: das Zeitfenster ist laenger als {MAX_FENSTER.days} Tage (Tippfehler?)")
-        for t in (ab, bis):
-            if not kalender.ERSTES_JAHR <= t.year <= kalender.LETZTES_JAHR:
-                f.append(f"{ort}: {t.date()} liegt ausserhalb des Boersenkalenders")
-    if w.get("menge"):
-        try:
-            float(w["menge"])
-        except ValueError:
-            f.append(f"{ort}: menge {w['menge']!r} ist keine Zahl (Dezimalpunkt, nicht Komma)")
+        try:                                   # Bezugstag und Einstieg muessen im Kalender liegen (New Yorker Zeit)
+            kalender.bezugstag(ab)
+            kalender.erster_handel(bis)
+        except ValueError as fehler:
+            f.append(f"{ort}: {fehler}")
+    if w.get("menge") and not _ZAHL.fullmatch(w["menge"]):
+        f.append(f"{ort}: menge {w['menge']!r} ist keine Zahl. Erlaubt sind Ziffern, ein Dezimalpunkt (kein Komma) "
+                 "und davor ein Minus von der Tastatur, z. B. -1.2")
     for s in ("quelle", "quelle2"):
         if w.get(s) and not re.match(r"https?://", w[s]):
             f.append(f"{ort}: {s} muss eine Adresse im Netz sein (beginnt mit http)")
@@ -216,7 +242,7 @@ def lade(pfad: str | Path, familien, verworfen: bool = False) -> pd.DataFrame:
     tab = pd.DataFrame(zeilen, columns=spalten)
     for s in ("bekannt_ab", "bekannt_bis"):
         tab[s] = [pd.Timestamp(x) for x in tab[s]]
-    tab["menge"] = pd.to_numeric(tab["menge"].replace("", None), errors="coerce")
+    tab["menge"] = pd.Series([float(x) if x else float("nan") for x in tab["menge"]], index=tab.index, dtype=float)
     return tab.sort_values(["bekannt_bis", "id"], key=lambda s: s.map(_sortier)).reset_index(drop=True)
 
 

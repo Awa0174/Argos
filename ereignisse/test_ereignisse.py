@@ -62,6 +62,9 @@ class TestKalender(unittest.TestCase):
         self.assertEqual(kalender.schlusszeit("1991-12-24"), dt.time(14, 0))
         self.assertEqual(kalender.schlusszeit("1991-11-29"), dt.time(16, 0))       # Black Friday erst ab 1992
         self.assertEqual(kalender.annahmeschluss("2003-12-26").strftime("%H:%M"), "12:50")
+        # Vor 1993 schlossen verkuerzte Tage um 14:00, die Annahme gilt trotzdem bis 12:50 (HYPOTHESEN.md)
+        self.assertEqual(kalender.annahmeschluss("1992-11-27").strftime("%H:%M"), "12:50")
+        self.assertEqual(kalender.erster_handel(ny("1992-12-24 12:36")), (pd.Timestamp("1992-12-28"), "eroeffnung"))
         with self.assertRaises(ValueError):
             kalender.schlusszeit("2018-12-25")
 
@@ -175,12 +178,57 @@ class TestRegister(unittest.TestCase):
         gut = ";".join(zeile(id="A1").values())
         mehrzeilig = ";".join(f'"{v}\nweiter"' if k == "begruendung" else v for k, v in zeile(id="A2").items())
         schlecht = ";".join(zeile(id="A3", konsens="ja").values())
-        # Zeile 1 Kopf, 2 gut, 3 und 4 leer, 5 und 6 ein Eintrag mit Zeilenumbruch, 7 der fehlerhafte Eintrag
+        # Zeile 1 Kopf, 2 gut, 3 und 4 leer, 5 der fehlerhafte Eintrag
+        pfad.write_text("\n".join([";".join(register.SPALTEN), gut, "", "", schlecht]) + "\n", encoding="utf-8")
+        with self.assertRaises(register.RegisterFehler) as ctx:
+            register.lade(pfad, {"A"})
+        self.assertIn("Zeile 5: konsens", str(ctx.exception))
+        # Ein Feld ueber zwei Zeilen (Zeile 5 und 6) ist ein Fehler, gemeldet in der Zeile, in der es beginnt
         pfad.write_text("\n".join([";".join(register.SPALTEN), gut, "", "", mehrzeilig, schlecht]) + "\n",
                         encoding="utf-8")
         with self.assertRaises(register.RegisterFehler) as ctx:
             register.lade(pfad, {"A"})
-        self.assertIn("Zeile 7: konsens", str(ctx.exception))
+        self.assertIn("Zeile 5: Ein Feld geht", str(ctx.exception))
+
+    def test_vergessenes_anfuehrungszeichen_verschluckt_nichts(self):
+        """Ohne schliessendes Anfuehrungszeichen las der Leser frueher bis zum naechsten weiter: Die Ereignisse
+        dazwischen verschwanden still, und das erste bekam die Zeiten eines spaeteren."""
+        pfad = self.ordner / "r.csv"
+        zeilen = [";".join(zeile(id="A1", titel='"Wiener Beschluss').values()),
+                  ";".join(zeile(id="A2", bekannt_ab="2017-11-30T13:00+01:00",
+                                 bekannt_bis="2017-11-30T15:00+01:00").values()),
+                  ";".join(zeile(id="A3", titel='"Wien+" Kuerzung', bekannt_ab="2018-12-07T12:00+01:00",
+                                 bekannt_bis="2018-12-07T14:00+01:00").values())]
+        pfad.write_text("\n".join([";".join(register.SPALTEN)] + zeilen) + "\n", encoding="utf-8")
+        with self.assertRaises(register.RegisterFehler) as ctx:
+            register.lade(pfad, {"A"})
+        self.assertIn("Zeile 2", str(ctx.exception))
+
+    def test_kleinigkeiten_mit_klarer_meldung(self):
+        pfad = self.ordner / "r.csv"
+        kopf = ";".join(register.SPALTEN)
+        gut = ";".join(zeile().values())
+        faelle = [
+            ((kopf + ";\n" + gut + "\n").encode("utf-8"), "ohne Namen"),
+            ((kopf + "\n" + gut + "\n").encode("utf-32"), "UTF-32"),
+            ((kopf + "\n" + gut + "\n").encode("utf-16-le"), "Null-Zeichen"),
+            (b"\xef\xbb\xbf" + (kopf + "\n" + gut + "\n").encode("utf-8") + b"x;\n\xd6", "Zeile 4:"),
+        ]
+        for inhalt, wort in faelle:
+            pfad.write_bytes(inhalt)
+            with self.assertRaises(register.RegisterFehler) as ctx:
+                register.lade(pfad, {"A"})
+            self.assertIn(wort, str(ctx.exception))
+        for menge in ("-inf", "1_000", "\u22121.2", "nan", "-1,2"):
+            self.assertIn("keine Zahl", self.fehler([zeile(menge=menge)]), menge)
+        # Am Rand des Kalenders: in New York noch 1989
+        self.assertIn("1990 bis 2035", self.fehler([zeile(bekannt_ab="1990-01-01T03:00+08:00",
+                                                          bekannt_bis="1990-01-01T06:00+08:00")]))
+        schreibe(pfad, [zeile()])
+        with mock.patch.object(Path, "read_bytes", side_effect=PermissionError("gesperrt")):
+            with self.assertRaises(register.RegisterFehler) as ctx:
+                register.lade(pfad, {"A"})
+        self.assertIn("anderen Programm offen", str(ctx.exception))
 
     def test_falsche_kodierung_und_fehlende_datei(self):
         pfad = self.ordner / "r.csv"
@@ -385,13 +433,13 @@ class TestOelStudie(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             tage = kalender.handelstage("2001-01-01", "2023-12-31")
-            zeilen = []
             zeilen = register_zeilen(tage[::120])
+            mitte = tage[120 * 8 + 60].date()         # ein verworfener Kandidat genau zwischen zwei Ereignissen
             zeilen.append(zeile(id=o.FALL_ID, familie="F", bekannt_ab="2022-02-24T05:00+02:00",
                                 bekannt_bis="2022-02-24T06:00+02:00", menge=""))
             reg = schreibe(d / "reg.csv", zeilen)
-            verw = schreibe(d / "verw.csv", [{**zeile(id="V1", familie="unklar", bekannt_ab="2009-03-02T10:00Z",
-                                                      bekannt_bis="2009-03-02T11:00Z"), "familie_wenn_gezaehlt": "A"}],
+            verw = schreibe(d / "verw.csv", [{**zeile(id="V1", familie="unklar", bekannt_ab=f"{mitte}T10:00Z",
+                                                      bekannt_bis=f"{mitte}T11:00Z"), "familie_wenn_gezaehlt": "A"}],
                             register.SPALTEN_VERWORFEN)
             with mock.patch.object(o, "LAUFZETTEL_DEMO", d / "lz.jsonl"):
                 rc = o.main(["--demo", "--register", str(reg), "--verworfen", str(verw), "--ausgabe", str(d / "aus")])
@@ -418,11 +466,13 @@ class TestOelStudie(unittest.TestCase):
             # Holm ueber ALLE Nebenzahlen: auch A gegen G und die Kontrolle
             schluessel = set(daten["holm"])
             self.assertTrue(any(k.startswith("A-G|") for k in schluessel))
-            self.assertTrue(any(k.startswith("Kontrolle|") for k in schluessel))
+            self.assertTrue(any(k.startswith("Kontrolle|A|") for k in schluessel))
+            # Zeilen, an denen der verworfene Kandidat nichts aendert (Familie G), zaehlen nicht doppelt
+            self.assertFalse(any(k.startswith("Kontrolle|G|") for k in schluessel))
             self.assertNotIn("A|XLE|handelbar_5", schluessel)
             mit_n = sum(1 for z in daten["zahlen"] if z.get("n"))
-            self.assertEqual(len(schluessel), mit_n - 1 + len(daten["vergleich"]) +
-                             sum(1 for z in daten["kontrolle"]["zahlen"] if z.get("n")))
+            geaendert = o.kontrolle_geaendert(daten["zahlen"], daten["kontrolle"]["zahlen"])
+            self.assertEqual(len(schluessel), mit_n - 1 + len(daten["vergleich"]) + len(geaendert))
             self.assertIn("A: Mittel / Median", md)
             self.assertIn("Gegenbeispiele je Familie stehen oben", md)
             haupt = next(x for x in daten["zahlen"] if (x["familie"], x["fonds"], x["groesse"]) == o.HAUPT_SCHLUESSEL)
@@ -458,8 +508,8 @@ class TestOelStudie(unittest.TestCase):
             zweiter = (d / "aus" / f"oel_{laeufe[1]}.md").read_text(encoding="utf-8")
             self.assertIn("Fassung 2 von 2", zweiter)
             self.assertIn(f"Gegen\u00fcber Lauf {laeufe[0]}", zweiter)
-            self.assertIn("oel_register.csv, neu: NEU", zweiter)
-            self.assertIn(f"oel_register.csv, weggefallen: P{len(tage) - 1}", zweiter)
+            self.assertIn("reg.csv, neu: NEU", zweiter)
+            self.assertIn(f"reg.csv, weggefallen: P{len(tage) - 1}", zweiter)
             # Nachrechnen mit den eingefrorenen Kursen des zweiten Laufs: gleiche Zahlen, gleiche Fassung
             rc3, text3 = self.lauf_echt(o, d, reg, verw, "--kurse-von", laeufe[1])
             self.assertEqual(rc3, 0, text3)
@@ -468,8 +518,35 @@ class TestOelStudie(unittest.TestCase):
             j3 = json.loads((d / "aus" / f"oel_{laeufe[2]}.json").read_text(encoding="utf-8"))
             self.assertEqual(j2["zahlen"], j3["zahlen"])
             self.assertEqual(j3["versuch"]["fassung_nr"], 2)
-            self.assertIn(f"Nachgerechnet mit den eingefrorenen Kursen aus Lauf {laeufe[1]}",
-                          (d / "aus" / f"oel_{laeufe[2]}.md").read_text(encoding="utf-8"))
+            dritter = (d / "aus" / f"oel_{laeufe[2]}.md").read_text(encoding="utf-8")
+            self.assertIn(f"Nachgerechnet mit den eingefrorenen Kursen aus Lauf {laeufe[1]}", dritter)
+            self.assertIn(f"Gegen\u00fcber Lauf {laeufe[1]}", dritter)
+            self.assertIn("**Gleich.**", dritter)
+            # Lauf 1 mit der Liste von heute nachrechnen: verglichen wird mit Lauf 1, und es kommt etwas anderes heraus
+            rc4, text4 = self.lauf_echt(o, d, reg, verw, "--kurse-von", laeufe[0])
+            self.assertEqual(rc4, 0, text4)
+            laeufe = list(laufzettel.lese(d / "lz.jsonl"))
+            vierter = (d / "aus" / f"oel_{laeufe[3]}.md").read_text(encoding="utf-8")
+            self.assertIn(f"Gegen\u00fcber Lauf {laeufe[0]}", vierter)
+            self.assertIn("reg.csv, neu: NEU", vierter)
+            self.assertIn("**Nicht gleich.**", vierter)
+
+    def test_versuche_zaehlt_auch_laeufe_ohne_ergebnis_und_alte_eintraege(self):
+        from ereignisse import oel_studie as o
+        jetzt = {"register": "r2", "verworfen": "leer", "code_studie": "c", "kosten": 0.0052,
+                 "zeilen_register": {"A": "1"}, "zeilen_verworfen": {}, "datei_register": "oel_register.csv",
+                 "datei_verworfen": "oel_verworfen.csv"}
+        alt = {"lauf_id": "S1", "zeit": "2026-11-21T23:30:00+00:00", "studie": o.STUDIE, "register": "alt"}
+        ohne_ende = {**jetzt, "lauf_id": "S2", "zeit": "2026-11-22T01:00:00+00:00", "studie": o.STUDIE,
+                     "register": "r1", "zeilen_register": {"A": "0"}}
+        v = o.versuche({"S1": {"start": alt, "ende": {"urteil": {}}}, "S2": {"start": ohne_ende, "ende": None}}, jetzt)
+        self.assertEqual((v["fassung_nr"], v["versuche"]), (3, 3))
+        self.assertEqual(v["vorher"], "S2")
+        self.assertFalse(v["vorher_fertig"])
+        self.assertEqual(v["aenderungen"], ["oel_register.csv, ge\u00e4ndert: A"])
+        v1 = o.versuche({"S1": {"start": alt, "ende": {"urteil": {}}}}, jetzt, bezug="S1")
+        self.assertTrue(all("nicht" in a for a in v1["aenderungen"]), v1["aenderungen"])
+        self.assertFalse(any("Kosten ge\u00e4ndert" in a for a in v1["aenderungen"]))
 
     def test_laufzettel_nicht_schreibbar_steht_im_bericht(self):
         from ereignisse import oel_studie as o
