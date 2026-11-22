@@ -879,11 +879,60 @@ class TestPaperTrading(unittest.TestCase):
         puffer = io.StringIO()
         with contextlib.redirect_stdout(puffer):
             pt.orderfehler_zuruecksetzen()
-        self.assertIn("Orderfehler in Folge: 3 -> 0.", puffer.getvalue())
+        self.assertIn("Orderfehler in Folge: 3 -> 0. Die Kaufsperre nach Orderfehlern ist damit aufgehoben.",
+                      puffer.getvalue())
+        self.assertNotIn("ACHTUNG", puffer.getvalue())
         pt.mt5 = f = FakeMT5(trend=+1)
         aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 23))
         self.assertEqual([a["aktion"] for a in aktionen], ["KAUF"])
         self.assertEqual(self._zustand()["orderfehler_in_folge"], 0)
+
+    def test_orderfehler_zuruecksetzen_sagt_dass_kaufsperre_txt_und_notaus_bleiben(self):
+        """Fund der Gegenpruefung vom 22.11.2026: Die Meldung 'Eine Kaufsperre ist damit aufgehoben' stimmte nicht,
+        wenn zugleich KAUFSPERRE.txt lag. Jetzt nennt sie genau, welche Sperre endet und welche bleibt."""
+        pt.ZUSTAND.write_text(json.dumps({"offen": [], "ausgestoppt": [], "orderfehler_in_folge": 3}),
+                              encoding="utf-8")
+        (pt.ORDNER / "KAUFSPERRE.txt").write_text("2026-11-21 21:00  Strategy Decay: Probe\n", encoding="utf-8")
+        (pt.ORDNER / "NOTAUS.txt").write_text("von Hand", encoding="utf-8")
+        puffer = io.StringIO()
+        with contextlib.redirect_stdout(puffer):
+            pt.orderfehler_zuruecksetzen()
+        text = puffer.getvalue()
+        self.assertIn("Die Kaufsperre nach Orderfehlern ist damit aufgehoben.", text)
+        self.assertIn("ACHTUNG: KAUFSPERRE.txt liegt noch im Ordner. Diese Kaufsperre aus einem Alarm gilt weiter", text)
+        self.assertIn("ACHTUNG: NOTAUS.txt liegt noch im Ordner.", text)
+        self.assertTrue((pt.ORDNER / "KAUFSPERRE.txt").exists())             # beide Dateien bleiben liegen
+        self.assertTrue((pt.ORDNER / "NOTAUS.txt").exists())
+        self.assertEqual(self._zustand()["orderfehler_in_folge"], 0)
+
+    def test_notaus_und_kaufsperre_zugleich_nennt_beide(self):
+        """Fund der Gegenpruefung vom 22.11.2026: Lagen NOTAUS.txt und KAUFSPERRE.txt zugleich, nannten Ausgabe,
+        Abendbericht und Oberflaeche nur den Notaus. Wer NOTAUS.txt loeschte, erfuhr erst am naechsten Abend,
+        dass die Kaufsperre noch gilt."""
+        (pt.ORDNER / "NOTAUS.txt").write_text("von Hand", encoding="utf-8")
+        (pt.ORDNER / "KAUFSPERRE.txt").write_text("2026-11-21 21:00  Strategy Decay: Probe\n", encoding="utf-8")
+        self.regeln(True)
+        pt.mt5 = f = FakeMT5(trend=+1)
+        _, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertEqual(f.gesendet, [])
+        self.assertIn("NOTAUS ist aktiv", text)
+        self.assertIn("Ausserdem gilt die KAUFSPERRE: KAUFSPERRE.txt vorhanden (2026-11-21 21:00  Strategy Decay: "
+                      "Probe).", text)
+        self.assertIn("Sie bleibt, wenn du NOTAUS.txt loeschst", text)
+        self.assertNotIn("Schliessen und Stops setzen geht weiter", text)    # stimmt nicht, solange der Notaus gilt
+        ende = self._buch()[-1]
+        self.assertTrue(ende["notaus"] and ende["kaufsperre"])
+        bericht = (pt.ORDNER / "abendbericht.txt").read_text(encoding="utf-8")
+        self.assertIn("ACHTUNG: NOTAUS ist aktiv", bericht)
+        self.assertIn("ACHTUNG: Ausserdem ist die KAUFSPERRE aktiv: KAUFSPERRE.txt vorhanden", bericht)
+        # Nur noch die Kaufsperre: Ausgabe und Bericht wie sonst
+        (pt.ORDNER / "NOTAUS.txt").unlink()
+        pt.mt5 = f = FakeMT5(trend=+1)
+        aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 20))
+        self.assertEqual(([a["aktion"] for a in aktionen], f.gesendet), (["KEIN KAUF"], []))
+        self.assertIn("KAUFSPERRE: KAUFSPERRE.txt vorhanden", text)
+        self.assertNotIn("Ausserdem", text)
+        self.assertIn("ACHTUNG: KAUFSPERRE ist aktiv", (pt.ORDNER / "abendbericht.txt").read_text(encoding="utf-8"))
 
     def test_kaufsperre_laesst_schliessen_und_stops_zu_und_endet_mit_einer_bestaetigten_order(self):
         pt.ZUSTAND.write_text(json.dumps({"offen": ["US500"], "ausgestoppt": [], "orderfehler_in_folge": 3}),
@@ -1024,6 +1073,28 @@ class TestPaperTrading(unittest.TestCase):
             pt.probeorder("US500")
         self.assertEqual((f.gesendet, g.gesendet, h.gesendet), ([], [], []))
 
+    def test_probeorder_kauft_nicht_solange_kaufsperre_txt_liegt(self):
+        """Fund der Gegenpruefung vom 22.11.2026: Frueher schrieb ein Alarm NOTAUS.txt, und die Probe ging nicht
+        hinaus. Mit der Kaufsperre haette sie trotzdem gekauft. Jetzt bricht sie vor dem Kauf ab und sagt warum."""
+        (pt.ORDNER / "KAUFSPERRE.txt").write_text("2026-11-21 21:00  Strategy Decay: Probe\n", encoding="utf-8")
+        pt.mt5 = f = FakeMT5(trend=+1)
+        puffer = io.StringIO()
+        with contextlib.redirect_stdout(puffer):
+            self.assertFalse(pt.probeorder("US500"))
+        self.assertEqual(f.gesendet, [])
+        self.assertIn("Abbruch, es wurde nichts gesendet: die Kaufsperre gilt (KAUFSPERRE.txt vorhanden (2026-11-21 "
+                      "21:00  Strategy Decay: Probe)), die Probe kauft nicht.", puffer.getvalue())
+        ende = self._buch()[-1]
+        self.assertEqual(ende["art"], "LAUF_ENDE")
+        self.assertTrue(ende["kaufsperre"])
+        self.assertTrue((pt.ORDNER / "KAUFSPERRE.txt").exists())
+        # Ohne die Datei laeuft die Probe wie immer
+        (pt.ORDNER / "KAUFSPERRE.txt").unlink()
+        pt.mt5 = f = FakeMT5(trend=+1)
+        with contextlib.redirect_stdout(puffer):
+            self.assertTrue(pt.probeorder("US500"))
+        self.assertEqual(len(f.gesendet), 3)
+
     # ---- Verfalls-Check im Abendlauf (Fahrplan vom 21.11.2026, Schritt 2). Bis dahin gab es keinen Test,
     #      der den Check im Abendlauf ueberhaupt erreichte: Er rechnet erst ab 60 Paper-Tagen.
     def _konto_mit_tagen(self, tage=70, bis=dt.date(2026, 11, 18)):
@@ -1046,13 +1117,16 @@ class TestPaperTrading(unittest.TestCase):
         _, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
         self.assertIn("20: NICHT PRUEFBAR: Die Vorlage hat im Vergleichszeitraum keinen positiven Mittelwert", text)
         self.assertFalse((pt.ORDNER / "NOTAUS.txt").exists())
+        self.assertFalse((pt.ORDNER / "KAUFSPERRE.txt").exists())
         self.assertEqual(len(f.gesendet), 1)                                  # der Kauf des Abends ging hinaus
         pruefung, = self._pruefung()
         self.assertEqual((pruefung["name"], pruefung["status"], pruefung["paper_tage"]), ("verfall", "nicht_pruefbar",
                                                                                            70))
         self.assertFalse(self._buch()[-1]["notaus"])
+        self.assertFalse(self._buch()[-1]["kaufsperre"])
         bericht = (pt.ORDNER / "abendbericht.txt").read_text(encoding="utf-8")
         self.assertIn("Verfalls-Check: nicht pruefbar (Die Vorlage hat", bericht)
+        self.assertNotIn("KAUFSPERRE", bericht)
         self.assertIn("HINWEIS: Verfalls-Check: nicht pruefbar", bericht)
 
     def test_verfalls_check_mit_sehr_guter_vorlage_bricht_den_lauf_nicht_ab(self):
@@ -1079,6 +1153,8 @@ class TestPaperTrading(unittest.TestCase):
         self.assertEqual((pruefung["status"], pruefung["text"]), ("fehler", "ZeroDivisionError: Probe"))
         self.assertEqual(self._buch()[-1]["art"], "LAUF_ENDE")
         self.assertFalse((pt.ORDNER / "NOTAUS.txt").exists())
+        self.assertFalse((pt.ORDNER / "KAUFSPERRE.txt").exists())            # ein Rechenfehler ist kein Alarm
+        self.assertFalse(self._buch()[-1]["kaufsperre"])
         self.assertIn("ACHTUNG: Verfalls-Check: Die Rechnung brach mit einem Fehler ab (ZeroDivisionError: Probe)",
                       (pt.ORDNER / "abendbericht.txt").read_text(encoding="utf-8"))
 
@@ -1151,7 +1227,7 @@ class TestPaperTrading(unittest.TestCase):
         echt = pt.v.verfall_an_risiko_melden
 
         def melden(ergebnis, risiko):                # die Datei laesst sich gerade nicht schreiben
-            with mock.patch.object(Path, "write_text", side_effect=PermissionError("gesperrt")):
+            with mock.patch.object(Path, "open", side_effect=PermissionError("gesperrt")):
                 return echt(ergebnis, risiko)
         with mock.patch.object(pt.v, "verfall_pruefen", return_value=self._alarm()), \
                 mock.patch.object(pt.v, "verfall_an_risiko_melden", side_effect=melden):

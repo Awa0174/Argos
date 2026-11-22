@@ -209,11 +209,16 @@ def auffaelligkeiten(b: dict) -> list[dict]:
                  b["belege"]["ende"])
         if ende.get("notaus"):
             fund("ACHTUNG", f"NOTAUS ist aktiv: {ende.get('notaus_grund')}", b["belege"]["ende"])
-        elif ende.get("kaufsperre"):
+        if ende.get("kaufsperre"):
             grund = ende.get("kaufsperre_grund") or (f"{ende['orderfehler_in_folge']} Orderfehler in Folge"
                                                       if ende.get("orderfehler_in_folge") else "Grund nicht vermerkt")
-            fund("ACHTUNG", f"KAUFSPERRE ist aktiv: {grund}. Es wird nichts Neues gekauft, Schliessen und Stops gehen "
-                 "weiter.", b["belege"]["ende"])
+            if ende.get("notaus"):                   # beide zugleich: die Kaufsperre bleibt nach dem Notaus
+                fund("ACHTUNG", f"Ausserdem ist die KAUFSPERRE aktiv: {grund}. Sie bleibt, wenn NOTAUS.txt geloescht "
+                     "wird: Dann wird weiter nichts Neues gekauft, Schliessen und Stops gehen wieder.",
+                     b["belege"]["ende"])
+            else:
+                fund("ACHTUNG", f"KAUFSPERRE ist aktiv: {grund}. Es wird nichts Neues gekauft, Schliessen und Stops "
+                     "gehen weiter.", b["belege"]["ende"])
         if ende.get("kaufsperre_nicht_gespeichert"):
             fund("ACHTUNG", f"KAUFSPERRE.txt liess sich nicht schreiben ({ende['kaufsperre_nicht_gespeichert']}).",
                  b["belege"]["ende"])

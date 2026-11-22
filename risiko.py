@@ -282,17 +282,22 @@ class RisikoManager:
     def kaufsperre_ausloesen(self, grund: str):
         """Kaufsperre aus einem Alarm: ab jetzt wird nichts Neues gekauft. Schliessen und Stops setzen bleibt
         erlaubt, denn das macht das Risiko kleiner (anders als der Notaus). Mit kaufsperre_datei bleibt die Sperre
-        auch fuer die naechsten Laeufe, bis die Datei geloescht wird.
+        auch fuer die naechsten Laeufe, bis die Datei geloescht wird. Jeder neue Grund kommt als eigene Zeile
+        dazu, ein frueherer Grund in der Datei bleibt stehen.
         Laesst sich die Datei nicht schreiben, gilt die Sperre trotzdem in diesem Lauf. Der Fehler wird nicht
         weitergereicht (er wuerde sonst den Lauf mitten im Handeln abbrechen), sondern steht in
         alarm_nicht_gespeichert und im Protokoll."""
-        if not self.alarm_sperre:
-            self._log(f"KAUFSPERRE: {grund}. Es wird nichts Neues gekauft, Schliessen und Stops gehen weiter.")
+        vorher = self.ist_alarm_sperre()                    # liest auch eine Sperre aus einem frueheren Lauf
+        if vorher and grund in self.alarm_grund:
+            return                                          # derselbe Grund steht schon da
+        self._log(f"KAUFSPERRE{' (weiterer Grund)' if vorher else ''}: {grund}. Es wird nichts Neues gekauft, "
+                  "Schliessen und Stops gehen weiter.")
         self.alarm_sperre = True
-        self.alarm_grund = grund
+        self.alarm_grund = f"{self.alarm_grund}; {grund}" if vorher and self.alarm_grund else grund
         if self.kaufsperre_datei:
-            try:
-                self.kaufsperre_datei.write_text(f"{dt.datetime.now():%Y-%m-%d %H:%M}  {grund}\n", encoding="utf-8")
+            try:                                            # anhaengen: ein frueherer Grund bleibt lesbar
+                with self.kaufsperre_datei.open("a", encoding="utf-8") as datei:
+                    datei.write(f"{dt.datetime.now():%Y-%m-%d %H:%M}  {grund}\n")
                 self.alarm_nicht_gespeichert = ""
             except OSError as fehler:
                 self.alarm_nicht_gespeichert = f"{type(fehler).__name__}: {fehler}"
@@ -306,10 +311,13 @@ class RisikoManager:
         if self.kaufsperre_datei and self.kaufsperre_datei.exists() and not self.alarm_sperre:
             self.alarm_sperre = True
             try:
-                text = self.kaufsperre_datei.read_text(encoding="utf-8").strip()
+                zeilen = [z.strip() for z in self.kaufsperre_datei.read_text(encoding="utf-8").splitlines()
+                          if z.strip()]
             except (OSError, UnicodeDecodeError):
-                text = ""
-            self.alarm_grund = (f"KAUFSPERRE.txt vorhanden ({text[:200]})" if text else
+                zeilen = []
+            text = (zeilen[-1][:200] if len(zeilen) == 1 else
+                    f"{len(zeilen)} Eintraege, zuletzt: {zeilen[-1][:200]}" if zeilen else "")
+            self.alarm_grund = (f"KAUFSPERRE.txt vorhanden ({text})" if text else
                                 "KAUFSPERRE.txt vorhanden (aus frueherem Lauf oder von Hand)")
             self._log(f"KAUFSPERRE: {self.alarm_grund}")
         return self.alarm_sperre
@@ -329,7 +337,7 @@ class RisikoManager:
         Kaufsperre, NICHT der Notaus: Der Notaus wuerde auch das Schliessen und das Setzen eines Stops verbieten."""
         self.fehler_in_folge += 1
         self._log(f"Technischer Fehler {self.fehler_in_folge}/{self.e.max_fehler_in_folge}: {grund}")
-        if self.fehler_in_folge >= self.e.max_fehler_in_folge:
+        if self.fehler_in_folge == self.e.max_fehler_in_folge:   # einmal je Serie, nicht bei jedem weiteren
             self.kaufsperre_ausloesen(f"{self.fehler_in_folge} technische Fehler in Folge, zuletzt: {grund}")
 
     def erfolg_melden(self):

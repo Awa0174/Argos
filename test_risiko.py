@@ -197,7 +197,7 @@ class TestRisiko(unittest.TestCase):
         with tempfile.TemporaryDirectory() as ordner:
             sperre = Path(ordner) / "KAUFSPERRE.txt"
             rm = RisikoManager(kaufsperre_datei=sperre)
-            with mock.patch.object(Path, "write_text", side_effect=PermissionError("gesperrt")):
+            with mock.patch.object(Path, "open", side_effect=PermissionError("gesperrt")):
                 for _ in range(3):
                     self.assertFalse(rm.pruefe_kurs("SPY", -1.0))
             self.assertTrue(rm.kaufsperre)
@@ -211,6 +211,31 @@ class TestRisiko(unittest.TestCase):
             self.assertTrue(rm2.alarm_nicht_gespeichert)
             self.assertTrue(any("was unter dem Namen schon liegt, sperrt weiter" in z for z in rm2.protokoll))
             self.assertTrue(RisikoManager(kaufsperre_datei=sperre).kaufsperre)
+
+    def test_10_neuer_alarm_haengt_seinen_grund_an(self):
+        """Ein zweiter Alarm ueberschreibt den ersten Grund nicht (Fund der Gegenpruefung vom 22.11.2026): Er kommt
+        als eigene Zeile in KAUFSPERRE.txt und steht im Protokoll. Derselbe Grund kommt nicht zweimal."""
+        with tempfile.TemporaryDirectory() as ordner:
+            sperre = Path(ordner) / "KAUFSPERRE.txt"
+            sperre.write_text("2026-11-20 21:00  Strategy Decay: erster Alarm\n", encoding="utf-8")
+            rm = RisikoManager(kaufsperre_datei=sperre)
+            rm.kaufsperre_ausloesen("Strategy Decay: zweiter Alarm")
+            rm.kaufsperre_ausloesen("Strategy Decay: zweiter Alarm")       # gleicher Grund, keine neue Zeile
+            zeilen = sperre.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(zeilen), 2)
+            self.assertIn("erster Alarm", zeilen[0])
+            self.assertIn("zweiter Alarm", zeilen[1])
+            self.assertIn("erster Alarm", rm.kaufsperre_grund)
+            self.assertIn("zweiter Alarm", rm.kaufsperre_grund)
+            self.assertEqual(sum("KAUFSPERRE (weiterer Grund): Strategy Decay: zweiter Alarm" in z
+                                 for z in rm.protokoll), 1)
+            neu = RisikoManager(kaufsperre_datei=sperre)                    # naechster Lauf: zuletzt der neue Grund
+            self.assertIn("2 Eintraege, zuletzt: ", neu.kaufsperre_grund)
+            self.assertIn("zweiter Alarm", neu.kaufsperre_grund)
+            for _ in range(5):                                             # Fehler 4 und 5 schreiben nichts dazu
+                neu.pruefe_kurs("SPY", -1.0)
+            self.assertEqual(len(sperre.read_text(encoding="utf-8").splitlines()), 3)
+            self.assertEqual(sum("weiterer Grund): 3 technische Fehler" in z for z in neu.protokoll), 1)
 
     def test_10_beide_kaufsperren_zusammen(self):
         """Endet die Serie der Orderfehler, gilt eine Kaufsperre aus einem Alarm weiter, und das Protokoll sagt es."""

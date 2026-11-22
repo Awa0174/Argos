@@ -1659,6 +1659,7 @@ class TestVerfall(unittest.TestCase):         # 20
             rm = RisikoManager()
             v.verfall_an_risiko_melden(e, rm)
             self.assertFalse(rm.ist_notaus())
+            self.assertFalse(rm.kaufsperre)                     # und seit 22.11.2026 auch keine Kaufsperre
         self.assertTrue(str(e).startswith("NICHT PRUEFBAR: "))
 
     def test_sehr_gute_vorlage_bricht_nicht_mit_rechenfehler_ab(self):
