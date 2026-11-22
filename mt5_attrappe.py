@@ -90,7 +90,7 @@ class FakeMT5:
     def copy_rates_from_pos(self, s, tf, start, n):
         """Wie MT5: Position 0 ist die laufende Kerze, start zaehlt von dort zurueck."""
         alle = np.concatenate([self.rates, self.laufend])
-        ende = len(alle) - start
+        ende = max(0, len(alle) - start)                  # weiter zurueck als die Geschichte: nichts
         return alle[max(0, ende - n):ende]
     def symbol_info(self, s):
         # 1 Lot = 1 x Index, 1 Punkt Bewegung = 1 EUR
