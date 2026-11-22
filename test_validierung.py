@@ -18,7 +18,7 @@ import tempfile
 import textwrap
 import unittest
 import zoneinfo
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import numpy as np
 import pandas as pd
@@ -642,6 +642,34 @@ class TestMelder(unittest.TestCase):
                     f.write("x")
             self.assertEqual(gelesen, [str(datei)] * 3)
             self.assertIs(open, echt)
+
+    def test_dateien_beobachten_zaehlt_systemdateien_auf_jedem_rechner_nicht(self):
+        # Fund vom Laptop (22.11.2026): pandas ab 3.1 sucht beim ersten read_csv nach /sys/fs/cgroup/cpu.max.
+        # Unter Windows fehlt die Datei, Python meldet den Versuch trotzdem, und dort zaehlte er als Lesen der Regel.
+        # So fragt pandas: open() ohne vorher nachzusehen, ob es die Datei gibt
+        pfade = ("/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/cpu/cpu.cfs_quota_us",
+                 "/sys/fs/cgroup/cpu/cpu.cfs_period_us", "/proc/cpuinfo")
+        with tempfile.TemporaryDirectory() as ordner:
+            datei = Path(ordner) / "merkmal.csv"
+            datei.write_text("1.0\n")
+            with v.dateien_beobachten() as gelesen:
+                for pfad in pfade:
+                    try:
+                        with open(pfad, encoding="utf-8") as f:
+                            f.read()
+                    except (OSError, ValueError):
+                        pass
+                datei.read_text()                                    # das eigene Merkmal zaehlt weiter
+            self.assertEqual(gelesen, [str(datei)])
+        # Die Ordner von Linux gelten auch unter Windows, der Windows-Ordner nur dort
+        for system, windows_ordner in (("nt", "C:\\Windows"), ("posix", None)):
+            for o in ("/proc", "/sys", "/dev", "/etc"):
+                self.assertIn(Path(o), v._system_ordner(system, windows_ordner), system)
+        self.assertIn(Path("C:\\Windows"), v._system_ordner("nt", "C:\\Windows"))
+        self.assertNotIn(Path("C:\\Windows"), v._system_ordner("posix", "C:\\Windows"))
+        # Unter Windows ist nur der Pfad ohne Laufwerk gemeint: C:\etc\merkmal.csv zaehlt weiter
+        self.assertTrue(PureWindowsPath("/sys/fs/cgroup/cpu.max").is_relative_to(PureWindowsPath("/sys")))
+        self.assertFalse(PureWindowsPath("C:/etc/merkmal.csv").is_relative_to(PureWindowsPath("/etc")))
 
 
 class TestWochenSpur(unittest.TestCase):

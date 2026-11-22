@@ -390,12 +390,25 @@ _HARMLOSE_MODULE = {"typing", "abc", "_abc", "logging", "threading", "_thread", 
 _LESER = {"pandas", "numpy", "json", "pickle", "csv", "pathlib", "io", "_io", "codecs", "gzip", "bz2", "lzma",
           "zipfile", "tarfile", "tomllib", "configparser", "joblib", "scipy", "xml", "shelve", "dbm", "sqlalchemy",
           "fsspec", "fastparquet", "openpyxl", "xlrd", "pyxlsb", "odf", "python_calamine", "contextlib", "functools"}
-# Ordner, in denen niemand ein Merkmal ablegt: das System und die Zeitzonen (die liest Python ohne eigenen
-# Aufrufer in der Kette, es saehe sonst aus wie ein Zugriff der Regel)
-_SYSTEM_ORDNER = [Path(o) for o in ("/proc", "/sys", "/dev", "/etc", "/usr/share", "/usr/lib", "/usr/local/share",
-                                    "/var/db/timezone", *zoneinfo.TZPATH) if os.name == "posix" or o in zoneinfo.TZPATH]
-if os.name == "nt" and os.environ.get("SystemRoot"):
-    _SYSTEM_ORDNER.append(Path(os.environ["SystemRoot"]))
+
+
+def _system_ordner(betriebssystem: str = os.name, systemroot: str | None = os.environ.get("SystemRoot")) -> list[Path]:
+    """Ordner, in denen niemand ein Merkmal ablegt: das System und die Zeitzonen (die liest Python ohne eigenen
+    Aufrufer in der Kette, es saehe sonst aus wie ein Zugriff der Regel). Unter Windows kommt der Windows-Ordner
+    dazu.
+    Die Ordner von Linux und macOS gelten auf jedem Rechner, denn Bibliotheken fragen dort auch unter Windows
+    nach: pandas ab 3.1 sucht beim ersten read_csv nach /sys/fs/cgroup/cpu.max. Unter Windows fehlt die Datei,
+    Python meldet den Versuch aber trotzdem. Bis zum 22.11.2026 galten diese Ordner nur unter Linux und macOS,
+    und auf dem Laptop zaehlte der Versuch als Lesen der Regel (Fund vom Laptop, ein Test scheiterte nur dort).
+    Ein Pfad mit Laufwerk (C:\\etc) zaehlt weiter: Gemeint ist nur der Pfad ohne Laufwerk, wie ihn Linux schreibt."""
+    ordner = [Path(o) for o in ("/proc", "/sys", "/dev", "/etc", "/usr/share", "/usr/lib", "/usr/local/share",
+                                "/var/db/timezone", *zoneinfo.TZPATH)]
+    if betriebssystem == "nt" and systemroot:
+        ordner.append(Path(systemroot))
+    return ordner
+
+
+_SYSTEM_ORDNER = _system_ordner()
 # Tage als Text, in den ueblichen Schreibweisen: 2020-03-09, 2020/03/09, 09.03.2020, 09.03.20, 03/09/2020,
 # 9. Maerz 2020, 09 Mar 2020, Mar 9, 2020, Mar 2020, 2020Q1, 2020-W12. Acht Ziffern am Stueck (20200309) zaehlen
 # schon als Zahl.
