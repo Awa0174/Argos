@@ -268,6 +268,17 @@ class TestZettel(unittest.TestCase):
         self.assertIn("ohne Ergebnis (abgebrochen?)", text)
         self.assertIn("0 freigegeben", text)
 
+    def test_studien_laeufe_zeigen_und_pruefen(self):
+        """Studien (Kennung S...) stehen in einer eigenen Datei und lassen sich mit --studien zeigen und pruefen."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(lz, "ORDNER", Path(tmp)):
+            buch = lz.neu(Path(tmp) / lz.DATEI_STUDIEN, vorsatz="S", studie="Studie: Test",
+                          regeln={"Studie: Test": {"daten": lz.einfrieren({"SPY": kurse()}, Path(tmp) / lz.ARCHIV)}})
+            buch.schreibe(lz.ENDE, urteil={"text": "widerlegt"})
+            self.assertIn("Studie: Test", lz.main(["--studien"]))
+            self.assertIn("fertig", lz.main(["--studien"]))
+            self.assertIn("unveraendert da", lz.main(["--studien", "--pruefen", buch.lauf_id]))
+            self.assertIn("gibt es nicht", lz.main(["--pruefen", buch.lauf_id]))
+
     def test_tabellen_zaehlt_jede_fassung_einmal(self):
         a = lz.einfrieren({"GLD": kurse(seed=1), "SPY": kurse(seed=2)}, self.archiv)
         b = lz.einfrieren({"GLD": kurse(seed=1), "SPY": kurse(seed=9)}, self.archiv)
