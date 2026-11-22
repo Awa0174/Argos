@@ -331,3 +331,64 @@ nur unter Windows und wurde in der Cloud übersprungen. Unter Windows selbst lä
 - Beim Wiederanlauf fragt `auftragsbuch.py` die Geschäfte mit einem Zeitfenster in UTC ab, MT5 führt Zeiten in der
   Zeit des Servers. Bei Servern östlich von UTC (üblich) ist das Fenster nur breiter. Bei einem Server westlich von UTC
   könnten Geschäfte der letzten Stunden fehlen. Nicht geändert, weil es die Logik nach einem Stop betrifft.
+
+## Trend-Korb als Referenz (22.11.2026)
+
+Verbesserung 7 aus dem Fahrplan: Bringt die Trendregel im Trend-Korb nach Kosten mehr Ertrag pro Schwankung als
+derselbe Korb ohne Timing? Und wie sieht das gegen eine vorab festgelegte Mischung aus Korb und Cash aus?
+
+**Vorab festgelegt:** in `HYPOTHESEN.md` unter „Studie: Trend-Korb gegen gehaltenen Korb“ (Commits ebbd9bc und
+9c81a8e, beide gepusht, bevor der Korb einen echten Kurs gesehen hat). Hauptzahl: Sharpe-Unterschied Trend-Korb minus
+gehaltener Korb nach Kosten, `validierung.vorteil_gegen` mit 2000 Durchläufen, Blöcken von 20 Tagen, seed 0.
+Widerlegt, wenn der Unterschied nicht größer als null ist oder p mindestens 0,05. Unter 2520 Messtagen kein Urteil.
+Kurse: je Markt der neueste Abruf aus `echtdaten/` bis einschließlich 21.11.2026. Messfenster vom 261. gemeinsamen
+Kurstag bis zum letzten vor dem 05.07.2022 (erwartet 20.02.2007 bis 01.07.2022, 3870 Tage). Der Holdout bleibt zu,
+diese Studie ist keine zweite Tür zu ihm.
+
+**Umgesetzt:**
+- `referenz/trendkorb_studie.py`: liest die Kurse, schneidet alles ab dem 05.07.2022 sofort ab, prüft die Kurse
+  (nur Yahoo, an den genutzten Tagen Adj Close, Open und Close größer als null, höchstens 20 fehlende Handelstage der
+  NYSE, kein doppelter Tag), bereinigt und gleicht an, rechnet die drei Körbe (Trend-Korb, gehaltener Korb,
+  70 % Korb und 30 % Cash) und alle Nebenzahlen (a) bis (e). Bericht auf Deutsch, Chart mit dem Verlauf und dem
+  Rückgang vom Hoch, Zahlen als `.json`.
+- Laufzettel wie bei der Öl-Studie: Jeder echte Lauf friert seine Kurse ein und lässt sich mit `--kurse-von`
+  nachrechnen. Der Bericht sagt, welche Fassung (Kursstand, Code, Kosten, Mischung) das ist, was sich geändert hat und
+  welcher Lauf entscheidet: der erste vollständige mit echten Kursen.
+- Ein Abbruch passiert immer vor dem Rechnen und hinterlässt keinen Laufzettel. Der doppelte Tag ist als Abbruch
+  dazugekommen, weil sich mit ihm nicht rechnen lässt. Er sieht keine Zahl und ändert keine Regel.
+- `referenz/ANLEITUNG_REFERENZ.md`, Hinweise in `laufzettel.py`, Probeläufe in `.gitignore`.
+
+**Gegenprüfung:** vier Blickwinkel (Treue zur Vorab-Festlegung, Holdout und Abbrüche, Rechnung, Ablauf und Bericht),
+jeder Fund von einem zweiten Prüfer nachgestellt, danach eine zweite Runde nur über die Reparaturen. Die Rechnung und
+der Holdout hatten keinen Fund. Alle echten Funde betrafen die Frage, welcher Lauf entscheidet, und die Meldungen.
+Sie sind behoben und mit Test belegt:
+- Der Fingerabdruck des Codes ließ das Bereinigen der Kurse (`ereignisse/auswertung.py`) und den Börsenkalender
+  (`ereignisse/kalender.py`) aus. Eine Änderung dort hätte als „nichts geändert“ gegolten. Jetzt zählen beide zum Code
+  der Studie. Das zählt Versuche strenger, an der Entscheidung ändert es nichts.
+- Ließ sich der Laufzettel nicht schreiben (unter Windows etwa, wenn ein Sync- oder Virenprogramm die Datei kurz
+  sperrt), oder ging er bei einem Umzug verloren, hätte sich ein späterer Lauf ebenfalls für den entscheidenden
+  gehalten. Jetzt rechnet ein echter Lauf ohne Laufzettel gar nicht. Die Zahlen (`.json`) entstehen vor dem Bericht
+  und belegen einen vollständigen Lauf auch ohne Ergebnis-Eintrag, auch nach einem Umzug des Projektordners und auch,
+  wenn der Laufzettel ganz fehlt. Es entscheidet der zeitlich erste vollständige Lauf. Die Zahlen nennen auch ihre
+  Fassung, so zählt ein Lauf ohne Laufzettel bei den Versuchen mit.
+- Die Hinweise nach einem gescheiterten Ergebnis-Eintrag unterscheiden jetzt Probelauf, Nachrechnen und echten Lauf.
+- Fehlte ein Abruf bis 21.11.2026 oder der Ordner `echtdaten/`, riet die Meldung zu einem neuen Abruf, der nie
+  genommen wird. Jetzt sagt sie das. `python laufzettel.py --studien` zeigt einen Lauf ohne Ergebnis-Eintrag nicht mehr
+  als sicher abgebrochen. `LAPTOP_EINRICHTEN.md` nennt `laufzettel_studien.jsonl` beim Umzug.
+
+**Getestet:** 27 neue Tests in `referenz/test_trendkorb_studie.py`, alle mit künstlichen Kursen und in einem Ordner
+auf Zeit. Sie prüfen unter anderem: alle Werte wie in `HYPOTHESEN.md`, Unsinn nach dem 05.07.2022 ändert keine Zahl
+und löst keinen Abbruch aus, jeden Abbruchgrund (fremde Quelle, fehlende Spalte oder fehlender Markt, schlechte Werte
+an genutzten Tagen, zu viele fehlende Tage, doppelter Tag, kein Abruf bis 21.11.2026, veränderte Archivdatei, fehlende
+eingefrorene Kurse, fremder oder unvollständiger Laufzettel, fehlendes Paket oder fehlender Ordner), ein späterer
+Abruf nach dem 21.11.2026 wird nicht genommen, ohne Trend kein belegter Vorteil (Sharpe-Unterschied -0,27, p 0,945),
+mit eingepflanztem Trend ein klarer (+0,89, p unter 0,001), Nachrechnen ergibt „Gleich.“. Die volle Reihe lief vor
+der Gegenprüfung zweimal mit 983 Tests, alle bestanden: wie in der Cloud (pandas 3.0.5, 358 Sekunden) und wie auf dem
+Laptop (Berlin-Zeit, pandas 3.1.1, 325 Sekunden). Nach den Reparaturen lief sie noch einmal mit 987 Tests, alle
+bestanden (Cloud 412 Sekunden, wie auf dem Laptop 351 Sekunden). Die letzte kleine Änderung danach betraf nur
+`referenz/`: Die 85 Tests von `referenz/`, `ereignisse/` und `test_laufzettel.py` liefen in beiden Fassungen durch.
+
+**Offen:**
+- Der echte Lauf auf dem Laptop: erst `python -m referenz.trendkorb_studie --demo`, dann
+  `python -m referenz.trendkorb_studie`. Danach kommt das Ergebnis in diesen Abschnitt und in `HYPOTHESEN.md`.
+- Cash bringt in der Rechnung 0 % Zins. Das benachteiligt den Trend-Korb leicht und steht im Bericht.
