@@ -294,5 +294,40 @@ dieser Baustein nie ausgelöst, ihre Zahlen ändern sich nicht. Die volle Reihe 
 - Am Abend des Alarms wird noch gekauft, weil der Verfalls-Check am Ende des Laufs rechnet. Die Sperre gilt ab dem
   nächsten Lauf. Löscht Awa `KAUFSPERRE.txt`, während der Check weiter anschlägt, kauft der nächste Abend einmal, dann
   kommt die Sperre zurück.
-- Auf dem Laptop liegen die Dateien von Etappe 3 und die Kaufsperre noch nicht. Dort gilt der alte Stand: Ein Alarm
-  des Verfalls-Checks würde den Notaus auslösen. Der Check rechnet aber erst ab 60 Abenden im Demokonto.
+- Erledigt am 22.11.2026: Auf dem Laptop liegt seitdem der Stand von main nach PR #16, also auch Etappe 3 und die
+  Kaufsperre.
+
+## Laptop-Testlauf (22.11.2026)
+
+Nach dem Abgleich liefen auf dem Laptop 226 Tests. Drei scheiterten, nur dort. Keiner der Fehler lag in der Kaufsperre
+oder änderte, was gehandelt wird:
+- Der Datei-Beobachter (`dateien_beobachten` in `validierung.py`) zählte einen Versuch von pandas als Lesen einer
+  Datei. Der Laptop hat pandas 3.1.1, die Cloud 3.0.5. pandas 3.1 versucht beim ersten `read_csv`,
+  `/sys/fs/cgroup/cpu.max` zu öffnen, auch unter Windows, wo es die Datei nicht gibt. Jetzt gilt unter Windows ein Pfad
+  von Linux als System, wenn dort nichts liegt. Liegt dort etwas, zählt er weiter: `/dev/merkmal.csv` ist unter
+  Windows `C:\dev\merkmal.csv`. `/dev/shm` zählt jetzt überall, weil dort jedes Programm schreiben kann.
+- Die nachgebaute MT5 (`mt5_attrappe.py`) rechnete die Kerzenzeit mit der Uhr des Rechners. In Berlin begann die
+  letzte Kerze am Vortag um 23 Uhr, zwei Tests sahen einen Tag zu wenig. Jetzt rechnet sie in UTC wie MT5 und führt
+  dahinter die laufende Kerze, die `tageskerzen()` weglassen muss. `paper_trading_mt5.py` las die Zeit schon richtig.
+
+**Gegenprüfung:** Zwei Runden mit zusammen elf Prüfern. Die Reparaturen hielten. Gefunden wurden dazu ältere Fallen,
+die nur auf dem Laptop oder erst später zuschlagen. Alle sind behoben und mit Test belegt:
+- Ein Test in `test_regeln.py` rief die Holdout-Schlussprüfung gegen den echten Projektordner auf. Wäre SMA 200 (GLD)
+  auf dem Laptop freigegeben, hätte er den echten, einmaligen Holdout geöffnet. Dort ist keine Regel freigegeben,
+  passiert ist also nichts. Jetzt sehen alle Tests in `test_regeln.py` einen Ordner auf Zeit.
+- Weitere Tests lasen oder schrieben echte Dateien im Projektordner: Holdout-Tresor und Freigabe-Liste (Paper
+  Trading), SEC-Zwischenspeicher und `unternehmen/konsens.csv`, `konsens.csv`, `alternativ_bericht.txt` und eigene
+  Listen in `alternativ/ereignisse` und `alternativ/trends`. Eine Spur über die ganze Reihe zeigt: Kein Test schreibt
+  mehr in den Projektordner. Mit absichtlich kaputten eigenen Dateien bestehen die betroffenen Tests weiter.
+- Tests mit festen Tagen im November 2026 wären ab dem 17.12.2026 auf jedem Rechner gescheitert oder hätten nichts mehr
+  geprüft, weil eine Vorhersage nach der echten Uhr ihr Ziel verpasst. In den Paper-Trading-Tests entsteht eine
+  Vorhersage jetzt am Abend nach der letzten Kerze.
+
+**Getestet:** Die volle Reihe lief zweimal mit 960 Tests, alle bestanden: einmal wie in der Cloud (UTC, pandas
+3.0.5, 364 Sekunden) und einmal wie auf dem Laptop (Berlin-Zeit, pandas 3.1.1, 324 Sekunden). Ein neuer Test läuft
+nur unter Windows und wurde in der Cloud übersprungen. Unter Windows selbst läuft die Reihe erst auf dem Laptop.
+
+**Offen:**
+- Beim Wiederanlauf fragt `auftragsbuch.py` die Geschäfte mit einem Zeitfenster in UTC ab, MT5 führt Zeiten in der
+  Zeit des Servers. Bei Servern östlich von UTC (üblich) ist das Fenster nur breiter. Bei einem Server westlich von UTC
+  könnten Geschäfte der letzten Stunden fehlen. Nicht geändert, weil es die Logik nach einem Stop betrifft.
