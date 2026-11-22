@@ -23,6 +23,9 @@ Start (aus trading_ki, mit aktivierter .venv):
   python laufzettel.py                    die letzten Laeufe zeigen
   python laufzettel.py --pruefen ID       nachsehen, ob die eingefrorenen Kurse dieses Laufs noch unveraendert da sind
   python regeln_pruefen.py --kurse-von ID denselben Lauf mit den eingefrorenen Kursen noch einmal rechnen
+  python laufzettel.py --studien          dasselbe fuer die Studien (laufzettel_studien.jsonl, Kennung S...),
+                                          z. B.  python laufzettel.py --studien --pruefen S261122-...
+  python -m ereignisse.oel_studie --kurse-von ID   die Oel-Studie mit den eingefrorenen Kursen nachrechnen
 """
 from __future__ import annotations
 
@@ -42,6 +45,8 @@ import auftragsbuch as ab
 ORDNER = Path(__file__).parent
 DATEI = "laufzettel.jsonl"
 DATEI_DEMO = "laufzettel_demo.jsonl"     # Laeufe mit kuenstlichen Kursen: eigene Datei, wie bei der Freigabe-Liste
+DATEI_STUDIEN = "laufzettel_studien.jsonl"            # Studien (ereignisse/), Kennung S...
+DATEI_STUDIEN_DEMO = "laufzettel_studien_demo.jsonl"
 ARCHIV = "kurse_archiv"
 START, ENDE = "LAUFZETTEL", "ERGEBNIS"   # die zwei Eintraege je Lauf: vor dem Rechnen und danach
 # Der Fingerabdruck des Codes umfasst JEDE .py-Datei des Projekts, denn die Strategien der Regeln stehen in
@@ -229,11 +234,12 @@ def code_vergleich(damals: dict[str, str], heute: dict[str, str]) -> list[str]:
 
 
 # ---- Der Zettel --------------------------------------------------------------------
-def neu(datei: Path | None, **felder) -> ab.Auftragsbuch:
+def neu(datei: Path | None, vorsatz: str = "P", **felder) -> ab.Auftragsbuch:
     """Einen Laufzettel beginnen: Kennung vergeben und den ersten Eintrag schreiben (vor dem Rechnen).
     Die Datei ist wie das Auftragsbuch gebaut: eine Zeile je Eintrag, es wird nur angehaengt.
+    vorsatz: erster Buchstabe der Kennung (P = Prueflauf, S = Studie).
     Rueckgabe: das Buch. Mit  buch.schreibe(ENDE, ...)  kommt am Schluss das Ergebnis dazu."""
-    buch = ab.Auftragsbuch(datei, ab.lauf_id_neu(vorsatz="P"))
+    buch = ab.Auftragsbuch(datei, ab.lauf_id_neu(vorsatz=vorsatz))
     buch.schreibe(START, code=code_abdruck(), umgebung=umgebung(), **felder)
     return buch
 
@@ -277,12 +283,17 @@ def uebersicht(laeufe: dict[str, dict], anzahl: int = 10) -> str:
     for kennung, lauf in list(laeufe.items())[::-1][:anzahl]:
         s, e = lauf["start"], lauf["ende"]
         regeln = s.get("regeln") or {}
-        fertig = "ohne Ergebnis (abgebrochen?)" if e is None else f"{len(e.get('freigegeben') or [])} freigegeben"
         zeit = str(s.get("zeit", ""))[:16].replace("T", " ")
+        if s.get("studie"):                      # Studie (ereignisse/): kein Freigabe-Ergebnis, sondern ein Urteil
+            fertig = "ohne Ergebnis (abgebrochen?)" if e is None else "fertig"
+            zeilen.append(f"  {kennung}  {zeit} UTC  {s['studie']}, {len(tabellen(s)):>3} Tabellen, {fertig}")
+            continue
+        fertig = "ohne Ergebnis (abgebrochen?)" if e is None else f"{len(e.get('freigegeben') or [])} freigegeben"
         zeilen.append(f"  {kennung}  {zeit} UTC  {s.get('art_des_laufs', '?'):<13}"
                       f" {len(regeln):>3} Regeln, {len(tabellen(s)):>3} Tabellen, {fertig}")
     if len(zeilen) == 1:
-        zeilen.append("  noch keiner. Er entsteht beim naechsten  python regeln_pruefen.py")
+        zeilen.append("  noch keiner. Er entsteht beim naechsten  python regeln_pruefen.py  (Studien: beim "
+                      "naechsten  python -m ereignisse.oel_studie)")
     return "\n".join(zeilen)
 
 
@@ -290,8 +301,13 @@ def main(argv=None) -> str:
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("--pruefen", metavar="ID", help="sind die eingefrorenen Kurse dieses Laufs noch unveraendert da?")
     a.add_argument("--demo", action="store_true", help="die Laufzettel der Laeufe mit kuenstlichen Kursen")
+    a.add_argument("--studien", action="store_true", help="die Laufzettel der Studien (Kennung S...)")
     args = a.parse_args(argv)
-    laeufe = lese(ORDNER / (DATEI_DEMO if args.demo else DATEI))
+    if args.studien:
+        datei = DATEI_STUDIEN_DEMO if args.demo else DATEI_STUDIEN
+    else:
+        datei = DATEI_DEMO if args.demo else DATEI
+    laeufe = lese(ORDNER / datei)
     if args.pruefen is None:
         text = uebersicht(laeufe)
     elif args.pruefen not in laeufe:
