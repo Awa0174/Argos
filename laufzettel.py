@@ -26,6 +26,7 @@ Start (aus trading_ki, mit aktivierter .venv):
   python laufzettel.py --studien          dasselbe fuer die Studien (laufzettel_studien.jsonl, Kennung S...),
                                           z. B.  python laufzettel.py --studien --pruefen S261122-...
   python -m ereignisse.oel_studie --kurse-von ID   die Oel-Studie mit den eingefrorenen Kursen nachrechnen
+  python -m referenz.trendkorb_studie --kurse-von ID   dasselbe fuer die Studie Trend-Korb gegen gehaltenen Korb
 """
 from __future__ import annotations
 
@@ -284,8 +285,9 @@ def uebersicht(laeufe: dict[str, dict], anzahl: int = 10) -> str:
         s, e = lauf["start"], lauf["ende"]
         regeln = s.get("regeln") or {}
         zeit = str(s.get("zeit", ""))[:16].replace("T", " ")
-        if s.get("studie"):                      # Studie (ereignisse/): kein Freigabe-Ergebnis, sondern ein Urteil
-            fertig = "ohne Ergebnis (abgebrochen?)" if e is None else "fertig"
+        if s.get("studie"):                      # Studie (ereignisse/, referenz/): kein Freigabe-Ergebnis, sondern ein Urteil
+            fertig = ("ohne Ergebnis-Eintrag (abgebrochen oder nicht geschrieben, siehe Bericht)" if e is None
+                      else "fertig")
             zeilen.append(f"  {kennung}  {zeit} UTC  {s['studie']}, {len(tabellen(s)):>3} Tabellen, {fertig}")
             continue
         fertig = "ohne Ergebnis (abgebrochen?)" if e is None else f"{len(e.get('freigegeben') or [])} freigegeben"
@@ -293,7 +295,7 @@ def uebersicht(laeufe: dict[str, dict], anzahl: int = 10) -> str:
                       f" {len(regeln):>3} Regeln, {len(tabellen(s)):>3} Tabellen, {fertig}")
     if len(zeilen) == 1:
         zeilen.append("  noch keiner. Er entsteht beim naechsten  python regeln_pruefen.py  (Studien: beim "
-                      "naechsten  python -m ereignisse.oel_studie)")
+                      "naechsten  python -m ereignisse.oel_studie  oder  python -m referenz.trendkorb_studie)")
     return "\n".join(zeilen)
 
 
