@@ -297,23 +297,33 @@ class TestPaperTrading(unittest.TestCase):
     def test_kerzen_der_attrappe_haengen_nicht_an_der_zeitzone_des_rechners(self):
         """Fund vom Laptop (22.11.2026): Die Attrappe rechnete die Kerzen mit der Zeitzone des Rechners. In Berlin
         begann die letzte Kerze am Vortag um 23 Uhr, und zwei Tests scheiterten nur dort. MT5 liefert die Zeit des
-        Brokers so, als waere sie UTC, tageskerzen() liest sie so zurueck: Der Tag muss ueberall derselbe sein."""
+        Brokers so, als waere sie UTC, tageskerzen() liest sie so zurueck: Der Tag muss ueberall derselbe sein.
+        Dazu: Die heutige, noch laufende Kerze bleibt weg (die Attrappe fuehrt sie seit der Gegenpruefung)."""
         tag = dt.date(2026, 11, 1)
         zonen = ("Europe/Berlin", "America/New_York", "Pacific/Kiritimati", "UTC")
         if not hasattr(time, "tzset"):
-            zonen = (None,)
-        for zone in zonen:                                    # unter Windows nur die Zeitzone dieses Rechners
+            zonen = (None,)                                   # unter Windows nur die Zeitzone dieses Rechners
+        verschoben = 0
+        for zone in zonen:
             try:
                 with mock.patch.dict(os.environ, {"TZ": zone} if zone else {}):
                     if zone:
                         time.tzset()
-                    pt.mt5 = FakeMT5(letzte_kerze=tag)
+                    wirkt = zone in (None, "UTC") or time.timezone != 0 or time.altzone != 0
+                    pt.mt5 = f = FakeMT5(letzte_kerze=tag)
                     kerzen = pt.tageskerzen("US500")
+                    laufend = pd.to_datetime(f.copy_rates_from_pos("US500", 0, 0, 1)["time"], unit="s")
             finally:
                 if zone:
                     time.tzset()                              # TZ ist wieder wie vorher: das auch Python sagen
+            if not wirkt:
+                continue                                      # ohne Zeitzonen-Daten rechnet der Rechner in UTC
+            verschoben += zone not in (None, "UTC")
             self.assertEqual(kerzen.index[-1], pd.Timestamp(tag), zone)
             self.assertTrue((kerzen.index == kerzen.index.normalize()).all(), zone)     # jede Kerze um 0 Uhr
+            self.assertEqual(list(laufend), [pd.Timestamp(tag) + pd.Timedelta(days=1)], zone)
+        if zonen != (None,) and not verschoben:
+            self.skipTest("Auf diesem Rechner fehlen die Daten der Zeitzonen")
 
     def test_status_zeile_erklaert_warum_nichts_passiert(self):
         import contextlib, io
