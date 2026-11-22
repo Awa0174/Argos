@@ -830,13 +830,17 @@ class TestPaperTrading(unittest.TestCase):
     def test_antwort_verloren_aber_gekauft_wird_beim_broker_erkannt(self):
         """Die Order kommt beim Broker an, die Antwort geht verloren. Frueher galt das als 'nicht ausgefuehrt':
         Der Zustand wusste nichts von der Position. Jetzt sieht der Lauf beim Broker nach."""
+        # Heute, nicht ein fester Tag: Die Vorhersage nach dem Kauf zielt 20 Handelstage voraus und wird nur
+        # gespeichert, wenn ihr Ziel nach der echten Uhr noch kommt. Mit dem 19.11.2026 scheiterte der Test ab dem
+        # 17.12.2026 auf jedem Rechner (Fund der Gegenpruefung vom 22.11.2026)
+        heute = dt.date.today()
         for stoerung in ("antwort_verloren", "fehler_danach", "zeit_abgelaufen_doch"):
             with self.subTest(stoerung=stoerung):
                 for datei in pt.ORDNER.iterdir():
                     datei.unlink()
                 self.regeln(True)
                 pt.mt5 = f = FakeMT5(trend=+1, stoerung=stoerung)
-                aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+                aktionen, text = self._status(handeln=True, heute=heute)
                 self.assertEqual([a["aktion"] for a in aktionen], ["KAUF"])
                 self.assertIn("die Antwort fehlte, aber beim Broker ist die Order wirksam geworden",
                               aktionen[0]["info"])
@@ -847,7 +851,7 @@ class TestPaperTrading(unittest.TestCase):
                 self.assertEqual(self._arten()[2:5], [("ABSICHT", ""), ("ANTWORT", "keine_antwort"),
                                                       ("ABGLEICH", "nachtraeglich_ausgefuehrt")])
                 f.stoerung = None                                             # naechster Abend: kein zweiter Kauf
-                aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 20))
+                aktionen, text = self._status(handeln=True, heute=heute + dt.timedelta(days=1))
                 self.assertEqual(len([o for o in f.gesendet if o.get("type") == f.ORDER_TYPE_BUY
                                       and o["action"] == f.TRADE_ACTION_DEAL]), 1)
 
