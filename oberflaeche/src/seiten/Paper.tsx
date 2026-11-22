@@ -14,7 +14,10 @@ export function Paper(props: { daten: ArgosDaten }) {
           return (
             <>
               {p.notaus && (
-                <div className="fehlerbox breit"><strong>NOTAUS.txt liegt im Ordner:</strong> Paper Trading eröffnet nichts Neues.</div>
+                <div className="fehlerbox breit"><strong>NOTAUS.txt liegt im Ordner:</strong> Paper Trading sendet nichts mehr an den Broker, auch kein Schließen und keinen Stop.</div>
+              )}
+              {!p.notaus && p.kaufsperre && (
+                <div className="fehlerbox breit"><strong>KAUFSPERRE.txt liegt im Ordner:</strong> Paper Trading kauft nichts Neues. Schließen und Stops gehen weiter. Den Grund nennt die Datei und der Abendbericht.</div>
               )}
               <Karte titel="Demokonto über die Zeit" breit
                      hinweis="Ein Punkt pro Tageslauf von paper_trading_mt5.py --handeln.">

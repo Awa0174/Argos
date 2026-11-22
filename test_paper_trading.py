@@ -1082,73 +1082,115 @@ class TestPaperTrading(unittest.TestCase):
         self.assertIn("ACHTUNG: Verfalls-Check: Die Rechnung brach mit einem Fehler ab (ZeroDivisionError: Probe)",
                       (pt.ORDNER / "abendbericht.txt").read_text(encoding="utf-8"))
 
-    def test_echter_verfalls_alarm_loest_weiter_den_notaus_aus_und_steht_im_bericht(self):
-        """Unveraendert: Ein CUSUM-Alarm schreibt NOTAUS.txt. Neu ist nur, dass der Bericht es mit Beleg nennt."""
-        self._konto_mit_tagen()
-        self.regeln(True)
-        pt.mt5 = FakeMT5(trend=+1)
-        alarm = pt.v.VerfallErgebnis("abschalten", ["CUSUM 30.0 ueber Schwelle 20.0: Probe"], pd.Series(dtype=float),
-                                     pd.Series(dtype=float), 20.0, 100.0)
-        with mock.patch.object(pt.v, "verfall_pruefen", return_value=alarm):
-            self._status(handeln=True, heute=dt.date(2026, 11, 19))
-        self.assertTrue((pt.ORDNER / "NOTAUS.txt").exists())
-        ende = self._buch()[-1]
-        self.assertTrue(ende["notaus"])
-        bericht = (pt.ORDNER / "abendbericht.txt").read_text(encoding="utf-8")
-        self.assertIn("ACHTUNG: Verfalls-Check: ABSCHALTEN (CUSUM 30.0 ueber Schwelle 20.0: Probe). Das hat den "
-                      "Notaus ausgeloest.", bericht)
-        self.assertIn("ACHTUNG: NOTAUS ist aktiv: Strategy Decay: CUSUM 30.0 ueber Schwelle 20.0: Probe", bericht)
+    def _alarm(self):
+        return pt.v.VerfallErgebnis("abschalten", ["CUSUM 30.0 ueber Schwelle 20.0: Probe"], pd.Series(dtype=float),
+                                    pd.Series(dtype=float), 20.0, 100.0)
 
-    def test_alarm_ohne_schreibbare_notaus_datei_bleibt_ein_alarm(self):
-        """Fund der Gegenpruefung zu Etappe 3: Liess sich NOTAUS.txt nach einem echten Alarm nicht schreiben,
-        fing der neue Schutz um den Check auch diesen Fehler. Der Bericht sagte dann 'Rechnung brach ab,
-        geprueft wurde nichts', obwohl der Check ABSCHALTEN gefunden hatte, und der Notaus fehlte am Tag danach."""
+    def test_echter_verfalls_alarm_loest_die_kaufsperre_aus_und_steht_im_bericht(self):
+        """Awas Entscheidung vom 22.11.2026: Ein Alarm des Verfalls-Checks schreibt KAUFSPERRE.txt, nicht mehr
+        NOTAUS.txt. Der naechste Lauf kauft nichts Neues, schliesst aber weiter und setzt Stops."""
         self._konto_mit_tagen()
         self.regeln(True)
         pt.mt5 = FakeMT5(trend=+1)
-        (pt.ORDNER / "NOTAUS.txt").mkdir()                                    # laesst sich nicht als Datei schreiben
-        alarm = pt.v.VerfallErgebnis("abschalten", ["CUSUM 30.0 ueber Schwelle 20.0: Probe"], pd.Series(dtype=float),
-                                     pd.Series(dtype=float), 20.0, 100.0)
-        with mock.patch.object(pt.v, "verfall_pruefen", return_value=alarm):
+        with mock.patch.object(pt.v, "verfall_pruefen", return_value=self._alarm()):
             _, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        self.assertFalse((pt.ORDNER / "NOTAUS.txt").exists())
+        self.assertTrue((pt.ORDNER / "KAUFSPERRE.txt").exists())
+        self.assertIn("Strategy Decay: CUSUM 30.0", (pt.ORDNER / "KAUFSPERRE.txt").read_text(encoding="utf-8"))
+        self.assertIn("KAUFSPERRE ausgeloest (KAUFSPERRE.txt): Ab jetzt wird nichts Neues gekauft.", text)
+        self.assertIn("Entsperren: die Datei KAUFSPERRE.txt loeschen", text)
+        ende = self._buch()[-1]
+        self.assertFalse(ende["notaus"])
+        self.assertTrue(ende["kaufsperre"])
+        self.assertEqual(ende["kaufsperre_grund"], "Strategy Decay: CUSUM 30.0 ueber Schwelle 20.0: Probe")
         pruefung, = self._pruefung()
         self.assertEqual(pruefung["status"], "abschalten")
-        self.assertTrue(pruefung["notaus_nicht_gespeichert"])
-        self.assertIn("NOTAUS.txt liess sich nicht schreiben", pruefung["text"])
-        self.assertIn("ACHTUNG: NOTAUS.txt liess sich nicht schreiben", text)
-        # Der Ordner bleibt liegen und stoppt auch den naechsten Lauf: Das sagt der Hinweis (Pruefung der Reparaturen)
-        self.assertIn("Was unter dem Namen schon liegt, bleibt und stoppt auch die naechsten Laeufe", pruefung["text"])
-        self.assertNotIn("Verfalls-Check heute nicht moeglich", text)
-        self.assertTrue(self._buch()[-1]["notaus"])                          # in diesem Lauf gilt er
+        self.assertIn("Kaufsperre ausgeloest (KAUFSPERRE.txt)", pruefung["text"])
         bericht = (pt.ORDNER / "abendbericht.txt").read_text(encoding="utf-8")
-        self.assertIn("ACHTUNG: Verfalls-Check: ABSCHALTEN (CUSUM 30.0 ueber Schwelle 20.0: Probe; NOTAUS.txt liess "
-                      "sich nicht schreiben", bericht)
-        self.assertNotIn("brach mit einem Fehler ab", bericht)
+        self.assertIn("ACHTUNG: Verfalls-Check: ABSCHALTEN (CUSUM 30.0 ueber Schwelle 20.0: Probe; Kaufsperre "
+                      "ausgeloest (KAUFSPERRE.txt)). Das hat die Kaufsperre ausgeloest", bericht)
+        self.assertIn("ACHTUNG: KAUFSPERRE ist aktiv: Strategy Decay: CUSUM 30.0 ueber Schwelle 20.0: Probe", bericht)
+        self.assertNotIn("NOTAUS", bericht)
 
-    def test_alarm_mit_schon_vorhandener_notaus_datei_sagt_dass_sie_bleibt(self):
-        """Fund der Pruefung der Reparaturen vom 21.11.2026: Lag NOTAUS.txt schon da und liess sich nur nicht
-        ueberschreiben (gesperrt), sagte der Hinweis 'ist morgen nicht mehr da. Bitte NOTAUS.txt selbst anlegen'.
-        Die alte Datei bleibt aber liegen und stoppt auch die naechsten Laeufe."""
+    def test_nach_dem_alarm_wird_nicht_gekauft_aber_geschlossen_und_ein_stop_gesetzt(self):
+        """Der Tag nach dem Alarm: KAUFSPERRE.txt liegt im Ordner. Ein Kaufsignal wird abgelehnt, ein
+        Verkaufssignal wird ausgefuehrt, ein fehlender Stop wird gesetzt."""
+        (pt.ORDNER / "KAUFSPERRE.txt").write_text("2026-11-19 22:30  Strategy Decay: Probe\n", encoding="utf-8")
+        self.regeln(True)
+        pt.mt5 = f = FakeMT5(trend=+1)
+        aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 20))
+        self.assertEqual(f.gesendet, [])                                      # kein Kauf
+        self.assertIn("Kaufsperre: KAUFSPERRE.txt vorhanden (2026-11-19 22:30  Strategy Decay: Probe)", text)
+        self.assertIn("KAUFSPERRE: KAUFSPERRE.txt vorhanden", text)
+        self.assertIn("Entsperren: die Datei KAUFSPERRE.txt loeschen", text)
+        self.assertNotIn("NOTAUS ist aktiv", text)
+        self.assertTrue(self._buch()[-1]["kaufsperre"])
+        # Verkaufssignal: wird gesendet
+        self.regeln(False)
+        pt.mt5 = f = FakeMT5(trend=-1, positionen=[self._position()])
+        aktionen, _ = self._status(handeln=True, heute=dt.date(2026, 11, 20))
+        self.assertEqual([a["aktion"] for a in aktionen], ["SCHLIESSEN"])
+        self.assertEqual([o["type"] for o in f.gesendet], [f.ORDER_TYPE_SELL])
+        # Position ohne Stop: Der Stop wird gesetzt
+        self.regeln(True)
+        pt.mt5 = f = FakeMT5(trend=+1, positionen=[self._position(sl=0.0)])
+        with mock.patch.object(pt, "RISIKO_FASSUNG", "notbremse"):
+            aktionen, _ = self._status(handeln=True, heute=dt.date(2026, 11, 20))
+        self.assertEqual(len(f.gesendet), 1)
+        self.assertEqual(f.gesendet[0]["action"], f.TRADE_ACTION_SLTP)
+        self.assertGreater(f.gesendet[0]["sl"], 0)
+        self.assertTrue((pt.ORDNER / "KAUFSPERRE.txt").exists())             # die Sperre bleibt, bis du sie loeschst
+
+    def test_alarm_ohne_schreibbare_kaufsperre_datei_bleibt_ein_alarm(self):
+        """Wie frueher beim Notaus (Fund der Gegenpruefung zu Etappe 3): Laesst sich KAUFSPERRE.txt nach einem
+        echten Alarm nicht schreiben, bleibt der Status ABSCHALTEN, die Sperre gilt in diesem Lauf, und Ausgabe,
+        Auftragsbuch und Bericht sagen, dass sie morgen fehlt."""
         self._konto_mit_tagen()
         self.regeln(True)
         pt.mt5 = FakeMT5(trend=+1)
-        alarm = pt.v.VerfallErgebnis("abschalten", ["CUSUM 30.0 ueber Schwelle 20.0: Probe"], pd.Series(dtype=float),
-                                     pd.Series(dtype=float), 20.0, 100.0)
-        notaus = pt.ORDNER / "NOTAUS.txt"
         echt = pt.v.verfall_an_risiko_melden
 
-        def melden(ergebnis, risiko):                # die Datei kommt dazwischen und ist dann gesperrt
-            notaus.write_text("von Hand\n", encoding="utf-8")
+        def melden(ergebnis, risiko):                # die Datei laesst sich gerade nicht schreiben
             with mock.patch.object(Path, "write_text", side_effect=PermissionError("gesperrt")):
                 return echt(ergebnis, risiko)
-        with mock.patch.object(pt.v, "verfall_pruefen", return_value=alarm), \
+        with mock.patch.object(pt.v, "verfall_pruefen", return_value=self._alarm()), \
                 mock.patch.object(pt.v, "verfall_an_risiko_melden", side_effect=melden):
             _, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
         pruefung, = self._pruefung()
-        self.assertTrue(pruefung["notaus_nicht_gespeichert"])
-        self.assertIn("Was unter dem Namen schon liegt, bleibt und stoppt auch die naechsten Laeufe", pruefung["text"])
-        self.assertNotIn("Bitte NOTAUS.txt selbst anlegen", pruefung["text"])
-        self.assertEqual(notaus.read_text(encoding="utf-8"), "von Hand\n")
+        self.assertEqual(pruefung["status"], "abschalten")
+        self.assertTrue(pruefung["kaufsperre_nicht_gespeichert"])
+        self.assertIn("KAUFSPERRE.txt liess sich nicht schreiben (PermissionError: gesperrt). Die Kaufsperre gilt nur "
+                      "in diesem Lauf und ist morgen nicht mehr da. Bitte KAUFSPERRE.txt selbst anlegen",
+                      pruefung["text"])
+        self.assertIn("ACHTUNG: KAUFSPERRE.txt liess sich nicht schreiben", text)
+        self.assertNotIn("Verfalls-Check heute nicht moeglich", text)
+        self.assertFalse((pt.ORDNER / "KAUFSPERRE.txt").exists())
+        self.assertFalse((pt.ORDNER / "NOTAUS.txt").exists())
+        ende = self._buch()[-1]
+        self.assertTrue(ende["kaufsperre"])                                  # in diesem Lauf gilt sie
+        self.assertFalse(ende["notaus"])
+        self.assertIn("PermissionError: gesperrt", ende["kaufsperre_nicht_gespeichert"])
+        bericht = (pt.ORDNER / "abendbericht.txt").read_text(encoding="utf-8")
+        self.assertIn("ACHTUNG: Verfalls-Check: ABSCHALTEN (CUSUM 30.0 ueber Schwelle 20.0: Probe; KAUFSPERRE.txt "
+                      "liess sich nicht schreiben", bericht)
+        self.assertIn("ACHTUNG: KAUFSPERRE.txt liess sich nicht schreiben (PermissionError: gesperrt).", bericht)
+        self.assertNotIn("brach mit einem Fehler ab", bericht)
+
+    def test_alarm_mit_schon_vorhandener_kaufsperre_sagt_dass_sie_bleibt(self):
+        """Liegt unter dem Namen schon etwas, das sich nicht ueberschreiben laesst (hier ein Ordner), sperrt es
+        weiter. Der Hinweis darf dann nicht 'ist morgen nicht mehr da' sagen."""
+        self._konto_mit_tagen()
+        self.regeln(True)
+        pt.mt5 = FakeMT5(trend=+1)
+        (pt.ORDNER / "KAUFSPERRE.txt").mkdir()                               # laesst sich nicht als Datei schreiben
+        with mock.patch.object(pt.v, "verfall_pruefen", return_value=self._alarm()):
+            _, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        pruefung, = self._pruefung()
+        self.assertEqual(pruefung["status"], "abschalten")
+        self.assertTrue(pruefung["kaufsperre_nicht_gespeichert"])
+        self.assertIn("Was unter dem Namen schon liegt, bleibt und sperrt auch die naechsten Laeufe", pruefung["text"])
+        self.assertNotIn("Bitte KAUFSPERRE.txt selbst anlegen", pruefung["text"])
+        self.assertFalse((pt.ORDNER / "NOTAUS.txt").exists())
 
     def test_vor_60_paper_tagen_steht_der_verfalls_check_nicht_im_auftragsbuch(self):
         self._konto_mit_tagen(tage=20)

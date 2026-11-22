@@ -16,11 +16,17 @@ Die zehn Bausteine (Nummern wie in deiner Liste):
   7  Slippage Protection        -> limitkurs(), pruefe_fill()
   8  Event Risk Lock            -> lade_termine(), event_sperre()
   9  Exposure Budgeting         -> _budget_kuerzen()
-  10 Emergency Kill Switch      -> notaus_ausloesen(), fehler_melden(), pruefe_kurs()
+  10 Emergency Kill Switch      -> notaus_ausloesen(), kaufsperre_ausloesen(), fehler_melden(), pruefe_kurs()
 
 Wichtige Regel: Orders, die eine Position SCHLIESSEN oder verkleinern, sind immer
 erlaubt (ausser beim Notaus). Risiko abbauen darf man immer, nur neues Risiko
 aufbauen wird gebremst.
+
+Notaus und Kaufsperre (Awas Entscheidung vom 22.11.2026):
+  Notaus (NOTAUS.txt)         stoppt ALLES, auch Schliessen und Stops. Nur von Hand: Du legst die Datei an.
+  Kaufsperre (KAUFSPERRE.txt) sperrt nur neue Kaeufe. Ausgeloest von drei technischen Fehlern in Folge und
+                              vom Alarm des Verfalls-Checks. Schliessen und Stops setzen bleibt erlaubt.
+  Beide bleiben, bis du die Datei loeschst, erst wenn du den Grund kennst.
 """
 from __future__ import annotations
 
@@ -89,7 +95,7 @@ class RisikoEinstellungen:
     stop_risiko_ab_kauf: bool = False
 
     # 10 Emergency Kill Switch
-    max_fehler_in_folge: int = 3         # 3 technische Fehler hintereinander -> Notaus
+    max_fehler_in_folge: int = 3         # 3 technische Fehler hintereinander -> Kaufsperre (nicht Notaus)
     max_kurssprung: float = 0.25         # Kurs springt > 25 % -> vermutlich Datenfehler
 
 
@@ -218,12 +224,15 @@ def _als_datum(d) -> dt.date:
 class RisikoManager:
     def __init__(self, einstellungen: RisikoEinstellungen | None = None,
                  termine: list[tuple[dt.date, str]] | None = None,
-                 notaus_datei: str | Path | None = None):
+                 notaus_datei: str | Path | None = None, kaufsperre_datei: str | Path | None = None):
         self.e = einstellungen or RisikoEinstellungen()
         self.termine = termine or []
         # Notaus-Datei: existiert sie, ist der Handel gestoppt. Du kannst sie auch
         # selbst anlegen (manueller Notaus) und zum Entsperren loeschen.
         self.notaus_datei = Path(notaus_datei) if notaus_datei else None
+        # Kaufsperre-Datei: existiert sie, wird nichts Neues gekauft. Schliessen und Stops gehen weiter.
+        # Ein Alarm (technische Fehler, Verfalls-Check) legt sie an, zum Entsperren loeschst du sie.
+        self.kaufsperre_datei = Path(kaufsperre_datei) if kaufsperre_datei else None
 
         self.hoechststand = None          # fuer Drawdown
         self.letzter_kontostand = None
@@ -233,6 +242,9 @@ class RisikoManager:
         self.dd_gesperrt = False
         self.notaus_aktiv = False
         self.notaus_grund = ""
+        self.alarm_sperre = False         # Kaufsperre aus einem Alarm (technische Fehler, Verfalls-Check)
+        self.alarm_grund = ""
+        self.alarm_nicht_gespeichert = ""  # Fehlertext, wenn sich KAUFSPERRE.txt nicht schreiben liess
         self.fehler_in_folge = 0
         self.orderfehler_in_folge = 0     # gescheiterte Orders in Folge (der Abendlauf merkt sie sich ueber Laeufe)
         self.protokoll: list[str] = []    # alles, was die Risiko-Schicht tut
@@ -267,12 +279,58 @@ class RisikoManager:
             self.notaus_datei.unlink()
         self._log("Notaus zurueckgesetzt")
 
+    def kaufsperre_ausloesen(self, grund: str):
+        """Kaufsperre aus einem Alarm: ab jetzt wird nichts Neues gekauft. Schliessen und Stops setzen bleibt
+        erlaubt, denn das macht das Risiko kleiner (anders als der Notaus). Mit kaufsperre_datei bleibt die Sperre
+        auch fuer die naechsten Laeufe, bis die Datei geloescht wird.
+        Laesst sich die Datei nicht schreiben, gilt die Sperre trotzdem in diesem Lauf. Der Fehler wird nicht
+        weitergereicht (er wuerde sonst den Lauf mitten im Handeln abbrechen), sondern steht in
+        alarm_nicht_gespeichert und im Protokoll."""
+        if not self.alarm_sperre:
+            self._log(f"KAUFSPERRE: {grund}. Es wird nichts Neues gekauft, Schliessen und Stops gehen weiter.")
+        self.alarm_sperre = True
+        self.alarm_grund = grund
+        if self.kaufsperre_datei:
+            try:
+                self.kaufsperre_datei.write_text(f"{dt.datetime.now():%Y-%m-%d %H:%M}  {grund}\n", encoding="utf-8")
+                self.alarm_nicht_gespeichert = ""
+            except OSError as fehler:
+                self.alarm_nicht_gespeichert = f"{type(fehler).__name__}: {fehler}"
+                self._log(f"KAUFSPERRE.txt liess sich nicht schreiben ({self.alarm_nicht_gespeichert}). Die Sperre "
+                          "gilt in diesem Lauf" + (", was unter dem Namen schon liegt, sperrt weiter"
+                                                   if self.kaufsperre_datei.exists() else
+                                                   ", ist aber morgen nicht mehr da"))
+
+    def ist_alarm_sperre(self) -> bool:
+        """True, solange eine Kaufsperre aus einem Alarm gilt, auch eine aus einem frueheren Lauf (Datei)."""
+        if self.kaufsperre_datei and self.kaufsperre_datei.exists() and not self.alarm_sperre:
+            self.alarm_sperre = True
+            try:
+                text = self.kaufsperre_datei.read_text(encoding="utf-8").strip()
+            except (OSError, UnicodeDecodeError):
+                text = ""
+            self.alarm_grund = (f"KAUFSPERRE.txt vorhanden ({text[:200]})" if text else
+                                "KAUFSPERRE.txt vorhanden (aus frueherem Lauf oder von Hand)")
+            self._log(f"KAUFSPERRE: {self.alarm_grund}")
+        return self.alarm_sperre
+
+    def kaufsperre_aufheben(self):
+        """Nur von Hand, nachdem du den Grund verstanden hast: Alarm-Sperre und Fehlerzaehler zuruecksetzen,
+        KAUFSPERRE.txt loeschen. Die Sperre nach Orderfehlern hat ihren eigenen Weg (ordererfolg_melden)."""
+        self.alarm_sperre = False
+        self.alarm_grund = ""
+        self.fehler_in_folge = 0
+        if self.kaufsperre_datei and self.kaufsperre_datei.exists():
+            self.kaufsperre_datei.unlink()
+        self._log("Kaufsperre aus Alarm aufgehoben")
+
     def fehler_melden(self, grund: str):
-        """Technischer Fehler (Verbindung weg, Daten kaputt, Order-Fehler ...)."""
+        """Technischer Fehler (Verbindung weg, Daten kaputt ...). Nach max_fehler_in_folge in Folge gilt die
+        Kaufsperre, NICHT der Notaus: Der Notaus wuerde auch das Schliessen und das Setzen eines Stops verbieten."""
         self.fehler_in_folge += 1
         self._log(f"Technischer Fehler {self.fehler_in_folge}/{self.e.max_fehler_in_folge}: {grund}")
         if self.fehler_in_folge >= self.e.max_fehler_in_folge:
-            self.notaus_ausloesen(f"{self.fehler_in_folge} Fehler in Folge, zuletzt: {grund}")
+            self.kaufsperre_ausloesen(f"{self.fehler_in_folge} technische Fehler in Folge, zuletzt: {grund}")
 
     def erfolg_melden(self):
         self.fehler_in_folge = 0
@@ -295,15 +353,34 @@ class RisikoManager:
     def ordererfolg_melden(self):
         """Eine Order ist ausgefuehrt UND beim Broker bestaetigt: Die Serie der Orderfehler endet."""
         if self.orderfehler_in_folge:
+            aufgehoben = ""
+            if self.orderfehler_sperre:
+                aufgehoben = (" Die Kaufsperre nach Orderfehlern ist aufgehoben." +
+                              (" Die Kaufsperre aus dem Alarm gilt weiter." if self.ist_alarm_sperre() else ""))
             self._log(f"Orderfehler-Serie beendet nach {self.orderfehler_in_folge} in Folge: Eine Order ist "
-                      "ausgefuehrt und beim Broker bestaetigt." + (" Die Kaufsperre ist aufgehoben."
-                                                                    if self.kaufsperre else ""))
+                      "ausgefuehrt und beim Broker bestaetigt." + aufgehoben)
         self.orderfehler_in_folge = 0
 
     @property
-    def kaufsperre(self) -> bool:
+    def orderfehler_sperre(self) -> bool:
         """True nach max_fehler_in_folge gescheiterten Orders in Folge: kein neuer Kauf."""
         return self.orderfehler_in_folge >= self.e.max_fehler_in_folge
+
+    @property
+    def kaufsperre(self) -> bool:
+        """True, wenn eine der beiden Kaufsperren gilt: nach einer Serie von Orderfehlern oder aus einem Alarm
+        (technische Fehler, Verfalls-Check, KAUFSPERRE.txt). Dann wird nichts Neues gekauft."""
+        return self.orderfehler_sperre or self.ist_alarm_sperre()
+
+    @property
+    def kaufsperre_grund(self) -> str:
+        """Warum nichts gekauft wird, fuer Ausgabe und Auftragsbuch. Leer, wenn keine Kaufsperre gilt."""
+        gruende = []
+        if self.ist_alarm_sperre():
+            gruende.append(self.alarm_grund)
+        if self.orderfehler_sperre:
+            gruende.append(f"{self.orderfehler_in_folge} Orderfehler in Folge")
+        return "; ".join(gruende)
 
     def pruefe_kurs(self, ticker: str, kurs: float, letzter_kurs: float | None = None) -> bool:
         """Plausibilitaetscheck fuer Kursdaten. False = Daten nicht benutzen."""
@@ -497,9 +574,9 @@ class RisikoManager:
         if not order.oeffnet:
             return Entscheidung(True, order.menge or 0.0, ["Risiko abbauen ist immer erlaubt"])
 
-        # Kaufsperre nach einer Serie gescheiterter Orders (nur der Abendlauf zaehlt sie)
+        # Kaufsperre: nach einer Serie gescheiterter Orders (nur der Abendlauf zaehlt sie) oder aus einem Alarm
         if self.kaufsperre:
-            return self._ablehnen(order, datum, f"Kaufsperre: {self.orderfehler_in_folge} Orderfehler in Folge")
+            return self._ablehnen(order, datum, f"Kaufsperre: {self.kaufsperre_grund}")
 
         if order.stop is None:
             return self._ablehnen(order, datum, "Keine Stop-Angabe - ohne Stop kein Einstieg")

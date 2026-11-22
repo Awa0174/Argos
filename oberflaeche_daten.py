@@ -170,7 +170,7 @@ def abschnitt_risiko(demo: bool) -> dict:
 
     stichworte = ["Exposure-Budget", "Gesamtrisiko", "Klumpenrisiko", "halbe Groesse", "Event-Sperre",
                   "Tagesverlust", "neue Trades gesperrt", "Spread", "Slippage-Schutz", "Stop bei",
-                  "NOTAUS", "Technischer Fehler"]
+                  "NOTAUS", "KAUFSPERRE", "Technischer Fehler"]
     zaehler = {w: sum(w in z for z in risiko.protokoll) for w in stichworte}
     e = risiko.e
     einstellungen = {k: (zahl(w) if isinstance(w, (int, float)) and not isinstance(w, bool) else str(w))
@@ -286,7 +286,8 @@ def abschnitt_validierung(demo: bool) -> dict:
 
 def abschnitt_paper() -> dict:
     """Paper Trading: liest nur die Dateien, die paper_trading_mt5.py schreibt. Verbindet NICHT mit MT5."""
-    ergebnis = {"notaus": (ORDNER / "NOTAUS.txt").exists(), "konto": [], "protokoll": [], "zustand": None}
+    ergebnis = {"notaus": (ORDNER / "NOTAUS.txt").exists(), "kaufsperre": (ORDNER / "KAUFSPERRE.txt").exists(),
+                "konto": [], "protokoll": [], "zustand": None}
     konto = ORDNER / "paper_konto.csv"
     if konto.exists():
         from paper_trading_mt5 import konto_lesen    # feste Datumsformate, vertraegt eine in Excel gespeicherte Datei

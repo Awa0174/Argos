@@ -131,8 +131,8 @@ def baue(eintraege: list[dict], lauf_id: str | None = None) -> dict:
                                                    "hinweis")}, "beleg": _beleg(e)}
                          for e in meine if e["art"] == "WIEDERANLAUF"],
         "endzustand": None if fuss is None else {k: fuss.get(k) for k in (
-            "positionen", "orderfehler_in_folge", "notaus", "notaus_grund", "zustand_gespeichert", "abgebrochen",
-            "auftragsbuch_luecken")},
+            "positionen", "orderfehler_in_folge", "kaufsperre", "kaufsperre_grund", "kaufsperre_nicht_gespeichert",
+            "notaus", "notaus_grund", "zustand_gespeichert", "abgebrochen", "auftragsbuch_luecken")},
         "risiko_zeilen": (fuss or {}).get("risiko_zeilen") or [],
         "belege": {"kopf": _beleg(kopf), "ende": _beleg(fuss) if fuss else None,
                    "regeln": _beleg(regeln) if regeln else None},
@@ -209,6 +209,14 @@ def auffaelligkeiten(b: dict) -> list[dict]:
                  b["belege"]["ende"])
         if ende.get("notaus"):
             fund("ACHTUNG", f"NOTAUS ist aktiv: {ende.get('notaus_grund')}", b["belege"]["ende"])
+        elif ende.get("kaufsperre"):
+            grund = ende.get("kaufsperre_grund") or (f"{ende['orderfehler_in_folge']} Orderfehler in Folge"
+                                                      if ende.get("orderfehler_in_folge") else "Grund nicht vermerkt")
+            fund("ACHTUNG", f"KAUFSPERRE ist aktiv: {grund}. Es wird nichts Neues gekauft, Schliessen und Stops gehen "
+                 "weiter.", b["belege"]["ende"])
+        if ende.get("kaufsperre_nicht_gespeichert"):
+            fund("ACHTUNG", f"KAUFSPERRE.txt liess sich nicht schreiben ({ende['kaufsperre_nicht_gespeichert']}).",
+                 b["belege"]["ende"])
         if ende.get("orderfehler_in_folge"):
             fund("HINWEIS", f"Orderfehler in Folge: {ende['orderfehler_in_folge']}. Die Serie endet erst mit einer "
                  "ausgefuehrten und bestaetigten Order.", b["belege"]["ende"])
@@ -221,7 +229,8 @@ def auffaelligkeiten(b: dict) -> list[dict]:
         if p["name"] != "verfall":
             continue
         if p["status"] == "abschalten":
-            fund("ACHTUNG", f"Verfalls-Check: ABSCHALTEN ({p['text']}). Das hat den Notaus ausgeloest.", p["beleg"])
+            fund("ACHTUNG", f"Verfalls-Check: ABSCHALTEN ({p['text']}). Das hat die Kaufsperre ausgeloest: Es wird "
+                 "nichts Neues gekauft, Schliessen und Stops gehen weiter.", p["beleg"])
         elif p["status"] == "fehler":
             fund("ACHTUNG", f"Verfalls-Check: Die Rechnung brach mit einem Fehler ab ({p['text']}). Der Lauf ging "
                  "weiter, geprueft wurde heute nichts.", p["beleg"])
