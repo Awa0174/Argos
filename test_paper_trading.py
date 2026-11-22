@@ -10,6 +10,7 @@ import io
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -42,7 +43,28 @@ class TestPaperTrading(unittest.TestCase):
         self.alt_ordner, self.alt_zustand = pt.ORDNER, pt.ZUSTAND
         pt.ORDNER = Path(self.ordner.name)
         pt.ZUSTAND = pt.ORDNER / "paper_zustand.json"
+        # Auch regeln.py schaut nicht in den Projektordner: Dort liegen auf dem Laptop die echte Freigabe-Liste und
+        # der echte Holdout-Tresor. Ein gescheiterter echter Holdout von SMA 200 (GLD) liess sonst einen Test hier
+        # scheitern, nur auf dem Laptop (Fund der Gegenpruefung vom 22.11.2026)
+        for name, wert in (("ORDNER", pt.ORDNER), ("FREIGABE_DATEI", pt.ORDNER / "regeln_freigabe.json")):
+            umleitung = mock.patch.object(rg, name, wert)
+            umleitung.start()
+            self.addCleanup(umleitung.stop)
         pt.SYMBOLE = {"US500": "Aktien USA"}
+        # Die Tests spielen meist feste Abende im November 2026 nach. Nach der echten Uhr laege das Ziel einer
+        # Vorhersage (20 Handelstage voraus) ab dem 17.12.2026 in der Vergangenheit: Sie fiele weg, eine WARNUNG
+        # stuende in der Ausgabe, und zwei Tests prueften nichts mehr (Fund der Gegenpruefung vom 22.11.2026).
+        # Hier entsteht jede Vorhersage deshalb am Abend nach ihrer letzten Kerze, nicht nach der echten Uhr.
+        echt = pt.VorhersageGedaechtnis
+
+        class VorhersagenAmTestAbend(echt):
+            def speichern(self, strategie, ticker, basis_datum, *rest, jetzt=None, **k):
+                abend = pd.Timestamp(basis_datum).date() + dt.timedelta(days=1)
+                jetzt = jetzt or dt.datetime.combine(abend, dt.time(21, 30), tzinfo=dt.timezone.utc)
+                return super().speichern(strategie, ticker, basis_datum, *rest, jetzt=jetzt, **k)
+        uhr = mock.patch.object(pt, "VorhersageGedaechtnis", VorhersagenAmTestAbend)
+        uhr.start()
+        self.addCleanup(uhr.stop)
         self.alt_frage = pt.regel_entscheidungen
         # Die Tests pruefen beide Fassungen der Risiko-Schicht. Ohne Angabe gilt hier "standard", egal was oben
         # in paper_trading_mt5.py gerade eingestellt ist. Die Tests zur Notbremse stellen selbst um.
@@ -292,6 +314,37 @@ class TestPaperTrading(unittest.TestCase):
             self.assertEqual((aktionen, f.gesendet), ([], []))
             self.assertIn("(letzte vom 20.10.2026, 30 Tage alt) -> uebersprungen", text)
             self.assertEqual(self._zustand()["offen"], ["US500"])            # sie gilt weiter als offen
+
+    def test_kerzen_der_attrappe_haengen_nicht_an_der_zeitzone_des_rechners(self):
+        """Fund vom Laptop (22.11.2026): Die Attrappe rechnete die Kerzen mit der Zeitzone des Rechners. In Berlin
+        begann die letzte Kerze am Vortag um 23 Uhr, und zwei Tests scheiterten nur dort. MT5 liefert die Zeit des
+        Brokers so, als waere sie UTC, tageskerzen() liest sie so zurueck: Der Tag muss ueberall derselbe sein.
+        Dazu: Die heutige, noch laufende Kerze bleibt weg (die Attrappe fuehrt sie seit der Gegenpruefung)."""
+        tag = dt.date(2026, 11, 1)
+        zonen = ("Europe/Berlin", "America/New_York", "Pacific/Kiritimati", "UTC")
+        if not hasattr(time, "tzset"):
+            zonen = (None,)                                   # unter Windows nur die Zeitzone dieses Rechners
+        verschoben = 0
+        for zone in zonen:
+            try:
+                with mock.patch.dict(os.environ, {"TZ": zone} if zone else {}):
+                    if zone:
+                        time.tzset()
+                    wirkt = zone in (None, "UTC") or time.timezone != 0 or time.altzone != 0
+                    pt.mt5 = f = FakeMT5(letzte_kerze=tag)
+                    kerzen = pt.tageskerzen("US500")
+                    laufend = pd.to_datetime(f.copy_rates_from_pos("US500", 0, 0, 1)["time"], unit="s")
+            finally:
+                if zone:
+                    time.tzset()                              # TZ ist wieder wie vorher: das auch Python sagen
+            if not wirkt:
+                continue                                      # ohne Zeitzonen-Daten rechnet der Rechner in UTC
+            verschoben += zone not in (None, "UTC")
+            self.assertEqual(kerzen.index[-1], pd.Timestamp(tag), zone)
+            self.assertTrue((kerzen.index == kerzen.index.normalize()).all(), zone)     # jede Kerze um 0 Uhr
+            self.assertEqual(list(laufend), [pd.Timestamp(tag) + pd.Timedelta(days=1)], zone)
+        if zonen != (None,) and not verschoben:
+            self.skipTest("Auf diesem Rechner fehlen die Daten der Zeitzonen")
 
     def test_status_zeile_erklaert_warum_nichts_passiert(self):
         import contextlib, io
@@ -791,13 +844,17 @@ class TestPaperTrading(unittest.TestCase):
     def test_antwort_verloren_aber_gekauft_wird_beim_broker_erkannt(self):
         """Die Order kommt beim Broker an, die Antwort geht verloren. Frueher galt das als 'nicht ausgefuehrt':
         Der Zustand wusste nichts von der Position. Jetzt sieht der Lauf beim Broker nach."""
+        # Heute, nicht ein fester Tag: Die Vorhersage nach dem Kauf zielt 20 Handelstage voraus und wird nur
+        # gespeichert, wenn ihr Ziel nach der echten Uhr noch kommt. Mit dem 19.11.2026 scheiterte der Test ab dem
+        # 17.12.2026 auf jedem Rechner (Fund der Gegenpruefung vom 22.11.2026)
+        heute = dt.date.today()
         for stoerung in ("antwort_verloren", "fehler_danach", "zeit_abgelaufen_doch"):
             with self.subTest(stoerung=stoerung):
                 for datei in pt.ORDNER.iterdir():
                     datei.unlink()
                 self.regeln(True)
                 pt.mt5 = f = FakeMT5(trend=+1, stoerung=stoerung)
-                aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
+                aktionen, text = self._status(handeln=True, heute=heute)
                 self.assertEqual([a["aktion"] for a in aktionen], ["KAUF"])
                 self.assertIn("die Antwort fehlte, aber beim Broker ist die Order wirksam geworden",
                               aktionen[0]["info"])
@@ -808,7 +865,7 @@ class TestPaperTrading(unittest.TestCase):
                 self.assertEqual(self._arten()[2:5], [("ABSICHT", ""), ("ANTWORT", "keine_antwort"),
                                                       ("ABGLEICH", "nachtraeglich_ausgefuehrt")])
                 f.stoerung = None                                             # naechster Abend: kein zweiter Kauf
-                aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 20))
+                aktionen, text = self._status(handeln=True, heute=heute + dt.timedelta(days=1))
                 self.assertEqual(len([o for o in f.gesendet if o.get("type") == f.ORDER_TYPE_BUY
                                       and o["action"] == f.TRADE_ACTION_DEAL]), 1)
 
@@ -1037,6 +1094,8 @@ class TestPaperTrading(unittest.TestCase):
         aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
         self.assertEqual([a["aktion"] for a in aktionen], ["KAUF"])
         self.assertIn("WARNUNG: Die Vorhersage zu US500 konnte nicht gespeichert werden", text)
+        self.assertRegex(text, r"gespeichert werden \((IsADirectoryError|PermissionError):")  # Linux | Windows
+        self.assertNotIn("ValueError", text)                                  # wirklich der Schreibfehler
         self.assertEqual(self._protokoll(), ["KAUF"])                         # der Lauf lief zu Ende
         self.assertEqual(self._arten()[-1], ("LAUF_ENDE", ""))
 

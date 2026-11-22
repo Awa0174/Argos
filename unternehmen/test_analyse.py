@@ -13,6 +13,7 @@ from unittest import mock
 import pandas as pd
 
 from unternehmen import analyse, demo_daten, edgar
+from unternehmen import ueberraschung as ue
 
 UA = {edgar.UMGEBUNGSVARIABLE: "Argos-Test test@example.com"}
 
@@ -22,6 +23,15 @@ def demo_client():
 
 
 class TestAnalyse(unittest.TestCase):
+    def setUp(self):
+        # Die eigene Konsens-Liste (unternehmen/konsens.csv, nur auf dem Laptop) bleibt aussen vor: Eine Datei in
+        # einem anderen Format liess sonst drei Tests scheitern (Fund der Gegenpruefung vom 22.11.2026)
+        ordner = tempfile.TemporaryDirectory()
+        self.addCleanup(ordner.cleanup)
+        konsens = mock.patch.object(ue, "KONSENS_DATEI", Path(ordner.name) / "konsens.csv")
+        konsens.start()
+        self.addCleanup(konsens.stop)
+
     def test_alle_bausteine_im_bericht(self):
         with mock.patch.dict(os.environ, UA):
             e = analyse.analysiere(demo_client(), "DEMO")
@@ -57,10 +67,21 @@ class TestAnalyse(unittest.TestCase):
             self.assertIn("UNTERNEHMENSANALYSE DEMO", ausgabe.getvalue())
 
     def test_fehlender_user_agent_gibt_verstaendliche_meldung(self):
-        with mock.patch.dict(os.environ, {edgar.UMGEBUNGSVARIABLE: ""}):
-            with redirect_stdout(io.StringIO()), mock.patch("sys.stderr", new_callable=io.StringIO) as fehler:
-                self.assertEqual(analyse.main(["AAPL"]), 1)
+        # Mit leerem Zwischenspeicher und Bericht-Ordner auf Zeit: Bis zum 22.11.2026 nahm der Test den echten
+        # unternehmen/sec_cache. Lag dort eine frische Abfrage (auf dem Laptop nach einer echten Analyse), brauchte
+        # main() keinen User-Agent, gab 0 zurueck und schrieb einen Bericht in den Projektordner (Fund der
+        # Gegenpruefung)
+        with tempfile.TemporaryDirectory() as ordner:
+            class SecClientAufZeit(edgar.SecClient):
+                def __init__(self, cache_ordner=None, **k):
+                    super().__init__(Path(ordner) / "sec_cache", **k)
+            with mock.patch.dict(os.environ, {edgar.UMGEBUNGSVARIABLE: ""}), \
+                    mock.patch.object(edgar, "SecClient", SecClientAufZeit), \
+                    mock.patch.object(analyse, "BERICHT_ORDNER", Path(ordner) / "berichte"):
+                with redirect_stdout(io.StringIO()), mock.patch("sys.stderr", new_callable=io.StringIO) as fehler:
+                    self.assertEqual(analyse.main(["AAPL"]), 1)
             self.assertIn("SEC_USER_AGENT", fehler.getvalue())
+            self.assertFalse((Path(ordner) / "berichte").exists())
 
 
 if __name__ == "__main__":

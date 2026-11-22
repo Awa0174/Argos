@@ -19,6 +19,7 @@ import textwrap
 import unittest
 import zoneinfo
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -642,6 +643,75 @@ class TestMelder(unittest.TestCase):
                     f.write("x")
             self.assertEqual(gelesen, [str(datei)] * 3)
             self.assertIs(open, echt)
+
+    def test_dateien_beobachten_zaehlt_systemdateien_auf_jedem_rechner_nicht(self):
+        # Fund vom Laptop (22.11.2026): pandas ab 3.1 sucht beim ersten read_csv nach /sys/fs/cgroup/cpu.max.
+        # Unter Windows fehlt die Datei, Python meldet den Versuch trotzdem, und dort zaehlte er als Lesen der Regel.
+        # So fragt pandas: open() ohne vorher nachzusehen, ob es die Datei gibt
+        pfade = ("/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/cpu/cpu.cfs_quota_us",
+                 "/sys/fs/cgroup/cpu/cpu.cfs_period_us", "/proc/cpuinfo")
+        with tempfile.TemporaryDirectory() as ordner:
+            datei = Path(ordner) / "merkmal.csv"
+            datei.write_text("1.0\n")
+            with v.dateien_beobachten() as gelesen:
+                for pfad in pfade:
+                    try:
+                        with open(pfad, encoding="utf-8") as f:
+                            f.read()
+                    except (OSError, ValueError):
+                        pass
+                datei.read_text()                                    # das eigene Merkmal zaehlt weiter
+            self.assertEqual(gelesen, [str(datei)])
+        # Wie unter Windows: Ein Pfad von Linux gilt dort als System, wenn nichts da liegt (ein Versuch wie oben).
+        # Liegt dort etwas, zaehlt er weiter (/dev/merkmal.csv ist unter Windows C:\dev\merkmal.csv)
+        da = [p for p in ("/proc/self/status", "/etc/hosts", "/dev/null") if os.path.lexists(p)]
+        for windows in (True, False):
+            system = v._system_ordner("nt" if windows else "posix", "C:\\Windows")
+            with mock.patch.object(v, "_WINDOWS", windows), mock.patch.object(v, "_SYSTEM_ORDNER", system):
+                self.assertTrue(v._datei_einer_bibliothek("/sys/fs/cgroup/gibt_es_nicht_7f3a"), windows)
+                self.assertFalse(v._datei_einer_bibliothek("/dev/shm/merkmal.csv"), windows)   # dort schreibt jeder
+                self.assertTrue(v._datei_einer_bibliothek("/dev/shm/venv/lib/site-packages/scipy/x.npz"), windows)
+                self.assertFalse(v._datei_einer_bibliothek(str(Path(tempfile.gettempdir()) / "merkmal.csv")), windows)
+                for pfad in da:                                      # unter Windows gibt es meist keinen
+                    self.assertEqual(v._datei_einer_bibliothek(pfad), not windows, (pfad, windows))
+        self.assertIn(Path("C:\\Windows"), v._system_ordner("nt", "C:\\Windows"))
+        self.assertNotIn(Path("/sys"), v._system_ordner("nt", "C:\\Windows"))
+        self.assertIn(Path("/sys"), v._system_ordner("posix", "C:\\Windows"))
+        self.assertNotIn(Path("C:\\Windows"), v._system_ordner("posix", "C:\\Windows"))
+
+    @unittest.skipUnless(os.name == "nt", "nur unter Windows")
+    def test_windows_pfad_ohne_laufwerk_zaehlt_wenn_dort_etwas_liegt(self):
+        # Unter Windows ist /dev/merkmal.csv die Datei \dev\merkmal.csv auf dem aktuellen Laufwerk. Liegt dort etwas,
+        # zaehlt das Lesen. Liegt dort nichts (ein Versuch wie bei pandas und /sys/fs/cgroup), zaehlt es nicht.
+        # Nachgestellt mit einem Ordner auf Zeit, ohne Laufwerk geschrieben, als waere er ein Ordner von Linux
+        with tempfile.TemporaryDirectory() as ordner:
+            ordner = Path(ordner)
+            if ordner.drive.lower() != Path.cwd().drive.lower():
+                self.skipTest("Der Ordner auf Zeit liegt auf einem anderen Laufwerk")
+            ohne = Path("\\") / ordner.relative_to(ordner.anchor)
+            (ordner / "merkmal.csv").write_text("x\n1.0\n", encoding="utf-8")
+            with mock.patch.object(v, "_LINUX_ORDNER", [ohne]):
+                self.assertFalse(v._datei_einer_bibliothek(str(ohne / "merkmal.csv")))
+                self.assertTrue(v._datei_einer_bibliothek(str(ohne / "fehlt.csv")))
+                with v.dateien_beobachten() as gelesen:
+                    with open(str(ohne / "merkmal.csv"), encoding="utf-8") as f:
+                        f.read()
+                    try:
+                        open(str(ohne / "fehlt.csv"), encoding="utf-8").close()
+                    except OSError:
+                        pass
+                self.assertEqual(gelesen, [str(ohne / "merkmal.csv")])
+
+    @unittest.skipUnless(os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK), "kein /dev/shm")
+    def test_dateien_beobachten_sieht_merkmal_im_geteilten_speicher(self):
+        # Fund der Gegenpruefung (22.11.2026): /dev/shm zaehlte als System. Dort kann aber jedes Programm schreiben,
+        # auch joblib.Memory: Ein Merkmal, das dort liegt, blieb unsichtbar
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as ordner:
+            datei = Path(ordner) / "merkmal.csv"
+            pd.DataFrame({"x": [1.0, 2.0]}).to_csv(datei)
+            with v.dateien_beobachten() as gelesen:
+                pd.read_csv(datei)
+            self.assertEqual(gelesen, [str(datei)])
 
 
 class TestWochenSpur(unittest.TestCase):

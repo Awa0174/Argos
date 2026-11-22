@@ -390,12 +390,30 @@ _HARMLOSE_MODULE = {"typing", "abc", "_abc", "logging", "threading", "_thread", 
 _LESER = {"pandas", "numpy", "json", "pickle", "csv", "pathlib", "io", "_io", "codecs", "gzip", "bz2", "lzma",
           "zipfile", "tarfile", "tomllib", "configparser", "joblib", "scipy", "xml", "shelve", "dbm", "sqlalchemy",
           "fsspec", "fastparquet", "openpyxl", "xlrd", "pyxlsb", "odf", "python_calamine", "contextlib", "functools"}
-# Ordner, in denen niemand ein Merkmal ablegt: das System und die Zeitzonen (die liest Python ohne eigenen
-# Aufrufer in der Kette, es saehe sonst aus wie ein Zugriff der Regel)
-_SYSTEM_ORDNER = [Path(o) for o in ("/proc", "/sys", "/dev", "/etc", "/usr/share", "/usr/lib", "/usr/local/share",
-                                    "/var/db/timezone", *zoneinfo.TZPATH) if os.name == "posix" or o in zoneinfo.TZPATH]
-if os.name == "nt" and os.environ.get("SystemRoot"):
-    _SYSTEM_ORDNER.append(Path(os.environ["SystemRoot"]))
+
+
+# Ordner von Linux und macOS, in denen niemand ein Merkmal ablegt ...
+_LINUX_ORDNER = [Path(o) for o in ("/proc", "/sys", "/dev", "/etc", "/usr/share", "/usr/lib", "/usr/local/share",
+                                   "/var/db/timezone")]
+# ... ausser diesen: Dort kann jedes Programm schreiben (Speicher im Arbeitsspeicher), also auch ein Merkmal ablegen
+_GETEILTE_ORDNER = [Path(o) for o in ("/dev/shm", "/run/shm")]
+_WINDOWS = os.name == "nt"
+
+
+def _system_ordner(betriebssystem: str = os.name, systemroot: str | None = os.environ.get("SystemRoot")) -> list[Path]:
+    """Ordner, in denen niemand ein Merkmal ablegt: das System und die Zeitzonen (die liest Python ohne eigenen
+    Aufrufer in der Kette, es saehe sonst aus wie ein Zugriff der Regel). Unter Linux und macOS sind das die
+    _LINUX_ORDNER, unter Windows der Windows-Ordner. Wie unter Windows ein Pfad von Linux zaehlt
+    (/sys/fs/cgroup/cpu.max), regelt _datei_einer_bibliothek()."""
+    ordner = [Path(o) for o in zoneinfo.TZPATH]
+    if betriebssystem == "posix":
+        ordner = [*_LINUX_ORDNER, *ordner]
+    elif betriebssystem == "nt" and systemroot:
+        ordner.append(Path(systemroot))
+    return ordner
+
+
+_SYSTEM_ORDNER = _system_ordner()
 # Tage als Text, in den ueblichen Schreibweisen: 2020-03-09, 2020/03/09, 09.03.2020, 09.03.20, 03/09/2020,
 # 9. Maerz 2020, 09 Mar 2020, Mar 9, 2020, Mar 2020, 2020Q1, 2020-W12. Acht Ziffern am Stueck (20200309) zaehlen
 # schon als Zahl.
@@ -763,11 +781,24 @@ _HAKEN: list[bool] = []              # [] = noch nicht versucht, [True] = der Ha
 
 def _datei_einer_bibliothek(datei: str) -> bool:
     """Liegt die Datei in Python selbst, in einem installierten Paket oder im System (/proc, /sys ...)?
-    Solche Dateien liest eine Bibliothek fuer sich selbst, niemand hat dort ein Merkmal abgelegt."""
+    Solche Dateien liest eine Bibliothek fuer sich selbst, niemand hat dort ein Merkmal abgelegt.
+    Nicht dazu gehoert /dev/shm: Dort kann jedes Programm schreiben (auch joblib.Memory), also auch ein Merkmal.
+
+    Unter Windows fragen Bibliotheken auch nach Dateien von Linux: pandas ab 3.1 versucht beim ersten read_csv,
+    /sys/fs/cgroup/cpu.max zu oeffnen. Die Datei fehlt dort, Python meldet den Versuch aber trotzdem. Bis zum
+    22.11.2026 zaehlte er auf dem Laptop als Lesen der Regel (Fund vom Laptop, ein Test scheiterte nur dort).
+    Seitdem gilt so ein Pfad unter Windows als System, wenn dort nichts liegt. Liegt dort etwas, zaehlt er weiter:
+    /dev/merkmal.csv ist unter Windows C:\\dev\\merkmal.csv, und C:\\dev ist ein ueblicher Ordner fuer Code."""
     pfad = Path(datei)
     if "site-packages" in pfad.parts or "dist-packages" in pfad.parts:
         return True
-    return any(pfad.is_relative_to(ordner) for ordner in (*_PYTHON_ORDNER, *_SYSTEM_ORDNER))
+    if any(pfad.is_relative_to(ordner) for ordner in _PYTHON_ORDNER):
+        return True                                          # auch ein Python, das selbst in /dev/shm liegt
+    if any(pfad.is_relative_to(ordner) for ordner in _GETEILTE_ORDNER):
+        return False
+    if any(pfad.is_relative_to(ordner) for ordner in _SYSTEM_ORDNER):
+        return True
+    return _WINDOWS and any(pfad.is_relative_to(o) for o in _LINUX_ORDNER) and not os.path.lexists(datei)
 
 
 def _eigener_code_liest(rahmen) -> bool:

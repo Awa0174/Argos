@@ -21,6 +21,24 @@ import regeln_pruefen as rp
 import validierung as v
 from backtest_mit_risiko import demo_daten
 
+_PROJEKT_ORDNER = rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO
+_ORDNER_AUF_ZEIT = tempfile.TemporaryDirectory()
+
+
+def setUpModule():
+    """Kein Test hier schaut in den echten Projektordner. Dort liegen auf dem Laptop die echte Freigabe-Liste, der
+    Holdout-Tresor, das Versuchsbuch und eigene Dateien wie konsens.csv (Fund der Gegenpruefung vom 22.11.2026:
+    ein Test haette den echten Holdout oeffnen koennen, vier lasen konsens.csv). Wer einen eigenen Ordner braucht,
+    stellt ihn wie bisher selbst ein und danach zurueck."""
+    ordner = Path(_ORDNER_AUF_ZEIT.name)
+    rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO = ordner, ordner / "regeln_freigabe.json", \
+        ordner / "regeln_freigabe_demo.json"
+
+
+def tearDownModule():
+    rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO = _PROJEKT_ORDNER
+    _ORDNER_AUF_ZEIT.cleanup()
+
 
 def stimme(regel, mt5, frei, gewicht, fehler=""):
     return {"regel": regel, "bereich": "Test", "ziel": "X", "mt5": mt5, "freigegeben": frei,
@@ -1382,7 +1400,14 @@ class TestPruefen(unittest.TestCase):
                 rg.freigabe_laden(d / "f.json")
             self.assertIn("beschaedigt", str(ex.exception))
             self.assertIn("regeln_pruefen.py", str(ex.exception))
-            self.assertIsNone(rp.holdout_oeffnen("SMA 200 (GLD)", eingabe=lambda frage: "OEFFNEN"))
+            # Die Tuer zum Holdout bleibt zu, weil die Liste beschaedigt ist. Bis zum 22.11.2026 lief dieser Aufruf
+            # gegen den Projektordner: Auf dem Laptop haette er den echten Holdout geoeffnet, wenn SMA 200 (GLD) dort
+            # freigegeben ist (Fund der Gegenpruefung). Jetzt auf d umgeleitet, und sammeln darf nie gefragt werden.
+            with mock.patch.object(rg, "ORDNER", d), mock.patch.object(rg, "FREIGABE_DATEI", d / "f.json"), \
+                    mock.patch.object(rg, "sammeln", side_effect=AssertionError("der Holdout darf hier nicht rechnen")):
+                self.assertIsNone(rp.holdout_oeffnen("SMA 200 (GLD)", eingabe=lambda frage: "OEFFNEN"))
+            self.assertIn("f.json ist beschaedigt", "\n".join(rp.bericht))
+            self.assertFalse((d / rg.TRESOR).exists())
             self._echter_lauf(d, [], regeln)                              # der Gesamt-Lauf repariert sie
             self.assertIn("beschaedigt", (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
             self.assertEqual(len(rg.freigabe_laden(d / "f.json")["regeln"]), 2)

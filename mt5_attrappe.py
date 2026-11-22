@@ -56,9 +56,13 @@ class FakeMT5:
         rng = np.random.default_rng(3)
         n = 600
         close = 4000 * np.exp(np.cumsum(rng.normal(0.002 * trend, 0.008, n)))
-        t0 = int(dt.datetime(2024, 1, 1).timestamp())
+        # Wie MT5: Sekunden seit 1970, die Zeit des Brokers so geschrieben, als waere sie UTC (paper_trading_mt5
+        # liest sie mit pd.to_datetime(unit="s") zurueck). Bis zum 22.11.2026 rechnete die Attrappe hier mit der
+        # Zeitzone des Rechners: Auf dem Laptop (Berlin) begann die letzte Kerze am Vortag um 23 Uhr, und zwei
+        # Tests scheiterten nur dort (Fund vom Laptop).
+        t0 = int(dt.datetime(2024, 1, 1, tzinfo=dt.timezone.utc).timestamp())
         if letzte_kerze is not None:
-            t0 = int(dt.datetime.combine(letzte_kerze, dt.time()).timestamp()) - (n - 1) * 86400
+            t0 = int(dt.datetime.combine(letzte_kerze, dt.time(), tzinfo=dt.timezone.utc).timestamp()) - (n - 1) * 86400
         self.rates = np.zeros(n, dtype=[("time", "i8"), ("open", "f8"), ("high", "f8"), ("low", "f8"),
                                         ("close", "f8"), ("tick_volume", "i8"), ("spread", "i4"),
                                         ("real_volume", "i8")])
@@ -68,6 +72,11 @@ class FakeMT5:
         self.rates["high"] = close * 1.006
         self.rates["low"] = close * 0.994
         self.rates["spread"] = 50                         # 50 Punkte a 0.01 = 0.5
+        # Dahinter die heutige, noch laufende Kerze (wie bei MT5). Sie zaehlt mit, wenn man ab Position 0 fragt;
+        # tageskerzen() fragt ab 1 und laesst sie weg. Bis zum 22.11.2026 kannte die Attrappe sie nicht (Fund der
+        # Gegenpruefung): Ob die laufende Kerze wirklich wegbleibt, prueft jetzt ein Test.
+        self.laufend = self.rates[-1:].copy()
+        self.laufend["time"] += 86400
         self.letzter = float(close[-1])
 
     def initialize(self): return True
@@ -78,7 +87,11 @@ class FakeMT5:
                   equity=10_000.0, balance=10_000.0, trade_mode=self.modus)
     def symbol_select(self, s, an): return True
     def symbols_get(self, group=""): return [NS(name="US500", description="S&P 500")]
-    def copy_rates_from_pos(self, s, tf, start, n): return self.rates[-n:]
+    def copy_rates_from_pos(self, s, tf, start, n):
+        """Wie MT5: Position 0 ist die laufende Kerze, start zaehlt von dort zurueck."""
+        alle = np.concatenate([self.rates, self.laufend])
+        ende = max(0, len(alle) - start)                  # weiter zurueck als die Geschichte: nichts
+        return alle[max(0, ende - n):ende]
     def symbol_info(self, s):
         # 1 Lot = 1 x Index, 1 Punkt Bewegung = 1 EUR
         return NS(trade_tick_value=0.01, trade_tick_size=0.01, volume_min=0.1, volume_max=100,
