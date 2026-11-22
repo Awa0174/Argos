@@ -171,8 +171,11 @@ Genau das soll nach Orderfehlern möglich bleiben.
 
 Seit dem 22.11.2026 gibt es dieselbe Kaufsperre auch nach einem **Alarm**: nach drei technischen Fehlern in Folge und
 wenn der Verfalls-Check „abschalten“ meldet. Dann legt das Programm die Datei `KAUFSPERRE.txt` an und schreibt den
-Grund hinein. Sie bleibt, bis du sie löschst. Lösche sie erst, wenn du den Grund kennst (er steht in der Datei und im
-Abendbericht). `--orderfehler-zuruecksetzen` hebt nur die Sperre nach Orderfehlern auf, nicht die aus einem Alarm.
+Grund hinein. Ein weiterer Alarm hängt seinen Grund als neue Zeile an. Sie bleibt, bis du sie löschst. Lösche sie
+erst, wenn du den Grund kennst (er steht in der Datei und im Abendbericht). `--orderfehler-zuruecksetzen` hebt nur
+die Sperre nach Orderfehlern auf, nicht die aus einem Alarm. Liegt `KAUFSPERRE.txt` oder `NOTAUS.txt` noch im Ordner,
+sagt es das mit ACHTUNG. Liegen `NOTAUS.txt` und `KAUFSPERRE.txt` zugleich, nennen Ausgabe, Abendbericht und
+Oberfläche beide. Wer nur `NOTAUS.txt` löscht, hat danach noch die Kaufsperre.
 
 **Der Abendbericht** entsteht nach jedem Lauf nur aus dem Auftragsbuch. Er nennt Lauf-ID, Zeit, Datenstand je Symbol,
 die Regeln des Abends, die Fassung der Risiko-Schicht, jede beabsichtigte Aktion, die Antwort des Brokers, den
@@ -199,6 +202,7 @@ kauft das Programm auf dem Demokonto die kleinste Menge mit Stop, ändert den St
 wieder. Jeder der drei Schritte läuft durch das Auftragsbuch. Das kostet auf dem Demokonto den Spread der kleinsten
 Menge. Keine Regel löst das aus, und `paper_zustand.json` bleibt unberührt. Ist der Markt geschlossen (Wochenende),
 lehnt der Broker ab. Auch das ist ein brauchbarer Probelauf, weil er zeigt, wie ein echtes MT5 eine Ablehnung meldet.
+Liegt `KAUFSPERRE.txt` im Ordner, bricht die Probe vor dem Kauf ab und sendet nichts.
 Schick mir danach bitte die Ausgabe von `python abendbericht.py`.
 
 **Was noch nicht belegt ist:** Alles hier ist gegen einen nachgebauten Broker getestet. Ob ein echtes MT5 die
