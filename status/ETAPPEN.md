@@ -149,3 +149,104 @@ mit echten Kursen und Laufzettel steht noch aus.
 - Laufzettel: Der Makro-Score und der Konflikt-Index werden schon vor der Prüfung gebaut und nicht eingefroren. Diese
   Regeln lassen sich nur so weit nachrechnen, wie ihre Quelle heute noch dasselbe liefert. Prüfung 5 und die Punkte
   hängen am Versuchsbuch und werden beim Nachrechnen nicht verglichen. Ein Lauf mit echten Kursen steht noch aus.
+
+## Etappe 4: Ereignisregister und Öl-Studie (22.11.2026)
+
+Das ist Schritt 3 der Reihenfolge aus Etappe 1. Erfüllt Verbesserung 3 (Ereignisregister) und den ersten Teil von
+Verbesserung 4 (Ereignisstudien und Chartvergleiche). Behebt die drei Funde aus Etappe 1 zur alten Ereignisstudie
+(Kurslücke mitgezählt, zu viele Fehlalarme, kein Register und kein Börsenkalender).
+
+**Vorab festgelegt:** Die Regel der Öl-Studie steht in `HYPOTHESEN.md` (Commit e50a79a). Sie wurde gepusht, bevor die
+Liste gesammelt und bevor ein Kurs gerechnet wurde. Hauptzahl: Familie A (Kürzungen der OPEC, von OPEC+ oder
+Saudi-Arabiens ab 2000, mindestens 0,1 mb/d), XLE, Einstieg zum ersten handelbaren Kurs, Ausstieg nach 5 Handelstagen,
+netto nach 0,52 % Kosten, Vorzeichen-Tausch-Test zweiseitig. Widerlegt, wenn netto höchstens 0 oder p mindestens 0,05.
+Bei weniger als 12 Ereignissen gibt es kein Urteil. Dazu die Gegenprobe G (Erhöhungen), die Nebenfamilie L
+(Lieferausfälle ab 1 mb/d mit Menge von EIA oder IEA) und das Fallbeispiel 24.02.2022. Der Holdout ab 05.07.2022
+bleibt zu.
+
+**Umgesetzt:**
+- `ereignisse/kalender.py`: Börsenkalender der NYSE mit Feiertagen, Sonderschließungen und verkürzten Tagen. Er
+  findet zu jeder Nachricht den letzten Schluss davor (Bezugskurs) und den ersten Kurs danach, zu dem man handeln konnte.
+- `ereignisse/register.py`: Ereignisregister mit strenger Prüfung beim Laden (Quelle, Familie, Menge, Zeitfenster mit
+  Zeitzone und höchstens 3 Tagen, Märkte, Konsens) und die Abstandsregel von 20 Handelstagen.
+- `ereignisse/auswertung.py`: neue Auswertung neben der alten Ereignisstudie. Lücke und handelbarer Teil getrennt,
+  marktbereinigt über dieselbe Zeit, Vorzeichen-Tausch-, Vorzeichen- und Vertauschungstest, Holm über die Nebenzahlen.
+  Mit doppelter Schwankung nach dem Ereignis gibt es 4,5 % Fehlalarme statt 25 %.
+- `ereignisse/bericht.py` und `ereignisse/oel_studie.py`: Startprogramm mit Probelauf, Chart Tag -5 bis +20,
+  Horizonte 1, 5 und 20 Tage, Median, Streuung, Gegenbeispiele, alles nach Kosten. Der Holdout wird vor jeder Rechnung
+  abgeschnitten. Jeder Lauf bekommt einen Laufzettel (Kennung S), `python laufzettel.py --studien` zeigt sie.
+- `ereignisse/ANLEITUNG_EREIGNISSE.md`: Anleitung für Awa.
+- `ereignisse/oel_register.csv` und `ereignisse/oel_verworfen.csv`: die Ereignisliste (unten).
+
+**Ereignisliste:** Die Liste entstand, ohne dass jemand einen Kurs angesehen hat. Fünf Sammler und fünf Prüfer haben
+Kandidaten von 2000 bis November 2026 zusammengetragen. Alle Helfer zusammen dürfen nur etwa 100 Webseiten pro Stunde
+abrufen. In der ersten Runde ist deshalb vieles nur aus dem Gedächtnis entschieden worden. Danach wurde in sieben Runden
+jede Entscheidung, die nicht an einer gelesenen Quelle hing, gegen gelesene Quellen nachgeprüft: die strittigen Fälle,
+die Fälle im Holdout, 48 Kandidaten ohne Quelle (45 haben jetzt eine) und zuletzt 92 verworfene Fälle, bei denen Sammler
+und Prüfer sich nur aus der Erinnerung einig waren. Diese letzte Runde fand keine übersehene Kürzung. Sie hat drei
+Fälle von keine auf unklar gesetzt (eine Zuteilung an neue Mitglieder 2007, eine russische Umstellung von Ausfuhr- auf
+Förderkürzung 2024, ein Ausfall 2007) und bei einer Erhöhung von 2021 das Fenster auf die erste Meldung vorgezogen.
+
+Für A und G gilt als Beleg die Pressemitteilung der OPEC oder des saudischen Energieministeriums, sonst zwei
+unabhängige Quellen. Fehlt das, steht der Fall als unklar in `oel_verworfen.csv`, mit der Familie, in die er gezählt
+käme. Mit diesen Fällen wird nur zur Kontrolle gerechnet.
+
+Zweimal wurde gegengelesen, ob die Regel auf alle Fälle gleich angewendet ist, und jeder Fund wurde von einem zweiten
+Prüfer nachgestellt. Die erste Runde änderte 23 Fälle, vor allem bedingte Beschlüsse (es zählt der Tag der ersten
+Bekanntgabe) und spiegelbildliche Fälle bei A und G. Die zweite Runde betraf den Holdout und die Lieferausfälle: Fünf
+Ausfälle stehen jetzt als unklar, weil die Menge beim ersten Bericht unter 1 mb/d lag oder nicht von EIA oder IEA
+stammt, zwei doppelte Einträge sind zusammengeführt. Eine Suche nach fehlenden Treffen schlug 36 Termine vor. Sieben,
+die in eine Familie fallen könnten, wurden online geprüft. Für 2022 bis 2026 wurden zusätzlich die Mitteilungen der
+OPEC durchgesehen. Dabei kam kein fehlender Beschluss heraus, nur vier Treffen ohne Beschluss.
+
+Ergebnis: 58 Ereignisse im Register und 259 verworfene Kandidaten mit Grund. Zwei Kandidaten ohne einzelnen Zeitpunkt
+(Fenster über 3 Tage) sind nicht aufgenommen: MEXIKO-2001-11 und AUSFALL-2026-10, beide ohne Familie.
+
+| Familie | gesamt | vor dem Holdout | davon nach Abstandsregel | im Holdout (nach Abstandsregel) |
+|---|---|---|---|---|
+| A, Kürzungen | 23 | 17 | 17 | 6 (5) |
+| G, Erhöhungen | 31 | 16 | 12 | 15 (12) |
+| L, Lieferausfälle | 3 | 1 | 1 | 2 (2) |
+| F, Fallbeispiel | 1 | 1 | 1 | 0 |
+
+17 Kürzungen vor dem Holdout reichen für ein Urteil (mindestens 12). Verworfen sind 196 Fälle ohne Familie und 63
+unklare: 19 mit A, 17 mit G, 23 mit L und 4 ohne Familie. Das einzige L vor dem Holdout ist der Angriff auf Abqaiq am
+14.09.2019. Die Libyen-Blockade vom Januar 2020 steht jetzt als unklar, weil beim ersten Bericht nur 0,8 mb/d genannt
+waren.
+
+Grenzfall Fallbeispiel: Das Fenster für den 24.02.2022 beginnt um 00:00 Moskauer Zeit, das ist 16:00 New Yorker Zeit
+am 23.02., genau der Schluss. Weil dieser Schluss damit nicht sicher vor der Nachricht liegt, ist der Bezugskurs der
+Schluss vom 22.02. Die Lücke reicht dadurch über einen Handelstag mehr.
+
+Drei Quelladressen nennen im Namen eine Ölpreisbewegung am Tag des Ereignisses (Überschriften von Agenturen, bei
+ONOMM-2022-09-05, SAUDI-2011-02-25 und GRUPPE-2023-07-03). Die Helfer hatten die Anweisung, Preisangaben zu überlesen,
+und keine Einordnung stützt sich darauf. Kurse von XLE, XOP oder JETS hat niemand angesehen.
+
+**Gegenprüfung:** Zwei Prüfrunden am Code mit 17 und 13 Funden, alle behoben, jede Reparatur mit Test:
+- Erste Runde: verkürzte Tage genau nach dem NYSE-Kalender und Bezugskurs mit dem echten Schluss. Holm über alle
+  Nebenzahlen, auch A gegen G und die Kontrolle, und für jede Zahl Gegenbeispiele und „netto über 0“. p-Werte ohne
+  irreführendes Runden. Versuche werden gezählt, Änderungen an der Liste stehen im Bericht, jeder Lauf hat einen
+  eigenen Bericht. Die prüfbaren Teile der Auswahlregel (ab 2000, Menge, Vorzeichen) prüft das Programm selbst, und der
+  Holdout wird vor dem Bereinigen abgeschnitten.
+- Zweite Runde: Das Register wird streng gelesen. Ein vergessenes Anführungszeichen verschluckt keine Ereignisse mehr,
+  und ein Feld über mehrere Zeilen ist ein Fehler. Klare Meldungen bei UTF-16, gesperrter Datei, leerem Spaltennamen,
+  Zahlen wie -inf und Zeiten am Kalenderrand. `--kurse-von` vergleicht mit dem nachgerechneten Lauf, und unveränderte
+  Kontrollzeilen zählen in Holm nicht doppelt.
+- Danach zählt die Abstandsregel die Handelstage nur einmal statt je Paar (gleiches Ergebnis, 0,1 statt 70 Sekunden).
+
+**Getestet:** Die volle Reihe lief mit der endgültigen Liste: 924 Tests bestanden, nach Etappe 3 waren es 886
+(Cloud, Python 3.13.18, 498 Sekunden). Die Tests der Ereignisse und des Laufzettels (58, davon ein neuer, der die
+mitgelieferten Listen lädt und die prüfbaren Teile der Regel ohne Kurse prüft) liefen auch einzeln mit der
+endgültigen Liste. `python -m ereignisse.oel_studie --nur-pruefen` lädt beide Listen ohne Fehler. Mit echten Kursen
+ist nichts gerechnet. Das ist Absicht: Die Liste sollte fertig sein, bevor jemand einen Kurs sieht.
+
+**Offen:**
+- Die Studie rechnet erst auf dem Laptop mit echten Kursen, nach dem Merge dieser Etappe:
+  `python -m echtdaten.starten --nur kurse`, dann `python -m ereignisse.oel_studie`.
+- Die meisten Beschlüsse haben nur ein Datum und keine Uhrzeit. Das Fenster ist dann der ganze Tag in Ortszeit, und der
+  Einstieg liegt oft einen Handelstag später als möglich. Das macht den handelbaren Teil eher kleiner, nie zu groß.
+- Einige Pressemitteilungen sind in Wiedergaben gelesen (etwa Euro-Petrole oder Scoop), nicht auf opec.org selbst.
+- Die Familie L ist klein und entscheidet nichts. Viele Ausfälle stehen als unklar, weil die Menge der EIA oder IEA
+  fehlt.
+- Der Holdout bleibt zu. Seine Liste steht schon, damit sie später nicht nach den Kursen angepasst werden kann.
+- Aus Etappe 3 offen: die Entscheidung zum Notaus des Verfalls-Checks.
