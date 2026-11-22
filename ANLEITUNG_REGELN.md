@@ -286,6 +286,8 @@ Alle Rückrechnungen haben eine Schwäche: Die Vergangenheit war beim Bauen der 
 - Die Warnung „zu kurz“ am Ende richtet sich nach den Regeln, die noch mitschreiben. Schreibt gar keine Regel mehr mit, steht dort die Frage, ob der tägliche Lauf noch läuft.
 - Die Unsicherheit war bis zum 20.11.2026 falsch gerechnet: Bei einem großen gemessenen Sharpe war der Bereich bis zu dreimal zu breit. Jetzt stimmt die Formel mit einer Simulation überein. Sie nimmt an, dass die Tage voneinander unabhängig sind. Bei echten Kursen ist der Bereich eher noch etwas breiter.
 - `regeln_stimmen.csv` bitte in Excel nur ansehen, nie speichern (siehe `ANLEITUNG_PAPER_TRADING.md`). Zeilen, die das Programm nicht sicher lesen kann, lässt es weg und nennt ihre Zahl oben im Bericht. Es rät nie.
+- Eine Stimme zählt frühestens ab dem Tag, an dem der Lauf sie geschrieben hat (Spalte `lauf`), nicht schon ab dem Tag ihrer Daten (Spalte `datum`). Bis zum 21.11.2026 zählte nur das Datum. Hatte der Lauf am Abend erst die Kerze von gestern, oder wurde ein Lauf nachgeholt, handelte die Auswertung an Tagen, an denen es die Stimme noch gar nicht gab. Das machte Regeln im Schatten besser, als sie waren. Liegen mehr als 3 Tage zwischen Datum und Lauf, steht das oben im Bericht. Bewusst vorsichtig: Ein Lauf am Wochenende zählt erst ab Montag und wird am Dienstag gehandelt, einen Tag später als möglich. Genauer geht es erst mit einem Börsenkalender.
+  Ausnahme: Zeilen ohne lesbare Uhrzeit in `lauf` (ältere Dateien, oder ein anderes Programm hat die Spalte verändert) zählen weiter ab ihrem Datum. Sie können damit zu früh zählen und den Schatten besser aussehen lassen. Wie viele es sind, steht oben im Bericht. Am selben Tag geht eine Zeile mit lesbarer Uhrzeit einer ohne vor.
 - Gab es an einem Tag mehrere Läufe, zählt der letzte. Der Bericht vergleicht mit ETF-Kursen zur nächsten Eröffnung und mit Modell-Kosten. Der Handel mit Spielgeld läuft dagegen abends über MT5 mit Risiko-Schicht und Stops. Die beiden Ergebnisse sind deshalb nicht gleich.
 
 ## Zusatzdaten müssen frisch sein
@@ -326,6 +328,11 @@ Den Namen schreibst du genau so, wie er im Bericht steht. Das Programm zeigt zue
 - **Nur für freigegebene Regeln:** Wer nicht alle fünf Prüfungen bestanden hat, bekommt den Holdout nicht zu sehen. Sonst würde man ihn für Regeln verbrauchen, die ohnehin nicht handeln dürfen.
 - **Nur einmal je Regel, auch unter anderem Namen:** Jeder Blick steht in `holdout_tresor.json`. Ein zweiter Versuch wird abgelehnt. Die Datei bitte nie löschen, und bei einem Umzug auf einen neuen Rechner muss sie mit (siehe `LAPTOP_EINRICHTEN.md`). Die Sperre hängt nicht nur am Namen, sondern auch daran, was die Regel tut. Wie das geht, steht im Abschnitt „Dieselbe Wette unter anderem Namen“ weiter unten.
 - **Der Maßstab steht vorher fest:** Bestanden ist nur, wenn der Sharpe im Holdout über 0 liegt und mindestens halb so hoch ist wie der Sharpe aus den Testjahren. Das ist dieselbe Idee wie bei Prüfung 1.
+- **Bestanden gilt für die geprüfte Fassung, nicht für den Namen:** Wählt die Regel in einem späteren Gesamt-Lauf eine Variante, die auf den Entwicklungsdaten anders läuft als die damals geprüfte, steht im Urteil „Holdout bestanden nur mit einer früheren Fassung, die heutige ist dort NICHT geprüft“. Einen zweiten Blick bekommt die neue Fassung nicht. Für sie liefert nur der Schattenbetrieb neue ehrliche Daten. Bis zum 21.11.2026 stand dort weiter einfach „Holdout bestanden“. Über die Freigabe entscheiden wie immer die fünf Prüfungen.
+  - Wurde der Tresor nachgebaut (siehe „Wenn der Tresor fehlt“), stammen seine Spuren aus dem Code vom Tag des Nachbaus. Dann steht dort höchstens „lässt sich nicht prüfen“, nie wieder das einfache „bestanden“: Der Vergleich sähe sonst nur den Code von heute mit sich selbst.
+  - Konnte die Regel diesmal nicht geprüft werden und hat sie seit dem Blick andere Einstellungen, heißt es ebenfalls „lässt sich nicht prüfen“.
+  - Der Gleichlauf im Urteil hat drei Stellen und wird bei „anders“ abgerundet. Sonst stünde knapp unter der Grenze (zum Beispiel bei 0,9496) die Grenze 0,95 selbst da, obwohl die Spur darunter liegt.
+- **Ein eigener bestandener Blick schützt nicht vor einer geerbten Sperre:** Ist die heutige Fassung dieselbe Wette wie eine andere Regel, die im Holdout durchgefallen ist, wird sie gesperrt wie jede Regel, die diese Sperre erbt. Im Urteil steht dann „Holdout bestanden, die heutige Fassung ist aber dieselbe Wette wie die durchgefallene "…": gesperrt“. Bis zum 21.11.2026 verdeckte der eigene Blick die Sperre (Fund der Gegenprüfung, nachgestellt mit SMA 200: Eine zweite Regel mit bestandenem Blick wählte später genau SMA 200 und blieb freigegeben). Auch diese Sperre wird in jedem Gesamt-Lauf neu abgeleitet. Fällt sie weg, steht im Bericht „Geerbte Sperre aufgehoben“ mit dem Satz, dass der eigene Blick bleibt, wie er war.
 - **Durchgefallen heißt gesperrt:** Die Regel verliert die Freigabe und bekommt sie auch in späteren Gesamt-Läufen nicht zurück. Sie schreibt im Schattenbetrieb weiter mit. Eine Ausnahme ist die Übungsregel (letzter Abschnitt): Sie zählt dann nicht mehr als geprüfte Regel, handelt aber weiter mit Spielgeld, als Übung. Die Tür sagt das vor der Bestätigung und beim Ergebnis.
 - **Zu kurzer Holdout bleibt zu:** Unter 252 Handelstagen sagt die Schlussprüfung nichts, dann wird gar nicht erst geöffnet.
 - **Ein Abbruch mittendrin richtet keinen Schaden an:** Der Blick wird im Tresor vermerkt, bevor gerechnet wird. Danach kommt das Ergebnis in den Tresor, dann in die Freigabe-Liste, und erst zuletzt siehst du es. Bricht das Programm dazwischen ab (Strom weg, Datei gesperrt), startest du denselben Befehl einfach noch einmal. Er rechnet zu Ende oder trägt nach, was fehlt. Es bleibt bei dem einen Blick.
@@ -409,6 +416,34 @@ Ehrlich dazu: Auch diese Prüfung ist unsicher. Der Holdout ist meist nur etwa v
 
 Nach einer durchgefallenen Schlussprüfung bitte **nicht** an der Regel drehen und noch einmal schauen. Dann wäre der Holdout nur noch eine weitere Stellschraube. Ehrlich ist ab da nur noch neue Zeit, siehe Abschnitt davor.
 
+## Laufzettel: Womit hat ein Prüflauf gerechnet?
+
+Seit dem 21.11.2026 (Fahrplan, Punkt 5). Ein Ergebnis lässt sich nur nachprüfen, wenn feststeht, womit es entstanden ist. Yahoo ändert alte Kurse nachträglich: Jede Dividende verschiebt die bereinigte Historie. Auch der Code und die Pakete ändern sich. Ohne Aufzeichnung kann man später nicht sagen, ob ein anderes Ergebnis an den Daten, am Code oder an der Regel liegt.
+
+Deshalb schreibt jeder `python regeln_pruefen.py` einen **Laufzettel** in `laufzettel.jsonl` (bei `--demo` in `laufzettel_demo.jsonl`). Er hat eine Kennung wie `P261121-210000-a1b2` (P wie Prüflauf, dann Datum und Uhrzeit in UTC) und zwei Einträge:
+
+- **vor dem Rechnen:** Einstellungen (Kosten, Holdout-Anteil, Zahl der Zufallsläufe, Startwert der Stichproben), ein Fingerabdruck jeder Programmdatei des Projekts (ohne Tests, denn die Strategien stehen in vielen Dateien), die Fassungen von Python, pandas, numpy, scipy, scikit-learn und yfinance, und je Regel und Markt: Zahl der Zeilen, erster und letzter Tag und ein Fingerabdruck der Kurstabelle. Ein Fingerabdruck ist eine kurze Prüfsumme. Ändert sich eine einzige Zahl, ist er ein anderer.
+- **nach dem Rechnen:** je Regel die gewählte Variante, die Punkte, das Urteil und die Kennzahlen.
+
+Der zweite Eintrag kommt erst, wenn die Freigabe-Liste geschrieben ist. Fehlt er, ist der Lauf vorher abgebrochen. Ließ er sich nur nicht schreiben (Platte voll, Datei gesperrt), steht das als HINWEIS im Bericht. Die Kennung steht auch in `regeln_freigabe.json` und im Abendbericht („Freigabe-Liste vom ... (Laufzettel P...)“). So siehst du jeden Abend, aus welchem Prüflauf die Regeln stammen, nach denen gehandelt wird.
+
+Konnte eine Regel im Lauf nicht neu geprüft werden (Ausfall, siehe „Eine Freigabe verschwindet nie still“ weiter unten), stammen ihre Variante und ihre Kennzahlen aus einem früheren Lauf. Dann steht in ihrem eigenen Eintrag in `regeln_freigabe.json` die Kennung dieses früheren Laufs, und der Abendbericht nennt sie in einer eigenen Zeile. Im Laufzettel steht sie als „übernommen“ ohne Kennzahlen, und eine Nachrechnung vergleicht sie nicht. Bis zum 21.11.2026 stand für jede Regel die Kennung des letzten Laufs da, und die Nachrechnung meldete für übernommene Regeln eine falsche Abweichung (Fund der Gegenprüfung).
+
+Bei echten Daten legt der Lauf die Kurstabellen selbst in den Ordner `kurse_archiv` (eingefrorene Kurse). Jede Fassung einer Tabelle liegt dort nur einmal. Eine Tabelle mit 5000 Tagen braucht gepackt etwa 200 KB. Weil jeden Tag eine Kerze dazukommt, legt fast jeder Lauf neue Fassungen ab, bei allen Regeln zusammen grob einige MB je Lauf. Laufzettel und Archiv bleiben auf deinem Rechner (`.gitignore`). Im Archiv stehen auch die Kurse der Holdout-Jahre, so wie sie heruntergeladen wurden. Ausgewertet wird davon nichts: Die Nachrechnung öffnet den Holdout nicht.
+
+Befehle:
+
+- `python laufzettel.py` zeigt die letzten Läufe.
+- `python laufzettel.py --pruefen P261121-...` sieht nach, ob die eingefrorenen Kurse dieses Laufs noch unverändert da sind.
+- `python regeln_pruefen.py --kurse-von P261121-...` rechnet diesen Lauf noch einmal, mit den eingefrorenen Kursen, derselben Zahl von Zufallsläufen und demselben Startwert. Das ist **nur zum Anschauen** wie ein Teil-Lauf: Freigabe-Liste, Versuchsbuch, Stand von Prüfung 5 und Tresor bleiben unverändert. Der Bericht kommt nach `regeln_bericht_nachrechnung.txt`. Er sagt für jede Regel des Laufs von damals, ob sie dieselbe Variante und dieselben Kennzahlen liefert. Eine Regel, die es heute nicht mehr gibt oder deren Kurse im Archiv fehlen, steht unter „Nicht nachgerechnet“. Dazu steht da, welche Programmdateien und Pakete sich seitdem geändert haben. „Damit nachgerechnet“ steht nur, wenn alles gleich ist.
+
+Ehrlich dazu:
+
+- Prüfung 5 und die Punkte werden beim Nachrechnen nicht verglichen. Sie hängen am Versuchsbuch, und das ist seit damals gewachsen.
+- Nicht eingefroren wird, was schon vor der Prüfung fertig gebaut in einer Regel steckt: der Makro-Score und der Konflikt-Index. Diese Regeln lassen sich nur so weit nachrechnen, wie ihre Quelle heute noch dasselbe liefert. Im Bericht steht das bei jeder Abweichung dabei.
+- Eine Regel, die es damals noch nicht gab, wird beim Nachrechnen genannt und ausgelassen.
+- Ein Fehler beim Schreiben des Laufzettels stoppt die Prüfung nie. Dann fehlt der Zettel für diesen Lauf, und der Bericht sagt es.
+
 ## Wichtig
 
 - „Freigegeben“ heißt **nicht** „macht Gewinn“. Es heißt nur: Die Regel hat die Prüfung bestanden und darf mit Spielgeld zeigen, was sie kann.
@@ -427,7 +462,7 @@ Die alte Version liegt als `paper_trading_mt5_vorher.py` im Ordner. Umbenennen g
 
 ## Tests
 
-`python -m unittest test_regeln.py test_trendkorb.py test_kombination.py test_schatten.py test_paper_trading.py -v`
+`python -m unittest test_regeln.py test_laufzettel.py test_trendkorb.py test_kombination.py test_schatten.py test_paper_trading.py -v`
 
 Die Modell-Regel hat eigene Tests, sie dauern etwa eine Minute: `python -m unittest modelle.test_regel -v`
 

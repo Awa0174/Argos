@@ -11,6 +11,7 @@ Start:
 
 Am Ende steht alles auch in validierung_bericht.txt.
 """
+import math
 import sys
 from pathlib import Path
 
@@ -137,8 +138,9 @@ def main():
         ver = v.verfall_pruefen(oos.iloc[grenze:], oos.iloc[:grenze],
                                 max_dd_grenze=-mcb["MaxDD schlechteste 1 %"])
         sag(f"  {ver}")
-        sag(f"  Hinweis: Faellt der Vorteil komplett weg, dauert es im Schnitt ca. "
-            f"{ver.erwartete_erkennung_tage / v.TAGE_PRO_JAHR:.1f} Jahre, bis der CUSUM-Alarm sicher kommt.")
+        if not math.isnan(ver.erwartete_erkennung_tage):      # nur wenn der CUSUM gerechnet hat
+            sag(f"  Hinweis: Faellt der Vorteil komplett weg, dauert es im Schnitt ca. "
+                f"{ver.erwartete_erkennung_tage / v.TAGE_PRO_JAHR:.1f} Jahre, bis der CUSUM-Alarm sicher kommt.")
     else:
         sag("  Zu wenig Daten fuer diesen Check.")
 

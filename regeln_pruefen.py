@@ -11,6 +11,11 @@ Start (aus trading_ki, mit aktivierter .venv):
                                                              Regel EINMAL oeffnen (siehe unten)
   python regeln_pruefen.py --vergessen "Regelname"           eine Regel, die es mit Absicht nicht mehr gibt, aus
                                                              der Freigabe-Liste nehmen
+  python regeln_pruefen.py --kurse-von P261121-...           Nachrechnung: einen frueheren Lauf mit seinen
+                                                             eingefrorenen Kursen noch einmal rechnen (laufzettel.py)
+
+Jeder Lauf schreibt einen Laufzettel (laufzettel.jsonl): Code, Einstellungen, Zufallszahl und je Regel der
+Stand ihrer Kurse. Bei echten Daten liegen die Kurse danach eingefroren im Ordner kurse_archiv.
 
 Fuer JEDE Regel dieselben fuenf Pruefungen (nur auf den Entwicklungsdaten, der Holdout bleibt zu):
   1  Walk-Forward haelt                       (12: Vorteil im Training UND in den Testjahren bleibt
@@ -60,6 +65,7 @@ Wer durchfaellt, verliert die Freigabe und bleibt gesperrt. Jeder Blick steht in
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import datetime as dt
 import json
 from pathlib import Path
@@ -67,6 +73,7 @@ from typing import Callable
 
 import pandas as pd
 
+import laufzettel as lz
 import regeln as rg
 import validierung as v
 
@@ -463,16 +470,45 @@ def holdout_blicke(tresor: Path) -> dict[str, dict]:
     return rg.holdout_blicke(tresor)
 
 
-def holdout_eintragen(e: dict, h: dict) -> None:
+FASSUNG_ANDERS = "Holdout bestanden nur mit einer frueheren Fassung, die heutige ist dort NICHT geprueft"
+FASSUNG_UNKLAR = "Holdout bestanden, ob mit der heutigen Fassung, laesst sich nicht pruefen"
+GEERBT_TROTZ_BESTANDEN = "Holdout bestanden, die heutige Fassung ist aber dieselbe Wette wie die durchgefallene"
+
+
+def holdout_eintragen(e: dict, h: dict, fassung: dict | None = None, geerbt: dict | None = None) -> None:
     """Das Ergebnis einer Schlusspruefung in den Eintrag einer Regel schreiben. Wer im Holdout
-    durchgefallen ist, verliert die Freigabe und bleibt gesperrt - egal, was die fuenf Pruefungen sagen."""
+    durchgefallen ist, verliert die Freigabe und bleibt gesperrt - egal, was die fuenf Pruefungen sagen.
+
+    fassung (nur bei einem bestandenen eigenen Blick, siehe regeln.gepruefte_fassung): Laeuft die heute
+    gewaehlte Variante wie die damals gepruefte? Wenn nicht, sagt das Urteil das dazu. Das 'bestanden' gilt
+    fuer die gepruefte Fassung, nicht fuer den Namen. Ohne Angabe bleibt es beim einfachen 'bestanden'.
+    geerbt (nur bei einem bestandenen eigenen Blick): Die heutige Variante ist dieselbe Wette wie eine
+    ANDERE Regel, die im Holdout durchgefallen ist. Dann ist sie gesperrt wie jede Regel, die diese Sperre
+    erbt. Der eigene Blick bleibt unter 'holdout' stehen, die geerbte Sperre steht daneben."""
     e["holdout"] = h
+    e.pop("holdout_fassung", None)
+    e.pop("holdout_geerbt", None)
     basis, _, vermerk = str(e.get("urteil", "")).partition(" | nicht neu geprueft")
     basis = basis.split(" | Holdout")[0]
     vermerk = " | nicht neu geprueft" + vermerk if vermerk else ""      # siehe ausgefallene_uebernehmen()
     wie = f' (als "{h["wie"]}")' if h.get("wie") else ""                # Sperre von derselben Wette geerbt
-    if h["bestanden"]:
-        e["urteil"] = f"{basis} | Holdout bestanden{wie}{vermerk}"
+    if h["bestanden"] and geerbt:
+        e["holdout_geerbt"] = geerbt
+        if fassung:
+            e["holdout_fassung"] = fassung
+        e["freigegeben"] = False
+        e["urteil"] = (basis.replace(" -> FREIGEGEBEN fuer Paper Trading", "")
+                       + f' | {GEERBT_TROTZ_BESTANDEN} "{geerbt["wie"]}": gesperrt' + vermerk)
+    elif h["bestanden"]:
+        text = "Holdout bestanden"
+        if fassung:
+            e["holdout_fassung"] = fassung
+            if fassung.get("urteil") == "anders":
+                # drei Stellen: 0,947 ist "anders", mit zwei Stellen stuende dort die Grenze 0,95
+                text = f"{FASSUNG_ANDERS} (Gleichlauf {fassung['gleichlauf']:.3f})"
+            elif fassung.get("urteil") == "unklar":
+                text = FASSUNG_UNKLAR
+        e["urteil"] = f"{basis} | {text}{wie}{vermerk}"
     else:
         e["freigegeben"] = False
         e["urteil"] = (basis.replace(" -> FREIGEGEBEN fuer Paper Trading", "")
@@ -806,6 +842,209 @@ def zaehlung_fehlt(alt: dict, im_buch: int) -> list[str]:
             "  mehr gibt, zaehlen dann nicht mehr mit. Erhalten bleibt nur der bisherige Hoechstwert der Huerde."]
 
 
+# ---- Laufzettel (Fahrplan vom 21.11.2026, Punkt 5): Womit hat der Lauf gerechnet? Siehe laufzettel.py -------
+# Diese Werte einer Regel haengen nur an Kursen, Code und Zufallszahl. Sie muessen bei einer Nachrechnung mit
+# eingefrorenen Kursen wieder herauskommen. Pruefung 5 (deflated_p, sharpe_noetig) haengt zusaetzlich am
+# Versuchsbuch, das seit dem Lauf gewachsen sein kann, und zaehlt beim Vergleich deshalb nicht mit.
+FESTE_WERTE = ("wf_training", "wf_test", "lernjahre", "testjahre", "wf_bestanden", "sharpe_kosten_x2", "sharpe_oos",
+               "sharpe_halten", "cagr_oos", "maxdd_oos", "zufall_p")
+
+
+def laufzettel_beginnen(args, regeln: list, seed: int, teil_lauf: bool):
+    """Den Laufzettel dieses Laufs beginnen: Einstellungen, Code, Umgebung und je Regel der Stand ihrer Tabellen.
+    Bei echten Kursen werden die Tabellen dabei eingefroren (Ordner kurse_archiv). Ein Fehler hier bricht die
+    Pruefung nie ab: Dann gibt es fuer diesen Lauf keinen Zettel. Rueckgabe: das Buch des Zettels oder None."""
+    try:
+        archiv = None if args.demo else rg.ORDNER / lz.ARCHIV
+        gemessen, je_regel = {}, {}
+        for r in regeln:
+            daten = {}
+            for name, tabelle in r.daten.items():
+                if (name, id(tabelle)) not in gemessen:      # dieselbe Tabelle in mehreren Regeln: einmal messen
+                    gemessen[(name, id(tabelle))] = lz.einfrieren({name: tabelle}, archiv)[name]
+                daten[name] = gemessen[(name, id(tabelle))]
+            zusatz = [{"quelle": q.quelle, "stand": None if q.stand is None or pd.isna(q.stand)
+                       else f"{pd.Timestamp(q.stand):%Y-%m-%d}"} for q in getattr(r, "staende", None) or []]
+            je_regel[r.name] = {"bereich": r.bereich, "maerkte": r.maerkte, "varianten": len(r.gitter),
+                                "daten": daten, "zusatz": zusatz, "merkmal_vorab_gebaut": r.bau_check is not None}
+        art = ("kuenstlich" if args.demo else "Nachrechnung" if args.kurse_von else "Teil-Lauf" if teil_lauf
+               else "Gesamt-Lauf")
+        zettel = lz.neu(rg.ORDNER / (lz.DATEI_DEMO if args.demo else lz.DATEI), art_des_laufs=art,
+                        kuenstlich=bool(args.demo), nur=args.nur or [], kurse_von=args.kurse_von, seed=seed,
+                        zufall=args.zufall, kosten=dataclasses.asdict(KOSTEN),
+                        einstellungen={"holdout_anteil": HOLDOUT_ANTEIL, "min_punkte": MIN_PUNKTE,
+                                       "lern_jahre": LERN_JAHRE, "holdout_gleichlauf": HOLDOUT_GLEICHLAUF},
+                        regeln=je_regel)
+        if zettel.nicht_geschrieben:                 # sonst stuende eine Kennung in der Liste, die es nicht gibt
+            sag(f"HINWEIS: Der Laufzettel liess sich nicht schreiben ({zettel.nicht_geschrieben[0]}). Fuer diesen "
+                "Lauf gibt es keinen. Die Pruefung laeuft trotzdem.")
+            return None
+        ohne = sorted({name for r in je_regel.values() for name, e in r["daten"].items() if e.get("nicht_abgelegt")})
+        sag(f"Laufzettel {zettel.lauf_id}: Code, Einstellungen und der Stand von {len(gemessen)} Tabellen sind "
+            f"festgehalten ({lz.DATEI_DEMO if args.demo else lz.DATEI})."
+            + ("" if args.demo else f" Die Kurse liegen eingefroren in {lz.ARCHIV}."))
+        if ohne and not args.demo:
+            sag(f"HINWEIS: Nicht eingefroren: {', '.join(ohne)}. Dieser Lauf laesst sich fuer die Regeln mit diesen "
+                "Tabellen nicht nachrechnen.")
+        return zettel
+    except Exception as ex:                          # noqa: BLE001 - der Zettel darf die Pruefung nie stoppen
+        sag(f"HINWEIS: Kein Laufzettel fuer diesen Lauf ({type(ex).__name__}: {ex}). Die Pruefung laeuft trotzdem.")
+        return None
+
+
+def uebernommen(e: dict) -> bool:
+    """Stammt der Eintrag einer Regel aus einem FRUEHEREN Lauf? Das sind Regeln, die diesmal nicht neu geprueft
+    werden konnten (ausgefallene_uebernehmen), und Regeln, die mit --vergessen entfernt wurden und nur wegen
+    ihrer Schlusspruefung in der Liste bleiben. Ihre Variante und ihre Kennzahlen hat dieser Lauf nicht gerechnet."""
+    return bool(e.get("nicht_neu_geprueft_seit") or e.get("entfernt_am"))
+
+
+def laufzettel_eintragen(zettel, ergebnisse: dict) -> None:
+    """Je Regel festhalten, aus welchem Prueflauf ihr Eintrag stammt. Uebernommene Eintraege behalten die
+    Kennung des Laufs, der sie zuletzt wirklich geprueft hat (Fund der Gegenpruefung vom 21.11.2026: Vorher
+    nannte die Liste fuer jede Regel den heutigen Lauf, auch wenn deren Variante aus einem frueheren stammte)."""
+    for e in ergebnisse.values():
+        if not uebernommen(e):
+            e["laufzettel"] = zettel.lauf_id if zettel is not None else None
+
+
+def laufzettel_beenden(zettel, ergebnisse: dict, huerde: float, versuche: int) -> None:
+    """Das Ergebnis des Laufs in den Laufzettel schreiben: je Regel Variante, Punkte, Urteil und Kennzahlen.
+    Uebernommene Eintraege (siehe uebernommen) stehen dort mit 'uebernommen' und ohne Kennzahlen: Sie wurden in
+    diesem Lauf nicht gerechnet, und eine Nachrechnung vergleicht sie deshalb nicht.
+    Laeuft erst, NACHDEM die Freigabe-Liste geschrieben ist: Ein Ergebnis im Zettel heisst so, dass der Lauf zu
+    Ende kam. Laesst sich das Ergebnis nicht schreiben, steht das im Bericht."""
+    if zettel is None:
+        return
+    regeln = {}
+    for n, e in ergebnisse.items():
+        if uebernommen(e):
+            regeln[n] = {"uebernommen": True, "laufzettel": e.get("laufzettel"), "params": e.get("params"),
+                         "freigegeben": bool(e.get("freigegeben")), "urteil": e.get("urteil")}
+        else:
+            regeln[n] = {"params": e.get("params"), "punkte": e.get("punkte"),
+                         "freigegeben": bool(e.get("freigegeben")), "urteil": e.get("urteil"),
+                         "holdout_start": e.get("holdout_start"), "werte": e.get("werte") or {}}
+    vorher = len(zettel.nicht_geschrieben)
+    try:
+        zettel.schreibe(lz.ENDE, freigegeben=sorted(n for n, e in ergebnisse.items() if e.get("freigegeben")),
+                        huerde=round(float(huerde), 3), versuche=int(versuche), regeln=regeln)
+    except Exception as ex:                          # noqa: BLE001
+        sag(f"HINWEIS: Das Ergebnis liess sich nicht in den Laufzettel schreiben ({type(ex).__name__}: {ex}).")
+        return
+    if len(zettel.nicht_geschrieben) > vorher:
+        sag(f"HINWEIS: Das Ergebnis liess sich nicht in den Laufzettel schreiben ({zettel.nicht_geschrieben[-1]}). "
+            f"Der Lauf {zettel.lauf_id} hat zu Ende gerechnet, steht im Laufzettel aber als 'ohne Ergebnis'.")
+
+
+def vorlage_lesen(kennung: str) -> dict:
+    """--kurse-von: den Laufzettel des frueheren Laufs holen ({'start': ..., 'ende': ...}). Das geschieht VOR dem
+    Laden der Regeln, damit ein Tippfehler in der Kennung nicht erst nach Minuten auffaellt.
+    Gibt es den Laufzettel nicht: SystemExit. Laeufe mit kuenstlichen Kursen stehen in einer eigenen Datei und
+    haben keine eingefrorenen Kurse, sie lassen sich so nicht nachrechnen."""
+    laeufe = lz.lese(rg.ORDNER / lz.DATEI)
+    if kennung not in laeufe:
+        raise SystemExit(f"Abbruch, es wurde nichts geprueft: Den Laufzettel {kennung} gibt es nicht. "
+                         "Welche es gibt, zeigt:  python laufzettel.py")
+    return laeufe[kennung]
+
+
+def kurse_einsetzen(regeln: list, vorlage: dict, kennung: str) -> tuple[list, dict[str, str]]:
+    """--kurse-von: die eingefrorenen Tabellen eines frueheren Laufs in die Regeln von heute einsetzen.
+    Rueckgabe: (Regeln mit den Tabellen von damals, Regelname -> Grund, warum sie sich nicht nachrechnen laesst)."""
+    archiv = rg.ORDNER / lz.ARCHIV
+    damals_alle = vorlage["start"].get("regeln") or {}
+    bleiben, weg, geholt = [], {}, {}
+    for r in regeln:
+        damals = damals_alle.get(r.name)
+        if damals is None:
+            weg[r.name] = f"stand nicht im Lauf {kennung}"
+            continue
+        try:
+            daten = {}
+            for name in r.daten:                     # die Reihenfolge der Regel bleibt: ihr Ziel-Markt zuerst
+                eintrag = damals["daten"].get(name)
+                if eintrag is None:
+                    raise lz.ArchivFehler(f"die Tabelle {name} gab es damals nicht")
+                if eintrag.get("nicht_abgelegt"):
+                    raise lz.ArchivFehler(f"{name} wurde damals nicht eingefroren ({eintrag['nicht_abgelegt']})")
+                if (name, eintrag["abdruck"]) not in geholt:
+                    geholt[(name, eintrag["abdruck"])] = lz.auftauen(name, eintrag, archiv)
+                daten[name] = geholt[(name, eintrag["abdruck"])]
+        except lz.ArchivFehler as ex:
+            weg[r.name] = str(ex)
+            continue
+        bleiben.append(dataclasses.replace(r, daten=daten))
+    return bleiben, weg
+
+
+def nachrechnung_vergleichen(vorlage: dict, ergebnisse: dict, kennung: str,
+                             nicht_eingesetzt: dict[str, str] | None = None) -> list[str]:
+    """Kommt bei der Nachrechnung dasselbe heraus wie im Lauf von damals? Verglichen werden je Regel die
+    gewaehlte Variante und die Kennzahlen, die nur an Kursen, Code und Zufallszahl haengen (FESTE_WERTE).
+    Gezaehlt wird gegen ALLE Regeln des Laufs von damals: Eine Regel, die heute fehlt oder deren Kurse sich nicht
+    zurueckholen liessen (nicht_eingesetzt: Name -> Grund), ist nicht nachgerechnet und steht mit Grund da."""
+    start, ende = vorlage["start"], vorlage["ende"]
+    if ende is None:
+        return [f"  Der Lauf {kennung} hat kein Ergebnis geschrieben (abgebrochen?). Es gibt nichts zu vergleichen."]
+    nicht_eingesetzt = nicht_eingesetzt or {}
+    damals_alle = ende.get("regeln") or {}
+    # Eintraege, die der Lauf von damals selbst nur aus einem frueheren Lauf uebernommen hat, hat er nicht gerechnet
+    frueher = {n: d for n, d in damals_alle.items() if d.get("uebernommen")}
+    damals_alle = {n: d for n, d in damals_alle.items() if n not in frueher}
+    gleich, anders, fehlt = [], [], []
+    for n, d in damals_alle.items():
+        e = ergebnisse.get(n)
+        if e is None:
+            grund = nicht_eingesetzt.get(n, "heute nicht geladen (umbenannt, entfernt oder Quelle aus)")
+            fehlt.append(f"    {n}: {grund}")
+            continue
+        unterschiede = []
+        if json.dumps(e.get("params"), sort_keys=True, default=str) != json.dumps(d.get("params"), sort_keys=True,
+                                                                                    default=str):
+            unterschiede.append(f"Variante damals {d.get('params')}, heute {e.get('params')}")
+        heute_w, damals_w = e.get("werte") or {}, d.get("werte") or {}
+        unterschiede += [f"{k} damals {damals_w.get(k)}, heute {heute_w.get(k)}" for k in FESTE_WERTE
+                         if heute_w.get(k) != damals_w.get(k)]
+        if unterschiede:
+            zettel = (start.get("regeln") or {}).get(n, {})
+            ohne_eis = zettel.get("merkmal_vorab_gebaut") or any(t.get("nicht_abgelegt")
+                                                                 for t in (zettel.get("daten") or {}).values())
+            grund = " (die Regel nutzt Daten, die nicht eingefroren sind)" if ohne_eis else ""
+            anders.append(f"    {n}{grund}: " + "; ".join(unterschiede[:4])
+                          + (f"; und {len(unterschiede) - 4} weitere" if len(unterschiede) > 4 else ""))
+        else:
+            gleich.append(n)
+    zeilen = [f"  NACHRECHNUNG von Lauf {kennung}: {len(gleich)} von {len(damals_alle)} Regeln des Laufs liefern "
+              "dieselbe Variante und dieselben Kennzahlen wie damals."]
+    if anders:
+        zeilen += ["  Abweichend:"] + anders
+    if fehlt:
+        zeilen += ["  Nicht nachgerechnet:"] + fehlt
+    if frueher:
+        zeilen += ["  Hat der Lauf damals nicht selbst geprueft (aus einem frueheren Lauf uebernommen), deshalb "
+                   "nicht verglichen:"]
+        zeilen += [f"    {n}: Eintrag aus Lauf {d.get('laufzettel') or 'unbekannt'}" for n, d in frueher.items()]
+    if not damals_alle:
+        zeilen.append("  Der Lauf hat keine Regel selbst geprueft. Es gibt nichts nachzurechnen.")
+        return zeilen
+    code = lz.code_vergleich(start.get("code") or {}, lz.code_abdruck())
+    umgebung = lz.umgebung()
+    pakete = sorted(f"{k} {w} statt {umgebung.get(k, 'fehlt')}" for k, w in (start.get("umgebung") or {}).items()
+                    if umgebung.get(k, "fehlt") != w)
+    if code:
+        zeilen.append(f"  Der Code ist seit damals anders ({'; '.join(code)}).")
+    if pakete:
+        zeilen.append(f"  Die Umgebung ist eine andere als damals: {', '.join(pakete)}.")
+    if not anders and not fehlt and not code and not pakete:
+        zeilen.append("  Kurse, Code und Umgebung sind dieselben. Das Ergebnis ist damit nachgerechnet.")
+    elif not anders and not fehlt:
+        zeilen.append("  Alle Regeln liefern dasselbe, obwohl sich Code oder Umgebung geaendert haben.")
+    zeilen.append("  Pruefung 5 und die Punkte zaehlen hier nicht mit: Sie haengen am Versuchsbuch, das seit damals "
+                  "gewachsen sein kann.")
+    return zeilen
+
+
 def main(argv=None):
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("--demo", action="store_true")
@@ -815,7 +1054,12 @@ def main(argv=None):
                    help="Schlusspruefung: den Holdout fuer EINE freigegebene Regel EINMAL oeffnen")
     a.add_argument("--vergessen", metavar="REGELNAME",
                    help="eine Regel, die es mit Absicht nicht mehr gibt, aus der Freigabe-Liste nehmen")
+    a.add_argument("--kurse-von", metavar="LAUFZETTEL", dest="kurse_von",
+                   help="Nachrechnung: mit den eingefrorenen Kursen dieses Laufs rechnen (siehe python laufzettel.py). "
+                        "Nur zum Anschauen: Freigabe-Liste und Versuchsbuch bleiben unveraendert")
     args = a.parse_args(argv)
+    if args.kurse_von and (args.demo or args.nur or args.holdout is not None or args.vergessen is not None):
+        a.error("--kurse-von passt nicht zu --demo, --nur, --holdout und --vergessen")
     if args.holdout is not None or args.vergessen is not None:
         if args.nur or (args.holdout is not None and args.vergessen is not None):
             a.error("--holdout, --vergessen und --nur passen nicht zusammen")
@@ -830,12 +1074,18 @@ def main(argv=None):
 
     sag(f"Regel-Pruefung {dt.datetime.now():%Y-%m-%d %H:%M}, Daten: "
         f"{'KUENSTLICH (nur Funktionstest)' if args.demo else 'echt (Yahoo und deine Quellen)'}")
-    teil_lauf = bool(args.nur) and not args.demo
+    # Nachrechnung (--kurse-von): rechnet mit den eingefrorenen Kursen eines frueheren Laufs. Sie ist nur zum
+    # Anschauen: wie ein Teil-Lauf ohne Freigaben, und wie ein Demo-Lauf mit Versuchsbuch und Stand nur im
+    # Speicher. Sonst zaehlten alte Kurse im Versuchsbuch als neue Versuche und machten Pruefung 5 schwerer.
+    nachrechnung = bool(args.kurse_von)
+    teil_lauf = (bool(args.nur) or nachrechnung) and not args.demo
     # Vor dem Lauf fragen: Er legt die Dateien an. Die Warnung steht in JEDEM Lauf mit echten Daten, bis es
     # die Freigabe-Liste gibt, also auch in Teil-Laeufen und im ersten Gesamt-Lauf danach.
-    warnung = [] if args.demo or not gedaechtnis_fehlt() else gedaechtnis_warnung()
+    warnung = [] if args.demo or nachrechnung or not gedaechtnis_fehlt() else gedaechtnis_warnung()
     for zeile in warnung:
         sag(zeile)
+    vorlage = vorlage_lesen(args.kurse_von) if nachrechnung else None
+    fehlen: dict[str, str] = {}
     kaputt = tresor_unlesbar(rg.ORDNER / (TRESOR_DEMO if args.demo else TRESOR))
     if kaputt:                                       # vor dem Rechnen, nicht erst nach vielen Minuten
         raise SystemExit("Abbruch, es wurde nichts geprueft und nichts gespeichert: " + tresor_unlesbar_text(
@@ -845,10 +1095,21 @@ def main(argv=None):
     except ValueError as ex:                         # z. B. zwei Regeln mit demselben Namen
         raise SystemExit(f"Abbruch, es wurde nichts geprueft und nichts gespeichert: {ex}") from ex
     sag(f"{len(regeln)} Regeln geladen.")
+    if nachrechnung:
+        regeln, fehlen = kurse_einsetzen(regeln, vorlage, args.kurse_von)
+        args.zufall = int(vorlage["start"].get("zufall", args.zufall))
+        sag(f"NACHRECHNUNG: {len(regeln)} Regeln rechnen mit den eingefrorenen Kursen von Lauf {args.kurse_von} "
+            f"({str(vorlage['start'].get('zeit', ''))[:10]}). Freigabe-Liste und Versuchsbuch bleiben unveraendert.")
+        for name, grund in fehlen.items():
+            sag(f"  nicht nachrechenbar: {name}: {grund}")
+        if not regeln:
+            raise SystemExit(f"Abbruch, es wurde nichts geprueft: Keine Regel von heute laesst sich mit den Kursen "
+                             f"von Lauf {args.kurse_von} nachrechnen.\n"
+                             + "\n".join(f"  {name}: {grund}" for name, grund in fehlen.items()))
 
     # Demo-Laeufe rechnen mit einem Buch im Speicher: kuenstliche Versuche gehoeren nicht ins echte Buch
     try:
-        buch = v.Versuchsbuch(None if args.demo else rg.ORDNER / VERSUCHSBUCH)
+        buch = v.Versuchsbuch(None if args.demo or nachrechnung else rg.ORDNER / VERSUCHSBUCH)
     except ValueError as ex:                         # Buch UND Sicherung nicht lesbar
         raise SystemExit(f"Abbruch, es wurde nichts geprueft und nichts gespeichert.\n{ex}") from ex
     if buch.hinweis:
@@ -860,14 +1121,14 @@ def main(argv=None):
     except ValueError as ex:                         # halbe Datei nach einem abgebrochenen Lauf
         sag(f"HINWEIS: {ex}\n         Dieser Lauf schreibt sie neu.")
         alt = {}
-    ohne_zaehlung = [] if args.demo else zaehlung_fehlt(alt, vorher)
+    ohne_zaehlung = [] if args.demo or nachrechnung else zaehlung_fehlt(alt, vorher)
     for zeile in ohne_zaehlung:
         sag(zeile)
     # Das Gedaechtnis neben dem Buch (eigene Datei): welche Varianten es je gab und wie hoch die Huerde
     # schon einmal war. Demo-Laeufe haben nichts davon auf der Platte. Aeltere Laeufe fuehrten die Zahl der
     # Varianten in der Freigabe-Liste: Sie wird einmal uebernommen. Eine Liste von diesem Programmstand
     # ('stand_datei') ist dafuer keine Quelle mehr, sonst liesse sich nie bewusst neu anfangen.
-    stand = v.VersuchsStand(None) if args.demo else v.VersuchsStand(
+    stand = v.VersuchsStand(None) if args.demo or nachrechnung else v.VersuchsStand(
         rg.ORDNER / STAND, 0 if alt.get("stand_datei") else int(alt.get("versuche_gezaehlt", 0) or 0),
         float(alt.get("deflated_huerde", 0.0) or 0.0))
 
@@ -875,6 +1136,9 @@ def main(argv=None):
     # Der Blick-in-die-Zukunft-Check zieht Stichproben. Jeden Tag andere: So wird ueber viele Laeufe immer
     # mehr abgedeckt, und ein Fehler, der einmal durchrutscht, rutscht nicht jedes Mal durch.
     seed = (dt.date.today() - dt.date(2020, 1, 1)).days
+    if vorlage is not None:                          # Nachrechnung: dieselben Stichproben-Tage wie damals
+        seed = int(vorlage["start"].get("seed", seed))
+    zettel = laufzettel_beginnen(args, regeln, seed, teil_lauf)
     zwischen = {}
     nicht_pruefbar = {}              # Regelname -> Grund: Die Pruefung kam diesmal nicht zu Ende
     for r in regeln:
@@ -947,6 +1211,8 @@ def main(argv=None):
     tresor_luecke = [n for n in tresor_luecke if n not in nachgebaut]
     blicke = holdout_blicke(tresor)
     aufgehoben = []                  # (Regel, Quelle): geerbte Sperren, die diesmal nicht mehr gelten
+    aufgehoben_eigen = []            # dasselbe fuer Regeln mit eigenem bestandenem Blick
+    andere_fassung = []              # (Regel, Vergleich): Holdout bestanden, aber nicht mit der heutigen Variante
     for n, e in ergebnisse.items():
         alt_h = alt.get("regeln", {}).get(n, {}).get("holdout")
         # Der EIGENE Blick gilt fuer immer, egal welche Variante die Regel inzwischen waehlt
@@ -968,7 +1234,34 @@ def main(argv=None):
             elif alt_h:
                 aufgehoben.append((n, alt_h["wie"]))
         if h:
-            holdout_eintragen(e, h)
+            # 'Bestanden' gilt fuer die Fassung, die damals geprueft wurde, nicht fuer den Namen: Waehlt die Regel
+            # inzwischen eine Variante, die anders laeuft, steht das im Urteil. Die Sperre bleibt am Namen.
+            fassung, geerbt = None, None
+            if h.get("bestanden") and not h.get("wie"):
+                spuren, gewaehlt = zwischen.get(n, {}).get("_spuren"), zwischen.get(n, {}).get("params")
+                alt_e = alt.get("regeln", {}).get(n, {})
+                if spuren:
+                    fassung = rg.gepruefte_fassung(tresor, n, spuren, gewaehlt, HOLDOUT_GLEICHLAUF)
+                else:                    # diesmal nicht geprueft: das Urteil von damals, sonst die Parameter
+                    fassung = alt_e.get("holdout_fassung")
+                    if fassung is None and (e.get("params") is None or e.get("params") != h.get("params")):
+                        fassung = {"urteil": "unklar", "gleichlauf": None}
+                if fassung and fassung.get("urteil") != "gleich":
+                    andere_fassung.append((n, fassung))
+                # Ein eigener bestandener Blick schuetzt nicht vor der Sperre einer ANDEREN Regel, die dieselbe
+                # Wette ist und durchgefallen ist (Fund der Gegenpruefung vom 21.11.2026). Wie oben wird diese
+                # Sperre in jedem Gesamt-Lauf neu abgeleitet, und sie haelt, wenn sich das nicht pruefen laesst.
+                doppelt = rg.aehnlicher_blick(tresor, n, spuren, HOLDOUT_GLEICHLAUF, gewaehlt, durchgefallen=True)
+                alt_geerbt = alt_e.get("holdout_geerbt")
+                if doppelt:
+                    geerbt = {**{k: w for k, w in doppelt[0]["ergebnis"].items() if k not in ("tuer", "params")},
+                              "wie": doppelt[0]["strategie"], "gleichlauf": round(doppelt[1], 3)}
+                elif alt_geerbt and rg.geerbte_sperre_haelt(tresor, alt_geerbt["wie"], spuren, gewaehlt,
+                                                             HOLDOUT_GLEICHLAUF):
+                    geerbt = alt_geerbt
+                elif alt_geerbt:
+                    aufgehoben_eigen.append((n, alt_geerbt["wie"]))
+            holdout_eintragen(e, h, fassung, geerbt)
     behalten = [n for n in behalten if ergebnisse[n]["freigegeben"]]
 
     huerde = v.huerde_mit_hoechststand(alle_sharpes, gruppen, mindest_huerde)
@@ -1018,6 +1311,26 @@ def main(argv=None):
         sag("  Die Regel waehlt inzwischen eine Variante, die auf den Entwicklungsdaten nicht mehr so laeuft wie die "
             "Regel,")
         sag("  die im Holdout durchgefallen ist. Einen eigenen Blick in den Holdout hatte sie nie.")
+    if aufgehoben_eigen:
+        sag("\n  HINWEIS: Geerbte Sperre aufgehoben: "
+            + ", ".join(f'{n} (war gesperrt als "{quelle}")' for n, quelle in aufgehoben_eigen) + ".")
+        sag("  Die Regel waehlt wieder eine Variante, die nicht mehr so laeuft wie die durchgefallene Regel. Ihr "
+            "eigener Blick in den")
+        sag("  Holdout (bestanden) bleibt, wie er war. Einen zweiten Blick bekommt sie nicht.")
+    if andere_fassung:
+        anders = [n for n, f in andere_fassung if f.get("urteil") == "anders"]
+        unklar = [n for n, f in andere_fassung if f.get("urteil") != "anders"]
+        if anders:
+            sag(f"\n  HINWEIS: 'Holdout bestanden' gilt bei {', '.join(anders)} nur fuer eine fruehere Fassung.")
+            sag("  Die heute gewaehlte Variante laeuft auf den Entwicklungsdaten anders als die damals gepruefte. "
+                "Sie hat den")
+            sag("  Holdout nie gesehen, und einen zweiten Blick gibt es nicht. Neue ehrliche Daten liefert nur der "
+                "Schattenbetrieb.")
+        if unklar:
+            sag(f"\n  HINWEIS: Bei {', '.join(unklar)} laesst sich nicht pruefen, ob 'Holdout bestanden' fuer die "
+                "heutige Fassung gilt")
+            sag("  (die damals gepruefte Variante oder ihre Spur ist nicht bekannt, oder es gibt zu wenig "
+                "gemeinsame Wochen).")
     if tresor_luecke:
         sag(f"\n  ACHTUNG: {tresor_luecke_text(tresor_luecke, tresor.name)}")
         sag("  Die Sperre ueber den Namen gilt weiter. Dieselbe Regel unter einem ANDEREN Namen laesst sich aber "
@@ -1028,7 +1341,12 @@ def main(argv=None):
             "Regel-Zentrale aufnehmen")
         sag("  und den Gesamt-Lauf starten: Dann wird ihr Eintrag nachgebaut.")
     frei = [n for n, e in ergebnisse.items() if e["freigegeben"]]
-    if teil_lauf:
+    if nachrechnung:
+        sag("")
+        for zeile in nachrechnung_vergleichen(vorlage, ergebnisse, args.kurse_von, fehlen):
+            sag(zeile)
+        sag("  Nur zum Anschauen. Freigaben vergibt und entzieht nur der Gesamt-Lauf:  python regeln_pruefen.py")
+    elif teil_lauf:
         sag(f"\n  TEIL-LAUF (--nur): nur zum Anschauen. 5 von 5 haetten: {', '.join(frei) if frei else 'keine'}.")
         sag("  Freigaben vergibt und entzieht nur der Gesamt-Lauf:  python regeln_pruefen.py")
     else:
@@ -1067,8 +1385,11 @@ def main(argv=None):
               "min_punkte": MIN_PUNKTE, "versuche_gezaehlt": max(len(buch), stand.anzahl),
               "deflated_huerde": round(huerde, 3), "huerde_berechnet": round(berechnet, 3),
               "stand_datei": None if args.demo else STAND,
+              "laufzettel": zettel.lauf_id if zettel is not None else None,
               "regeln": ergebnisse, "hinweise": [h.__dict__ for h in hinweise]}
-    name = "regeln_bericht_demo.txt" if args.demo else "regeln_bericht_teil.txt" if teil_lauf else "regeln_bericht.txt"
+    laufzettel_eintragen(zettel, ergebnisse)
+    name = ("regeln_bericht_demo.txt" if args.demo else "regeln_bericht_nachrechnung.txt" if nachrechnung
+            else "regeln_bericht_teil.txt" if teil_lauf else "regeln_bericht.txt")
     # Erst die Freigabe-Liste, dann der Bericht: Der Abendlauf liest die Liste. Stuende im Bericht schon
     # "Freigegeben: KEINE", waehrend die alte Liste liegen bleibt, wuerde der Bericht luegen.
     if not teil_lauf:
@@ -1077,13 +1398,16 @@ def main(argv=None):
         except PermissionError as ex:
             raise SystemExit(f"\nAbbruch: {ex}\nDie alte Freigabe-Liste gilt weiter. {name} wurde NICHT neu "
                              "geschrieben, damit Bericht und Liste zusammenpassen.") from ex
+    # Erst jetzt das Ergebnis in den Laufzettel: Bricht der Lauf beim Schreiben der Liste ab, hat er keines
+    laufzettel_beenden(zettel, ergebnisse, huerde, max(len(buch), stand.anzahl))
     try:
         (rg.ORDNER / name).write_text("\n".join(bericht), encoding="utf-8")
     except OSError as ex:                             # der Bericht ist nur zum Nachlesen, die Liste zaehlt
         print(f"\nHINWEIS: {name} liess sich nicht schreiben ({type(ex).__name__}). Ist die Datei offen?")
         name = "(Bericht nicht gespeichert)"
     if teil_lauf:
-        print(f"\nGespeichert: {name}. {datei.name} bleibt unveraendert (Teil-Lauf).")
+        print(f"\nGespeichert: {name}. {datei.name} bleibt unveraendert "
+              f"({'Nachrechnung' if nachrechnung else 'Teil-Lauf'}).")
     else:
         print(f"\nGespeichert: {datei.name} und {name}")
     return inhalt

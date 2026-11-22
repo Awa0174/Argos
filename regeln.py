@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -782,6 +783,43 @@ def geerbte_sperre_haelt(tresor: Path, quelle: str, spuren, params: dict | None,
     if eintrag is None or not _spuren_liste(spuren):
         return True
     return wette_vergleichen(spuren, params, eintrag, schwelle)[0] != "anders"
+
+
+def gepruefte_fassung(tresor: Path, name: str, spuren, params: dict | None, schwelle: float) -> dict:
+    """Laeuft die heute gewaehlte Variante einer Regel so wie die, die in IHRER Schlusspruefung geprueft wurde?
+
+    Fund der Bestandsaufnahme vom 21.11.2026: 'Holdout bestanden' hing am Namen der Regel. Waehlte der
+    Walk-Forward spaeter eine andere Variante, oder wurde die Regel umgebaut, stand das Urteil weiter da,
+    obwohl diese Fassung den Holdout nie gesehen hat. Verglichen wird wie an der Tuer: die Spur der gewaehlten
+    Variante auf den Entwicklungsdaten mit der Spur der damals geprueften (validierung.gleichlauf).
+    Die SPERRE nach einem Durchfallen bleibt dagegen am Namen: Sonst genuegte eine andere Variante fuer einen
+    zweiten Versuch.
+
+    Rueckgabe {"urteil": ..., "gleichlauf": ...}:
+      "gleich"  die gewaehlte Variante laeuft wie die gepruefte (Gleichlauf ab 'schwelle')
+      "anders"  vergleichbar, laeuft aber anders: Fuer die heutige Fassung gibt es keinen Beleg aus dem Holdout
+      "unklar"  nicht entscheidbar: kein Eintrag im Tresor, die gepruefte Variante ist nicht bekannt (alter
+                Eintrag), eine der beiden Spuren fehlt, oder es gibt zu wenig gemeinsame Wochen
+    Ein NACHGEBAUTER Eintrag (Tresor verloren, siehe validierung.HoldoutTresor.nachbauen) sagt nie "gleich":
+    Seine Spuren stammen aus dem Code vom Tag des Nachbaus, nicht aus dem geprueften. Der Vergleich saehe sonst
+    nur den heutigen Code mit sich selbst (Fund der Gegenpruefung vom 21.11.2026). "anders" bleibt moeglich."""
+    eintrag = _erste_blicke(tresor).get(name)
+    unklar = {"urteil": "unklar", "gleichlauf": None}
+    if eintrag is None or eintrag.get("variante_unsicher"):
+        return unklar
+    gewaehlt = _spur_der_variante(spuren, params)
+    geprueft = _spur_der_variante(eintrag.get("spuren") or eintrag.get("spur"), eintrag.get("params"))
+    if gewaehlt is None or geprueft is None:
+        return unklar
+    g = v.gleichlauf(gewaehlt, geprueft)
+    if g is None or (g >= schwelle and eintrag.get("nachgebaut")):
+        return unklar
+    if g >= schwelle:
+        return {"urteil": "gleich", "gleichlauf": round(float(g), 3)}
+    # abgerundet: Gerundet stuende bei 0,9496 die Grenze 0,950 da, obwohl die Spur darunter liegt. Hoechstens
+    # eine Stelle unter der Grenze, auch wenn g nur um einen Rechenfehler darunter liegt
+    gezeigt = min(math.floor(round(float(g) * 1000, 6)), math.ceil(round(schwelle * 1000, 6)) - 1)
+    return {"urteil": "anders", "gleichlauf": gezeigt / 1000}
 
 
 def blicke_ohne_tresor(freigabe: dict, tresor: Path) -> list[str]:

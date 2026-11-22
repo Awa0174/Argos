@@ -64,6 +64,9 @@ regeln_stimmen.csv
 regeln_bericht*.txt
 versuchsbuch*.json
 pruefung5_stand*.json
+# Laufzettel je Prueflauf und die eingefrorenen Kurse dazu (laufzettel.py)
+laufzettel*.jsonl
+kurse_archiv/
 *.json.neu
 
 # Echtdaten: Rohdaten-Schnappschuesse bleiben auf dem Laptop (Berichte in echtdaten/ergebnisse/ duerfen ins Repo)

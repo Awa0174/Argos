@@ -322,18 +322,25 @@ def endzustand() -> dict | None:
 
 # ---- Auftragsbuch und Abendbericht ------------------------------------------------
 def freigabe_stand() -> dict:
-    """Fuer den Kopf des Laufs: Von wann ist die Freigabe-Liste, und welche Regeln gibt sie mit welchen
-    Einstellungen frei? Ob eine Freigabe heute noch gilt, entscheidet regel_entscheidungen."""
+    """Fuer den Kopf des Laufs: Von wann ist die Freigabe-Liste, aus welchem Prueflauf (Laufzettel, siehe
+    laufzettel.py), und welche Regeln gibt sie mit welchen Einstellungen frei? Ob eine Freigabe heute noch
+    gilt, entscheidet regel_entscheidungen."""
     try:
         freigabe = rg.freigabe_laden()
     except ValueError as fehler:
         return {"fehlt": True, "fehler": str(fehler)}
     if not freigabe:
         return {"fehlt": True}
-    frei = {name: r.get("params") for name, r in sorted(freigabe.get("regeln", {}).items())
-            if isinstance(r, dict) and r.get("freigegeben")}
+    regeln = {name: r for name, r in sorted(freigabe.get("regeln", {}).items())
+              if isinstance(r, dict) and r.get("freigegeben")}
+    frei = {name: r.get("params") for name, r in regeln.items()}
+    # Konnte eine Regel im letzten Prueflauf nicht neu geprueft werden, stammt ihr Eintrag aus einem frueheren
+    frueher = {name: r.get("laufzettel") or "unbekannt" for name, r in regeln.items()
+               if r.get("nicht_neu_geprueft_seit")
+               or ("laufzettel" in r and r["laufzettel"] != freigabe.get("laufzettel"))}
     return {"geprueft_am": freigabe.get("geprueft_am"), "kuenstlich": bool(freigabe.get("kuenstlich")),
-            "freigegeben": list(frei), "einstellungen": frei}
+            "laufzettel": freigabe.get("laufzettel"), "freigegeben": list(frei), "einstellungen": frei,
+            "aus_frueheren_laeufen": frueher}
 
 
 def lauf_kopf(buch: ab.Auftragsbuch, modus: str, heute: dt.date, konto, risiko: RisikoManager) -> None:
@@ -793,7 +800,9 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
             print("\n20: Verfalls-Check heute uebersprungen (paper_konto.csv nicht lesbar).")
         elif nur_sma:
             mit_regel = {s: k for s, k in kerzen.items() if entscheidungen.get(s) and entscheidungen[s].regeln}
-            verfall_check(equity, mit_regel, risiko)
+            pruefung = verfall_check(equity, mit_regel, risiko)
+            if pruefung["status"] != "zu_frueh":             # die ersten 60 Abende steht nichts im Auftragsbuch
+                buch.schreibe("PRUEFUNG", name="verfall", **pruefung)
         else:
             print("\n20: Verfalls-Check vergleicht bisher nur mit dem SMA-200-Backtest; "
                   "fuer andere freigegebene Regeln folgt er spaeter.")
@@ -811,17 +820,41 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
     return aktionen
 
 
-def verfall_check(equity: pd.Series, kerzen: dict, risiko: RisikoManager):
-    """20: Laeuft Paper schlechter als der Backtest auf denselben MT5-Daten?"""
-    r = equity.pct_change().dropna()
-    if len(r) < 60 or not kerzen:
-        print(f"\n20: Verfalls-Check ab 60 Paper-Tagen (bisher {len(r)}).")
-        return
-    daten = {s: k[["Open", "High", "Low", "Close"]] for s, k in kerzen.items()}
-    bt = v.simuliere(daten, v.sma_strategie(daten, {"sma": SMA_TAGE})).renditen.iloc[SMA_TAGE:]
-    ergebnis = v.verfall_pruefen(r, bt)
+def verfall_check(equity: pd.Series, kerzen: dict, risiko: RisikoManager) -> dict:
+    """20: Laeuft Paper schlechter als der Backtest auf denselben MT5-Daten?
+    Rueckgabe: status und text fuer das Auftragsbuch. Ein Fehler in der Rechnung bricht den Abendlauf nicht
+    ab: Er steht als status "fehler" im Ergebnis, und der Lauf schreibt danach sein Ende wie immer.
+    Laesst sich nach einem echten Alarm NOTAUS.txt nicht schreiben, bleibt der Status "abschalten": Der Notaus
+    gilt dann in diesem Lauf, ist aber nicht gespeichert. Lag unter dem Namen schon etwas (alte gesperrte Datei,
+    Ordner), bleibt das liegen und stoppt weiter. Beides steht im Text und im Abendbericht."""
+    try:
+        r = equity.pct_change().dropna()
+        if len(r) < 60 or not kerzen:
+            print(f"\n20: Verfalls-Check ab 60 Paper-Tagen (bisher {len(r)}).")
+            return {"status": "zu_frueh", "text": f"ab 60 Paper-Tagen (bisher {len(r)})", "paper_tage": len(r)}
+        daten = {s: k[["Open", "High", "Low", "Close"]] for s, k in kerzen.items()}
+        bt = v.simuliere(daten, v.sma_strategie(daten, {"sma": SMA_TAGE})).renditen.iloc[SMA_TAGE:]
+        ergebnis = v.verfall_pruefen(r, bt)
+    except Exception as e:                                   # noqa: BLE001
+        print(f"\n20: Verfalls-Check heute nicht moeglich ({type(e).__name__}: {e}). Der Lauf geht weiter.")
+        return {"status": "fehler", "text": f"{type(e).__name__}: {e}"}
     print(f"\n20: {ergebnis}")
-    v.verfall_an_risiko_melden(ergebnis, risiko)
+    eintrag = {"status": ergebnis.status, "text": "; ".join(ergebnis.gruende) or "keine Auffaelligkeit",
+               "paper_tage": len(r), "vorlage_tage": len(bt)}
+    try:                                     # getrennt von der Rechnung: Der Check hat gerechnet, was er fand, gilt
+        v.verfall_an_risiko_melden(ergebnis, risiko)
+    except Exception as e:                                   # noqa: BLE001 - z. B. NOTAUS.txt gesperrt
+        datei = getattr(risiko, "notaus_datei", None)
+        # Dieselbe Frage wie beim Start jedes Laufs (RisikoManager): Liegt dort etwas, stoppt es weiter
+        if datei is not None and Path(datei).exists():
+            hinweis = (f"NOTAUS.txt liess sich nicht schreiben ({type(e).__name__}: {e}). Was unter dem Namen "
+                       "schon liegt, bleibt und stoppt auch die naechsten Laeufe, nur der neue Grund steht nicht darin")
+        else:
+            hinweis = (f"NOTAUS.txt liess sich nicht schreiben ({type(e).__name__}: {e}). Der Notaus gilt nur in "
+                       "diesem Lauf und ist morgen nicht mehr da. Bitte NOTAUS.txt selbst anlegen")
+        print(f"  ACHTUNG: {hinweis}.")
+        eintrag.update(text=f"{eintrag['text']}; {hinweis}", notaus_nicht_gespeichert=True)
+    return eintrag
 
 
 def orderfehler_zuruecksetzen() -> None:

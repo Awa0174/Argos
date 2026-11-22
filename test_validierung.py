@@ -4,6 +4,7 @@ Start:  python -m unittest test_validierung.py -v
 Wichtig: Hier wird auch geprueft, dass die Pruefungen ECHTE Fehler finden
 (z. B. eine Strategie, die absichtlich in die Zukunft schaut).
 """
+import csv
 import datetime as dt
 import functools
 import importlib
@@ -23,6 +24,7 @@ import numpy as np
 import pandas as pd
 
 import validierung as v
+import vorhersagen as vh
 from vorhersagen import VorhersageGedaechtnis
 
 
@@ -1619,6 +1621,60 @@ class TestVerfall(unittest.TestCase):         # 20
         v.verfall_an_risiko_melden(v.verfall_pruefen(live, self.backtest), rm)
         self.assertTrue(rm.ist_notaus())
 
+    def test_ohne_vorteil_der_vorlage_gelten_drawdown_grenze_und_rollender_sharpe_weiter(self):
+        """Fund der Gegenpruefung zu Etappe 3: 'nicht pruefbar' schaltete auch die Drawdown-Grenze und den
+        rollenden Sharpe ab. Beide haengen nicht an der Vorlage. Nur der CUSUM braucht einen Vorteil."""
+        rng = np.random.default_rng(3)
+        idx = pd.bdate_range("2024-01-01", periods=300)
+        vorlage = pd.Series(rng.normal(0, 0.01, 300), index=idx)
+        vorlage = vorlage - vorlage.mean() - 0.0002                       # Mittelwert sicher unter 0
+        absturz = pd.Series(rng.normal(-0.01, 0.01, 200), index=pd.bdate_range("2025-03-03", periods=200))
+        e = v.verfall_pruefen(absturz, vorlage, max_dd_grenze=0.25)
+        self.assertEqual(e.status, "abschalten")
+        self.assertTrue(any(g.startswith("Aktueller Drawdown") for g in e.gruende))
+        self.assertTrue(any("keinen positiven Mittelwert" in g for g in e.gruende))
+        e = v.verfall_pruefen(absturz, vorlage)                            # ohne Grenze: der rollende Sharpe
+        self.assertEqual(e.status, "beobachten")
+        self.assertTrue(any(g.startswith("Sharpe der letzten 126 Tage") for g in e.gruende))
+        ruhig = pd.Series(rng.normal(0.001, 0.005, 200), index=absturz.index)
+        self.assertEqual(v.verfall_pruefen(ruhig, vorlage, max_dd_grenze=0.25).status, "nicht_pruefbar")
+
+    def test_vorlage_ohne_vorteil_ist_nicht_pruefbar_und_loest_keinen_notaus_aus(self):
+        """Fund der Bestandsaufnahme vom 21.11.2026: Hatte die Vorlage keinen positiven Mittelwert, hiess das
+        Ergebnis sofort 'abschalten', egal wie die neuen Renditen aussahen. Im Abendlauf schrieb das NOTAUS.txt.
+        Die Vorlage dort sind nur etwa 400 Tage: Ein Mittelwert unter null kommt dabei oft vor."""
+        from risiko import RisikoManager
+        live = pd.Series(self.rng.normal(0.001, 0.01, 252))
+        for vorlage in (pd.Series(self.rng.normal(-0.0005, 0.01, 400)), pd.Series([0.0] * 400),
+                        pd.Series(dtype=float)):
+            e = v.verfall_pruefen(live, vorlage)
+            self.assertEqual(e.status, "nicht_pruefbar")
+            self.assertIn("keinen positiven Mittelwert", e.gruende[0])
+            rm = RisikoManager()
+            v.verfall_an_risiko_melden(e, rm)
+            self.assertFalse(rm.ist_notaus())
+        self.assertTrue(str(e).startswith("NICHT PRUEFBAR: "))
+
+    def test_sehr_gute_vorlage_bricht_nicht_mit_rechenfehler_ab(self):
+        """Fund der Bestandsaufnahme vom 21.11.2026: Ab einem Jahres-Sharpe der Vorlage ueber etwa 2,25 lief
+        math.exp in der Schwellen-Rechnung ueber (OverflowError). Der Abendlauf brach damit ab."""
+        for sharpe in (2.0, 2.5, 4.0, 8.0, 30.0):
+            tag = sharpe / math.sqrt(v.TAGE_PRO_JAHR) * 0.01
+            vorlage = pd.Series(self.rng.normal(tag, 0.01, 2520))
+            e = v.verfall_pruefen(pd.Series(self.rng.normal(tag, 0.01, 252)), vorlage)
+            self.assertTrue(math.isfinite(e.schwelle) and e.schwelle > 0, sharpe)
+            self.assertNotEqual(e.status, "abschalten", sharpe)              # gleich gut: kein Alarm
+            schlecht = v.verfall_pruefen(pd.Series(self.rng.normal(-tag, 0.01, 1000)), vorlage)
+            self.assertEqual(schlecht.status, "abschalten", sharpe)          # der Check sieht weiter hin
+
+    def test_schwelle_haelt_die_vorgegebene_fehlalarm_zeit(self):
+        """Die Schwelle h loest die Gleichung von Siegmund. Unterhalb der alten Ueberlauf-Grenze ist sie
+        dieselbe wie vorher, darueber gab es vorher gar kein Ergebnis."""
+        for k in (0.01, 0.03, 0.07, 0.14, 0.5, 2.0):
+            h = v._cusum_schwelle(k, 2520)
+            x = 2 * k * h
+            self.assertAlmostEqual((math.exp(x) - x - 1) / (2 * k * k) / 2520, 1.0, places=6, msg=str(k))
+
 
 class TestVorhersagen(unittest.TestCase):     # 18
     def setUp(self):
@@ -1657,6 +1713,178 @@ class TestVorhersagen(unittest.TestCase):     # 18
         text = self.g.datei.read_text(encoding="utf-8").replace(";1;0.6000;", ";-1;0.6000;", 1)
         self.g.datei.write_text(text, encoding="utf-8")
         self.assertTrue(self.g.pruefe_integritaet())
+
+    def test_halbe_zeile_am_ende_zaehlt_nicht_und_bricht_nichts(self):
+        """Fund der Bestandsaufnahme vom 21.11.2026: Brach ein Lauf mitten im Schreiben ab, klebte der naechste
+        Eintrag an der halben Zeile, und danach liess sich die Datei nicht mehr lesen."""
+        erste = self.speichere(+1)
+        ganz = self.g.datei.read_bytes()
+        self.speichere(-1)
+        zweite_zeile = self.g.datei.read_bytes()[len(ganz):]
+        for schnitt in (5, len(zweite_zeile) - 8, len(zweite_zeile) - 3):   # mitten drin, im Pruefwert, davor
+            with self.subTest(schnitt=schnitt):
+                self.g.datei.write_bytes(ganz + zweite_zeile[:schnitt])
+                self.g.ausgang_datei.unlink(missing_ok=True)
+                self.assertEqual(list(self.g.alle()["id"]), [erste])           # die halbe Zeile zaehlt nicht
+                neue = self.speichere(+1, ziel="2027-01-15")
+                self.assertEqual(list(self.g.alle()["id"]), [erste, neue])
+                fehler = self.g.pruefe_integritaet()
+                self.assertEqual(len(fehler), 1, fehler)                       # nur die halbe Zeile, keine Kette
+                self.assertRegex(fehler[0], r"^Zeile 3 \(V0.*\): unvollstaendig oder kaputt")
+                kurse = {"SPY": pd.Series([100.0, 105.0, 99.0],
+                                          index=pd.to_datetime(["2026-11-17", "2026-12-17", "2027-01-15"]))}
+                self.assertEqual(self.g.auswerten(kurse), 2)
+                self.assertEqual(self.g.statistik()["ausgewertet"], 2)
+        # Fehlen nur die Zeichen fuer das Zeilenende, ist die Zeile ganz und zaehlt
+        self.g.datei.write_bytes(ganz + zweite_zeile.rstrip(b"\r\n"))
+        self.assertEqual(len(self.g.alle()), 2)
+        self.speichere(+1, ziel="2027-01-15")
+        self.assertEqual((len(self.g.alle()), self.g.pruefe_integritaet()), (3, []))
+
+    def test_leere_datei_bekommt_eine_kopfzeile(self):
+        self.g.datei.write_bytes(b"")
+        self.g.ausgang_datei.write_bytes(b"")
+        self.assertEqual(len(self.g.alle()), 0)
+        self.assertEqual(self.g.statistik(), {"ausgewertet": 0, "offen": 0})
+        self.speichere(+1)
+        self.assertEqual(self.g.datei.read_text(encoding="utf-8").splitlines()[0], ";".join(vh.FELDER))
+        self.assertEqual(self.g.pruefe_integritaet(), [])
+        kurse = {"SPY": pd.Series([100.0, 105.0], index=pd.to_datetime(["2026-11-17", "2026-12-17"]))}
+        self.assertEqual(self.g.auswerten(kurse), 1)
+        self.assertEqual(self.g.ausgang_datei.read_text(encoding="utf-8").splitlines()[0],
+                         ";".join(vh.AUSGANG_FELDER))
+        self.assertEqual(self.g.statistik()["Trefferquote"], 1.0)
+
+    def test_halbe_zeile_bei_den_ausgaengen(self):
+        self.speichere(+1)
+        self.speichere(-1, ziel="2027-01-15")
+        kurse = {"SPY": pd.Series([100.0, 105.0], index=pd.to_datetime(["2026-11-17", "2026-12-17"]))}
+        self.assertEqual(self.g.auswerten(kurse), 1)
+        text = self.g.ausgang_datei.read_bytes()
+        self.g.ausgang_datei.write_bytes(text[:-6])                  # der Ausgang wurde nur halb geschrieben
+        self.assertEqual(len(self.g.ausgaenge()), 0)
+        self.assertEqual(self.g.auswerten(kurse), 1)                 # also noch einmal auswerten
+        kurse["SPY"].loc[pd.Timestamp("2027-01-15")] = 99.0
+        self.assertEqual(self.g.auswerten(kurse), 1)
+        self.assertEqual(sorted(self.g.ausgaenge()["treffer"]), ["1", "1"])
+
+    def test_abgeschnittener_umlaut_macht_nur_seine_zeile_kaputt(self):
+        """Fund der Gegenpruefung zu Etappe 3: Brach das Schreiben mitten in einem Umlaut ab, liess sich die
+        ganze Datei nicht mehr lesen (UnicodeDecodeError), auch kein neuer Eintrag ging mehr."""
+        erste = self.speichere(+1)
+        ganz = self.g.datei.read_bytes()
+        self.g.speichern("SMA200", "SPY", "2026-11-17", 100.0, "2026-12-17", 1, jetzt=self.jetzt,
+                         kommentar="Ruecksetzer \u00fcber 200")
+        roh = self.g.datei.read_bytes()
+        schnitt = roh.index("\u00fc".encode("utf-8")) + 1                 # zwischen den zwei Bytes des Umlauts
+        self.g.datei.write_bytes(roh[:schnitt])
+        self.assertEqual(list(self.g.alle()["id"]), [erste])
+        self.assertEqual(len(self.g.pruefe_integritaet()), 1)
+        neue = self.speichere(+1, ziel="2027-01-15")
+        self.assertEqual(list(self.g.alle()["id"]), [erste, neue])
+        self.assertTrue(self.g.datei.read_bytes().startswith(ganz))         # nichts Altes veraendert
+
+    def test_bom_am_anfang_ist_kein_fehler(self):
+        """Fund der Gegenpruefung zu Etappe 3: Speichert Excel oder ein Editor die Datei mit BOM, galt die
+        Kopfzeile als kaputt, und der naechste Eintrag schrieb eine zweite Kopfzeile mitten in die Datei."""
+        self.speichere(+1)
+        kurse = {"SPY": pd.Series([100.0, 105.0], index=pd.to_datetime(["2026-11-17", "2026-12-17"]))}
+        self.g.auswerten(kurse)
+        for datei in (self.g.datei, self.g.ausgang_datei):
+            datei.write_bytes(b"\xef\xbb\xbf" + datei.read_bytes())
+        self.assertEqual(self.g.pruefe_integritaet(), [])
+        self.assertEqual(self.g.statistik()["ausgewertet"], 1)
+        self.speichere(-1, ziel="2027-01-15")
+        self.assertEqual(self.g.datei.read_text(encoding="utf-8-sig").count("erstellt_utc"), 1)
+        self.assertEqual((len(self.g.alle()), self.g.pruefe_integritaet()), (2, []))
+
+    def test_aeltere_datei_mit_zeilenende_im_feld_liest_wie_vorher(self):
+        """Aeltere Fassungen ersetzten im Kommentar nur \\n. Ein \\r blieb im Feld (in Anfuehrungszeichen).
+        Das darf die Zeile nicht teilen, und die Kette muss halten."""
+        zeile = {"id": "V00001", "erstellt_utc": "2026-11-17T20:00:00", "strategie": "SMA200", "version": "1",
+                 "ticker": "SPY", "basis_datum": "2026-11-17", "basis_kurs": "100", "ziel_datum": "2026-12-17",
+                 "richtung": "1", "wahrscheinlichkeit": "", "kommentar": "Stop eng\r nach Fed", "vorher_hash": "start"}
+        zeile["hash"] = vh._hash(zeile)
+        with open(self.g.datei, "w", encoding="utf-8", newline="") as f:  # so schrieb die alte Fassung
+            w = csv.DictWriter(f, fieldnames=vh.FELDER, delimiter=";")
+            w.writeheader()
+            w.writerow(zeile)
+        self.assertIn(b'"Stop eng\r nach Fed"', self.g.datei.read_bytes())
+        self.assertEqual(self.g.alle()["kommentar"].tolist(), ["Stop eng\r nach Fed"])
+        self.speichere(+1, ziel="2027-01-15")
+        self.assertEqual((len(self.g.alle()), self.g.pruefe_integritaet()), (2, []))
+        # Neue Eintraege ersetzen alle Zeichen, die eine Zeile trennen koennten, in jedem Textfeld
+        nummer = self.g.speichern("SMA\n200", "SPY\x0c", "2026-11-17", 100.0, "2027-01-15", 1, jetzt=self.jetzt,
+                                  kommentar="Seite 1\x0cSeite 2\u2028Ende")
+        self.assertEqual(self.g.alle().set_index("id").loc[nummer, ["strategie", "ticker", "kommentar"]].tolist(),
+                         ["SMA 200", "SPY ", "Seite 1 Seite 2 Ende"])
+        self.assertEqual(self.g.pruefe_integritaet(), [])
+
+    def alte_zeilen(self, *strategien):
+        """Zeilen so, wie die Fassung vor Etappe 3 sie schrieb: strategie unbereinigt, in Anfuehrungszeichen,
+        wenn noetig. Rueckgabe: die Bytes der Datei."""
+        vorher = "start"
+        with open(self.g.datei, "w", encoding="utf-8", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=vh.FELDER, delimiter=";")
+            w.writeheader()
+            for nr, strategie in enumerate(strategien, start=1):
+                zeile = {"id": f"V{nr:05d}", "erstellt_utc": "2026-11-17T20:00:00", "strategie": strategie,
+                         "version": "1", "ticker": "SPY", "basis_datum": "2026-11-17", "basis_kurs": "100",
+                         "ziel_datum": "2026-12-17", "richtung": "1", "wahrscheinlichkeit": "", "kommentar": "",
+                         "vorher_hash": vorher}
+                zeile["hash"] = vorher = vh._hash(zeile)
+                w.writerow(zeile)
+        return self.g.datei.read_bytes()
+
+    def test_aeltere_zeilen_mit_crlf_oder_mehreren_zeilenenden_im_feld_lesen_wie_vorher(self):
+        """Fund der Pruefung der Reparaturen vom 21.11.2026: Ein \r\n im Feld kam ohne \r zurueck (falscher
+        Hinweis 'nachtraeglich veraendert'), und zwei Zeilenenden in einem Feld zerlegten die Zeile."""
+        self.alte_zeilen("SMA\r\n200", "a\nb\nc", "SMA\n\n200", "SMA200")
+        self.assertEqual(self.g.alle()["strategie"].tolist(), ["SMA\r\n200", "a\nb\nc", "SMA\n\n200", "SMA200"])
+        self.assertEqual(self.g.pruefe_integritaet(), [])
+
+    def test_halbe_zeile_schluckt_nie_die_naechste_ganze(self):
+        """Fund der Pruefung der Reparaturen vom 21.11.2026: Eine halbe Zeile, abgeschnitten in einem Feld mit
+        Anfuehrungszeichen, wurde mit der naechsten ganzen Zeile zusammengesetzt, wenn auch die eines hatte."""
+        roh = self.alte_zeilen("SMA200", 'Regel "Gold"', 'Regel "Silber"')
+        zeilen = roh.split(b"\r\n")
+        halb = zeilen[2][:zeilen[2].index(b"Gold")]                       # mitten im Feld abgeschnitten
+        self.g.datei.write_bytes(b"\r\n".join([zeilen[0], zeilen[1], halb, zeilen[3], b""]))
+        alle = self.g.alle()
+        self.assertEqual(alle["id"].tolist(), ["V00001", "V00003"])
+        self.assertEqual(alle["strategie"].tolist(), ["SMA200", 'Regel "Silber"'])
+        fehler = self.g.pruefe_integritaet()
+        self.assertTrue(any(f.startswith("Zeile 3") for f in fehler), fehler)
+
+    def test_eine_riesige_nummer_wird_nicht_immer_wieder_vergeben(self):
+        """Fund der Pruefung der Reparaturen vom 21.11.2026: Gelesen wurden hoechstens neun Ziffern. Nach einer
+        Zeile V999999999 bekam jede neue Vorhersage dieselbe Nummer V1000000000."""
+        self.speichere(+1)
+        with open(self.g.ausgang_datei, "a", encoding="utf-8") as f:
+            f.write("V999999999;2026-12-17T20:00:00;105;0.05;1\n")
+        erste = self.g.speichern("SMA200", "SPY", "2026-11-17", 100.0, "2027-01-15", 1, jetzt=self.jetzt)
+        zweite = self.g.speichern("SMA200", "SPY", "2026-11-17", 100.0, "2027-01-16", 1, jetzt=self.jetzt)
+        self.assertEqual((erste, zweite), ("V1000000000", "V1000000001"))
+
+    def test_nummer_einer_halben_zeile_wird_nie_neu_vergeben(self):
+        """Fund der Gegenpruefung zu Etappe 3: Die neue Nummer war 'Zahl der ganzen Zeilen + 1'. Zaehlte eine
+        Zeile nicht mehr, bekam die naechste Vorhersage ihre Nummer und erbte ihren Ausgang."""
+        self.speichere(+1)
+        self.speichere(+1)
+        kurse = {"SPY": pd.Series([100.0, 105.0], index=pd.to_datetime(["2026-11-17", "2026-12-17"]))}
+        self.assertEqual(self.g.auswerten(kurse), 2)                        # V00002 hat schon einen Ausgang
+        self.g.datei.write_bytes(self.g.datei.read_bytes()[:-6])            # ihr Pruefwert ist abgeschnitten
+        self.assertEqual(list(self.g.alle()["id"]), ["V00001"])
+        neue = self.g.speichern("SMA200", "SPY", "2026-11-17", 105.0, "2027-01-15", 1, jetzt=self.jetzt)
+        self.assertEqual(neue, "V00003")
+        s = self.g.statistik()
+        self.assertEqual((s["ausgewertet"], s["offen"]), (1, 1))
+
+    def test_kommentar_mit_anfuehrungszeichen_und_zeilenumbruch(self):
+        self.g.speichern("SMA200", "SPY", "2026-11-17", 100.0, "2026-12-17", 1, jetzt=self.jetzt,
+                         kommentar='Stop "eng";\r\nzweite Zeile')
+        self.assertEqual(self.g.alle()["kommentar"].iloc[0], "Stop 'eng',  zweite Zeile")
+        self.assertEqual(self.g.pruefe_integritaet(), [])
 
 
 if __name__ == "__main__":

@@ -71,6 +71,8 @@ class TestAbendbericht(unittest.TestCase):
         self.assertIn("Tag 02.11.2026", kopf)
         self.assertIn('Risiko-Schicht: Fassung "' + pt.RISIKO_FASSUNG + '"', kopf)
         self.assertIn("Heute entschieden haben: Vorfuehr-Regel (kuenstlich).", kopf)
+        # Aus welchem Prueflauf die Freigabe stammt: Mit dieser Kennung laesst er sich nachrechnen
+        self.assertIn("Freigabe-Liste vom 2026-11-01 12:00 (Laufzettel P261101-110000-d3m0): 1 Regel(n)", kopf)
         self.assertIn("Datenstand: letzte Tageskerze 01.11.2026", kopf)
         for datei in pt.CODE_DATEIEN:
             self.assertIn(datei, kopf)
@@ -106,6 +108,17 @@ class TestAbendbericht(unittest.TestCase):
             abendbericht.baue(buch.eintraege, "gibt-es-nicht")
         with self.assertRaises(ValueError):
             abendbericht.baue([])
+
+    def test_kopf_nennt_regeln_aus_einem_frueheren_prueflauf(self):
+        buch = ab.Auftragsbuch(None, "L-2")
+        buch.schreibe("LAUF", modus="handeln", tag="2026-11-19", freigabe={
+            "geprueft_am": "2026-11-20T22:00", "laufzettel": "P261120-210000-abcd", "freigegeben": ["A", "B"],
+            "aus_frueheren_laeufen": {"B": "P261101-090000-0001"}})
+        buch.schreibe("LAUF_ENDE", positionen={}, orderfehler_in_folge=0, notaus=False, zustand_gespeichert=True)
+        text = abendbericht.als_text(abendbericht.baue(buch.eintraege))
+        self.assertIn("(Laufzettel P261120-210000-abcd): 2 Regel(n) freigegeben (A, B)", text)
+        self.assertIn("  Diesmal nicht neu geprueft, Eintrag aus einem frueheren Prueflauf: B (Laufzettel "
+                      "P261101-090000-0001)", text)
 
     def test_speichern_und_kommandozeile(self):
         with tempfile.TemporaryDirectory() as ordner:
