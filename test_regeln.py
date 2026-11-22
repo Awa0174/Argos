@@ -1382,7 +1382,14 @@ class TestPruefen(unittest.TestCase):
                 rg.freigabe_laden(d / "f.json")
             self.assertIn("beschaedigt", str(ex.exception))
             self.assertIn("regeln_pruefen.py", str(ex.exception))
-            self.assertIsNone(rp.holdout_oeffnen("SMA 200 (GLD)", eingabe=lambda frage: "OEFFNEN"))
+            # Die Tuer zum Holdout bleibt zu, weil die Liste beschaedigt ist. Bis zum 22.11.2026 lief dieser Aufruf
+            # gegen den Projektordner: Auf dem Laptop haette er den echten Holdout geoeffnet, wenn SMA 200 (GLD) dort
+            # freigegeben ist (Fund der Gegenpruefung). Jetzt auf d umgeleitet, und sammeln darf nie gefragt werden.
+            with mock.patch.object(rg, "ORDNER", d), mock.patch.object(rg, "FREIGABE_DATEI", d / "f.json"), \
+                    mock.patch.object(rg, "sammeln", side_effect=AssertionError("der Holdout darf hier nicht rechnen")):
+                self.assertIsNone(rp.holdout_oeffnen("SMA 200 (GLD)", eingabe=lambda frage: "OEFFNEN"))
+            self.assertIn("f.json ist beschaedigt", "\n".join(rp.bericht))
+            self.assertFalse((d / rg.TRESOR).exists())
             self._echter_lauf(d, [], regeln)                              # der Gesamt-Lauf repariert sie
             self.assertIn("beschaedigt", (d / "regeln_bericht.txt").read_text(encoding="utf-8"))
             self.assertEqual(len(rg.freigabe_laden(d / "f.json")["regeln"]), 2)

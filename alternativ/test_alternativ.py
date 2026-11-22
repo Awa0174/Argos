@@ -364,8 +364,12 @@ class TestEreignisse(unittest.TestCase):
 
 class TestGesamtlauf(unittest.TestCase):
     def test_demo_laeuft_durch(self):
-        with mock.patch("builtins.print"):
+        # Der Bericht kommt in einen Ordner auf Zeit: Bis zum 22.11.2026 ueberschrieb dieser Test den echten
+        # alternativ/alternativ_bericht.txt mit dem Demo-Bericht (Fund der Gegenpruefung)
+        with tempfile.TemporaryDirectory() as ordner, mock.patch.object(starten.b, "ORDNER", Path(ordner)), \
+                mock.patch("builtins.print"):
             text = "\n".join(starten.main(["--demo", "--schnell"]))
+            self.assertTrue((Path(ordner) / "alternativ_bericht.txt").exists())
         self.assertIn("Gesamturteil", text)
         self.assertNotIn("DURCHGEFALLEN", text)
         self.assertIn("76b Oel-Knappheit (USO)", text)

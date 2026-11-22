@@ -43,6 +43,13 @@ class TestPaperTrading(unittest.TestCase):
         self.alt_ordner, self.alt_zustand = pt.ORDNER, pt.ZUSTAND
         pt.ORDNER = Path(self.ordner.name)
         pt.ZUSTAND = pt.ORDNER / "paper_zustand.json"
+        # Auch regeln.py schaut nicht in den Projektordner: Dort liegen auf dem Laptop die echte Freigabe-Liste und
+        # der echte Holdout-Tresor. Ein gescheiterter echter Holdout von SMA 200 (GLD) liess sonst einen Test hier
+        # scheitern, nur auf dem Laptop (Fund der Gegenpruefung vom 22.11.2026)
+        for name, wert in (("ORDNER", pt.ORDNER), ("FREIGABE_DATEI", pt.ORDNER / "regeln_freigabe.json")):
+            umleitung = mock.patch.object(rg, name, wert)
+            umleitung.start()
+            self.addCleanup(umleitung.stop)
         pt.SYMBOLE = {"US500": "Aktien USA"}
         self.alt_frage = pt.regel_entscheidungen
         # Die Tests pruefen beide Fassungen der Risiko-Schicht. Ohne Angabe gilt hier "standard", egal was oben
