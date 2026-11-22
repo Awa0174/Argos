@@ -51,6 +51,20 @@ class TestPaperTrading(unittest.TestCase):
             umleitung.start()
             self.addCleanup(umleitung.stop)
         pt.SYMBOLE = {"US500": "Aktien USA"}
+        # Die Tests spielen meist feste Abende im November 2026 nach. Nach der echten Uhr laege das Ziel einer
+        # Vorhersage (20 Handelstage voraus) ab dem 17.12.2026 in der Vergangenheit: Sie fiele weg, eine WARNUNG
+        # stuende in der Ausgabe, und zwei Tests prueften nichts mehr (Fund der Gegenpruefung vom 22.11.2026).
+        # Hier entsteht jede Vorhersage deshalb am Abend nach ihrer letzten Kerze, nicht nach der echten Uhr.
+        echt = pt.VorhersageGedaechtnis
+
+        class VorhersagenAmTestAbend(echt):
+            def speichern(self, strategie, ticker, basis_datum, *rest, jetzt=None, **k):
+                abend = pd.Timestamp(basis_datum).date() + dt.timedelta(days=1)
+                jetzt = jetzt or dt.datetime.combine(abend, dt.time(21, 30), tzinfo=dt.timezone.utc)
+                return super().speichern(strategie, ticker, basis_datum, *rest, jetzt=jetzt, **k)
+        uhr = mock.patch.object(pt, "VorhersageGedaechtnis", VorhersagenAmTestAbend)
+        uhr.start()
+        self.addCleanup(uhr.stop)
         self.alt_frage = pt.regel_entscheidungen
         # Die Tests pruefen beide Fassungen der Risiko-Schicht. Ohne Angabe gilt hier "standard", egal was oben
         # in paper_trading_mt5.py gerade eingestellt ist. Die Tests zur Notbremse stellen selbst um.
@@ -1080,6 +1094,8 @@ class TestPaperTrading(unittest.TestCase):
         aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
         self.assertEqual([a["aktion"] for a in aktionen], ["KAUF"])
         self.assertIn("WARNUNG: Die Vorhersage zu US500 konnte nicht gespeichert werden", text)
+        self.assertRegex(text, r"gespeichert werden \((IsADirectoryError|PermissionError):")  # Linux | Windows
+        self.assertNotIn("ValueError", text)                                  # wirklich der Schreibfehler
         self.assertEqual(self._protokoll(), ["KAUF"])                         # der Lauf lief zu Ende
         self.assertEqual(self._arten()[-1], ("LAUF_ENDE", ""))
 
