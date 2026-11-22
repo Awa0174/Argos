@@ -21,6 +21,24 @@ import regeln_pruefen as rp
 import validierung as v
 from backtest_mit_risiko import demo_daten
 
+_PROJEKT_ORDNER = rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO
+_ORDNER_AUF_ZEIT = tempfile.TemporaryDirectory()
+
+
+def setUpModule():
+    """Kein Test hier schaut in den echten Projektordner. Dort liegen auf dem Laptop die echte Freigabe-Liste, der
+    Holdout-Tresor, das Versuchsbuch und eigene Dateien wie konsens.csv (Fund der Gegenpruefung vom 22.11.2026:
+    ein Test haette den echten Holdout oeffnen koennen, vier lasen konsens.csv). Wer einen eigenen Ordner braucht,
+    stellt ihn wie bisher selbst ein und danach zurueck."""
+    ordner = Path(_ORDNER_AUF_ZEIT.name)
+    rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO = ordner, ordner / "regeln_freigabe.json", \
+        ordner / "regeln_freigabe_demo.json"
+
+
+def tearDownModule():
+    rg.ORDNER, rg.FREIGABE_DATEI, rg.FREIGABE_DEMO = _PROJEKT_ORDNER
+    _ORDNER_AUF_ZEIT.cleanup()
+
 
 def stimme(regel, mt5, frei, gewicht, fehler=""):
     return {"regel": regel, "bereich": "Test", "ziel": "X", "mt5": mt5, "freigegeben": frei,

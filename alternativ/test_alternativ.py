@@ -364,9 +364,12 @@ class TestEreignisse(unittest.TestCase):
 
 class TestGesamtlauf(unittest.TestCase):
     def test_demo_laeuft_durch(self):
-        # Der Bericht kommt in einen Ordner auf Zeit: Bis zum 22.11.2026 ueberschrieb dieser Test den echten
-        # alternativ/alternativ_bericht.txt mit dem Demo-Bericht (Fund der Gegenpruefung)
+        # Alles in einem Ordner auf Zeit: Bis zum 22.11.2026 ueberschrieb dieser Test den echten
+        # alternativ/alternativ_bericht.txt mit dem Demo-Bericht, und eigene Listen in alternativ/ereignisse und
+        # alternativ/trends flossen in die Demo ein (mit einem Abruf bei Yahoo). Fund der Gegenpruefung
         with tempfile.TemporaryDirectory() as ordner, mock.patch.object(starten.b, "ORDNER", Path(ordner)), \
+                mock.patch.object(starten, "EREIGNIS_ORDNER", Path(ordner) / "ereignisse"), \
+                mock.patch.object(suchinteresse, "TRENDS_ORDNER", Path(ordner) / "trends"), \
                 mock.patch("builtins.print"):
             text = "\n".join(starten.main(["--demo", "--schnell"]))
             self.assertTrue((Path(ordner) / "alternativ_bericht.txt").exists())

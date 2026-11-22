@@ -13,6 +13,7 @@ from unittest import mock
 import pandas as pd
 
 from unternehmen import analyse, demo_daten, edgar
+from unternehmen import ueberraschung as ue
 
 UA = {edgar.UMGEBUNGSVARIABLE: "Argos-Test test@example.com"}
 
@@ -22,6 +23,15 @@ def demo_client():
 
 
 class TestAnalyse(unittest.TestCase):
+    def setUp(self):
+        # Die eigene Konsens-Liste (unternehmen/konsens.csv, nur auf dem Laptop) bleibt aussen vor: Eine Datei in
+        # einem anderen Format liess sonst drei Tests scheitern (Fund der Gegenpruefung vom 22.11.2026)
+        ordner = tempfile.TemporaryDirectory()
+        self.addCleanup(ordner.cleanup)
+        konsens = mock.patch.object(ue, "KONSENS_DATEI", Path(ordner.name) / "konsens.csv")
+        konsens.start()
+        self.addCleanup(konsens.stop)
+
     def test_alle_bausteine_im_bericht(self):
         with mock.patch.dict(os.environ, UA):
             e = analyse.analysiere(demo_client(), "DEMO")
