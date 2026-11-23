@@ -1,0 +1,277 @@
+{
+ "fenster": {
+  "von": "2007-02-20",
+  "bis": "2022-07-01",
+  "tage": 3870,
+  "erwartet": {
+   "von": "2007-02-20",
+   "bis": "2022-07-01",
+   "tage": 3870
+  }
+ },
+ "haupt": {
+  "sharpe_trend": 0.6318133833644872,
+  "sharpe_halten": 0.5025566745730264,
+  "unterschied": 0.12925670879146078,
+  "p": 0.2185
+ },
+ "urteil": {
+  "art": "widerlegt",
+  "text": "widerlegt: kein belegter Vorteil gegen den gehaltenen Korb (der p-Wert ist 0,05 oder größer)"
+ },
+ "koerbe": {
+  "trend": {
+   "name": "Trend-Korb",
+   "sharpe": 0.6317317484544798,
+   "ertrag": 0.04333543723593225,
+   "schwankung": 0.07117180410558317,
+   "rueckgang": -0.11759034210006591,
+   "kosten_jahr": 0.003939534883720931,
+   "orders": 275,
+   "investiert": {
+    "mittel": 0.674547803617571,
+    "ganz": 0.13669250645994832,
+    "teilweise": 0.8633074935400517,
+    "gar_nicht": 0.0
+   }
+  },
+  "halten": {
+   "name": "Gehaltener Korb",
+   "sharpe": 0.5024917405751362,
+   "ertrag": 0.05831620650413227,
+   "schwankung": 0.12952255217112665,
+   "rueckgang": -0.35934338409466526,
+   "kosten_jahr": 0.0,
+   "orders": 0
+  },
+  "mischung": {
+   "name": "Mischung 70 % Korb, 30 % Cash",
+   "sharpe": 0.5008858012365515,
+   "ertrag": 0.04215860587885434,
+   "schwankung": 0.09065992445991153,
+   "rueckgang": -0.26419278674578905,
+   "kosten_jahr": 0.0,
+   "orders": 0
+  }
+ },
+ "mischung": {
+  "sharpe": 0.1308459472179283,
+  "ertrag": 0.001176831357077912,
+  "rueckgang": 0.14660244464572314,
+  "vola_verhaeltnis": 1.2738179901329716,
+  "aehnlich": false
+ },
+ "zufall": {
+  "sharpe": 0.6315442286000409,
+  "p": 0.0664451827242525,
+  "text": "19 von 300 Zufalls-Timings waren gleich gut oder besser"
+ },
+ "doppelt": {
+  "sharpe_trend": 0.5762323775944748,
+  "sharpe_halten": 0.5025566745730264,
+  "unterschied": 0.07367570302144832
+ },
+ "teilzeiten": [
+  {
+   "name": "erster Messtag bis 31.12.2011",
+   "tage": 1228,
+   "sharpe_trend": 0.8165126526828594,
+   "sharpe_halten": 0.43111398759135044,
+   "unterschied": 0.385398665091509
+  },
+  {
+   "name": "01.01.2012 bis 31.12.2016",
+   "tage": 1258,
+   "sharpe_trend": 0.3150455921736479,
+   "sharpe_halten": 0.5792512505835765,
+   "unterschied": -0.2642056584099286
+  },
+  {
+   "name": "01.01.2017 bis letzter Messtag",
+   "tage": 1384,
+   "sharpe_trend": 0.6869029697025425,
+   "sharpe_halten": 0.6509638852706969,
+   "unterschied": 0.03593908443184557
+  }
+ ],
+ "lauf_id": "S261123-013346-cd9d",
+ "kuenstlich": false,
+ "kurse_von": null,
+ "herkunft": {
+  "SPY": {
+   "abruf_utc": "2026-11-21T20:48:10Z",
+   "sha256": "b9771cf8463d1dbf67b44c17c3bbc2e0c3d20cc189256f882ca326ef44fcad0e",
+   "datei": "kurse/SPY/20261121T204810Z.csv.gz",
+   "abdruck": "e91c278cdb03838c",
+   "adresse": "yahoo",
+   "hinweis": ""
+  },
+  "IWM": {
+   "abruf_utc": "2026-11-21T20:48:08Z",
+   "sha256": "3c669f5cfe996bddb5d82cb53faaff8025a4ad0d67f03a8611e9029db7481484",
+   "datei": "kurse/IWM/20261121T204808Z.csv.gz",
+   "abdruck": "0945ea12f6358d6d",
+   "adresse": "yahoo",
+   "hinweis": ""
+  },
+  "EFA": {
+   "abruf_utc": "2026-11-21T20:48:06Z",
+   "sha256": "c6a8e9c3226f2034fd608496f78ba74fa2f5ea07573f8db3a3f2d9b69c6220be",
+   "datei": "kurse/EFA/20261121T204806Z.csv.gz",
+   "abdruck": "3076b158893e77b3",
+   "adresse": "yahoo",
+   "hinweis": ""
+  },
+  "EEM": {
+   "abruf_utc": "2026-11-21T20:48:05Z",
+   "sha256": "a8f3f5996a7658433a4ead6d0f8d84db82373542b8bcc4bb0e5b2d061403b5d9",
+   "datei": "kurse/EEM/20261121T204805Z.csv.gz",
+   "abdruck": "c7d0190f424bc041",
+   "adresse": "yahoo",
+   "hinweis": ""
+  },
+  "VNQ": {
+   "abruf_utc": "2026-11-21T20:48:13Z",
+   "sha256": "e00e276b3d84174fd2ad63370121fc7ee6a295498316a2e54825ad485dc3b975",
+   "datei": "kurse/VNQ/20261121T204813Z.csv.gz",
+   "abdruck": "8ee32a8a154a1673",
+   "adresse": "yahoo",
+   "hinweis": ""
+  },
+  "IEF": {
+   "abruf_utc": "2026-11-21T20:48:07Z",
+   "sha256": "8520917f13a4ddba65305ab32fc95ff4538a35b9eff738499b5aa98737f3e188",
+   "datei": "kurse/IEF/20261121T204807Z.csv.gz",
+   "abdruck": "21bd440ff26971a9",
+   "adresse": "yahoo",
+   "hinweis": ""
+  },
+  "TLT": {
+   "abruf_utc": "2026-11-21T20:48:11Z",
+   "sha256": "27bca3e276ec5a57871f33ed4433af7e78904c816a6a9b4b574880fb7da18a95",
+   "datei": "kurse/TLT/20261121T204811Z.csv.gz",
+   "abdruck": "fed21a7e0cc3e8db",
+   "adresse": "yahoo",
+   "hinweis": ""
+  },
+  "LQD": {
+   "abruf_utc": "2026-11-21T20:48:09Z",
+   "sha256": "863925df901264cb7364c891d1aca10c2a608e58fc470e640414e3fa30f5333d",
+   "datei": "kurse/LQD/20261121T204809Z.csv.gz",
+   "abdruck": "a0333de0c3ab7eef",
+   "adresse": "yahoo",
+   "hinweis": ""
+  },
+  "GLD": {
+   "abruf_utc": "2026-11-21T20:48:06Z",
+   "sha256": "a41ba8ed58ca2d3ee12665e7311824f439d5649254cc7a5f8c80637d447c9b08",
+   "datei": "kurse/GLD/20261121T204806Z.csv.gz",
+   "abdruck": "1ad6b703b5ef2c00",
+   "adresse": "yahoo",
+   "hinweis": ""
+  },
+  "DBC": {
+   "abruf_utc": "2026-11-21T20:48:04Z",
+   "sha256": "c5b82584758ebc3710e774780c56ae5c1277f3eafb01799b59d619163f6a75db",
+   "datei": "kurse/DBC/20261121T204804Z.csv.gz",
+   "abdruck": "ea63e5399fc278a2",
+   "adresse": "yahoo",
+   "hinweis": ""
+  }
+ },
+ "stand": {
+  "SPY": {
+   "zeilen": 7410,
+   "von": "1993-01-29",
+   "bis": "2022-07-01",
+   "abdruck": "0ec515fb96e4e256"
+  },
+  "IWM": {
+   "zeilen": 5560,
+   "von": "2000-05-26",
+   "bis": "2022-07-01",
+   "abdruck": "1108a1473a7a25f1"
+  },
+  "EFA": {
+   "zeilen": 5245,
+   "von": "2001-08-27",
+   "bis": "2022-07-01",
+   "abdruck": "eeeeb5914e5b06c4"
+  },
+  "EEM": {
+   "zeilen": 4839,
+   "von": "2003-04-14",
+   "bis": "2022-07-01",
+   "abdruck": "3dd36c3bd6d0d424"
+  },
+  "VNQ": {
+   "zeilen": 4471,
+   "von": "2004-09-29",
+   "bis": "2022-07-01",
+   "abdruck": "a3f30b34056dd8a4"
+  },
+  "IEF": {
+   "zeilen": 5017,
+   "von": "2002-07-30",
+   "bis": "2022-07-01",
+   "abdruck": "349e308d29d79ec7"
+  },
+  "TLT": {
+   "zeilen": 5017,
+   "von": "2002-07-30",
+   "bis": "2022-07-01",
+   "abdruck": "f5b50355b1da203b"
+  },
+  "LQD": {
+   "zeilen": 5017,
+   "von": "2002-07-30",
+   "bis": "2022-07-01",
+   "abdruck": "69ab8c009d2693f7"
+  },
+  "GLD": {
+   "zeilen": 4435,
+   "von": "2004-11-18",
+   "bis": "2022-07-01",
+   "abdruck": "673821865e3f1c25"
+  },
+  "DBC": {
+   "zeilen": 4130,
+   "von": "2006-02-06",
+   "bis": "2022-07-01",
+   "abdruck": "f91f610ce756da4c"
+  }
+ },
+ "kalender": {
+  "nyse_tage": 4130,
+  "gemeinsame_tage": 4130,
+  "fehlen": [],
+  "zu_viel": []
+ },
+ "versuch": {
+  "versuche": 1,
+  "fassung_nr": 1,
+  "vorher": "S261123-013020-34ce",
+  "aenderungen": [],
+  "entscheidend": null,
+  "unvollstaendig": [
+   "S261123-013020-34ce"
+  ],
+  "ohne_zettel": [],
+  "fassung_unbekannt": [],
+  "vorher_haupt": null
+ },
+ "hinweise": [],
+ "studie_name": "Studie: Trend-Korb gegen gehaltenen Korb",
+ "chart": "C:\\Users\\HP\\Documents\\trading_ki\\referenz\\ergebnisse\\trendkorb_S261123-013346-cd9d.png",
+ "datei": "C:\\Users\\HP\\Documents\\trading_ki\\referenz\\ergebnisse\\trendkorb_S261123-013346-cd9d.md",
+ "fassung": {
+  "kursstand": "cd0314570638b799",
+  "code_studie": "a94547b8150a6244",
+  "kosten": [
+   0.0012000000000000001,
+   1.0,
+   10000
+  ],
+  "mischung": 0.7
+ }
+}
