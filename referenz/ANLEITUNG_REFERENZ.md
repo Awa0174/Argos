@@ -73,5 +73,5 @@ Rechnet einen früheren Lauf mit seinen eingefrorenen Kursen noch einmal. Kommt 
 ```
 python -m unittest referenz.test_trendkorb_studie
 ```
-Läuft in etwa einer halben Minute. Geht nach einer Änderung etwas schief: Die Studie ändert keine Regel, keine Order
+Läuft auf dem Laptop etwa drei Minuten. Geht nach einer Änderung etwas schief: Die Studie ändert keine Regel, keine Order
 und kein Risiko. Es reicht, die Dateien in `referenz/` durch die vorige Fassung zu ersetzen.

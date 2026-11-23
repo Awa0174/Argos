@@ -388,7 +388,20 @@ Laptop (Berlin-Zeit, pandas 3.1.1, 325 Sekunden). Nach den Reparaturen lief sie 
 bestanden (Cloud 412 Sekunden, wie auf dem Laptop 351 Sekunden). Die letzte kleine Änderung danach betraf nur
 `referenz/`: Die 85 Tests von `referenz/`, `ereignisse/` und `test_laufzettel.py` liefen in beiden Fassungen durch.
 
+**Ergebnis (23.11.2026, Lauf S261123-013346-cd9d auf dem Laptop):** widerlegt. Sharpe-Unterschied nach Kosten
++0,13 (Trend-Korb 0,63, gehaltener Korb 0,50), p = 0,218. Kein belegter Vorteil. Der Trend-Korb war ruhiger, aber nicht
+ertragreicher: größter Rückgang -11,8 % statt -35,9 %, Schwankung 7,1 % statt 13,0 % pro Jahr, Ertrag 4,3 % statt
+5,8 % pro Jahr. Der Vorsprung stammt fast ganz aus 2007 bis 2011. Alle Zahlen und die Einordnung stehen in
+`HYPOTHESEN.md`, der Bericht in `referenz/ergebnisse/`. Der Laptop rechnete genau den Code aus main (gleicher
+Fingerabdruck). Ein erster Lauf drei Minuten vorher brach ohne Ergebnis ab und entscheidet nichts.
+
 **Offen:**
-- Der echte Lauf auf dem Laptop: erst `python -m referenz.trendkorb_studie --demo`, dann
-  `python -m referenz.trendkorb_studie`. Danach kommt das Ergebnis in diesen Abschnitt und in `HYPOTHESEN.md`.
 - Cash bringt in der Rechnung 0 % Zins. Das benachteiligt den Trend-Korb leicht und steht im Bericht.
+- Die vorab gewählte Mischung (70 %) schwankte 27 % mehr als der Trend-Korb. Ein fairerer Vergleich bei gleicher
+  Schwankung wäre ein neuer, vorab festzulegender Versuch, kein Umdeuten dieses Ergebnisses.
+- Auf dem Laptop (pandas 3.1.1) warnt `laufzettel.py` beim Auftauen eingefrorener Kurse, dass
+  `float_precision="round_trip"` in pandas 4 wegfällt. Heute ist das nur eine Warnung. Vor einem Wechsel auf pandas 4
+  muss das geändert und das Nachrechnen erneut geprüft werden.
+- Im Chart überlagern sich die Beschriftungen am rechten Rand, wenn zwei Körbe fast gleich enden. Nur Optik. Eine
+  Änderung am Code der Studie wäre für spätere Läufe eine neue Fassung.
+- Die Tests der Studie brauchen auf dem Laptop etwa drei Minuten, in der Cloud etwa 40 Sekunden.
