@@ -656,3 +656,18 @@ September 2026 (249 Monate), gegen Halten und gegen verdünntes Halten.
 
 **Offen:** Awa startet den Lauf auf dem Laptop. Die Studie erkennt einen Vorsprung von +0,14 nur in etwa
 einem Drittel der Fälle, „offen“ ist das wahrscheinlichste Urteil.
+
+## Trendfilter allein: Ergebnis (25.11.2026)
+
+**Lauf S261125-163954-0eeb (Laptop): offen.** Sharpe-Unterschied nach Kosten +0,12 (0,74 gegen 0,62),
+p = 0,249. Doppelte Kosten: +0,10, erfüllt. Größter Rückgang -13,9 % gegen -38,5 % beim verdünnten Halten,
+erfüllt.
+
+**Was das heißt:** Der Trendfilter hat in drei Messungen (Branchen bis 2005, Länder bis 2015, Branchen ab
+2006) je +0,12 bis +0,14 beim Sharpe gezeigt, nie belegt. Der Schutz vor großen Rückgängen ist deutlich und
+kommt nicht nur vom geringeren Anteil. Der Preis: Seit 2010 lag der Filter leicht hinten, und über das ganze
+Fenster brachte er weniger Ertrag pro Jahr als Halten (+8,3 % gegen +10,5 %).
+
+**Stand:** Der Holdout der Branchen ist verbraucht. Der Holdout der Länder ab 2016 bleibt zu. Keine neue
+Rechnung auf diesen Daten.
+
