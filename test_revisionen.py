@@ -40,6 +40,23 @@ class Regressionen(unittest.TestCase):
         self.assertEqual(out.klasse, ab.NICHT_GESENDET)
         broker.order_send.assert_not_called()
 
+    def test_position_lesen_unterscheidet_leer_von_unbekannt(self):
+        """MT5 liefert bei einem Fehler None. Ein leeres Konto ist eine leere Liste oder None mit Code 1 (Erfolg).
+        Nur diese beiden zaehlen als 'nichts offen'. Jeder andere Code heisst: Stand unbekannt, kein Kauf."""
+        def lesen(antwort, fehler=(1, "Success")):
+            broker = Mock()
+            broker.positions_get.return_value = antwort
+            broker.last_error.return_value = fehler
+            return ab.position_lesen(broker, "A", 3)
+        eigene, fremde = Mock(symbol="A", magic=3), Mock(symbol="A", magic=9)
+        self.assertEqual(lesen(()), (True, None))
+        self.assertEqual(lesen(None), (True, None))                              # None, aber ausdruecklich Erfolg
+        self.assertEqual(lesen((fremde,)), (True, None))
+        self.assertEqual(lesen((eigene, fremde)), (True, eigene))
+        for fehler in ((-1, "Terminal: Call failed"), (-10004, "No IPC connection"), (0, ""), None, ()):
+            self.assertEqual(lesen(None, fehler), (False, None), fehler)
+        self.assertEqual(lesen((eigene, Mock(symbol="A", magic=3))), (False, None))    # zwei eigene: unklar
+
     def test_revidierter_titel_ist_erst_ab_aenderung_lesbar(self):
         alt = ml.Meldung("Alt", "A", "2020-01-02T10:00Z", erfasst="2020-01-02T12:00Z", id="a")
         neu = ml.Meldung("Neu", "A", "2020-01-02T10:00Z", erfasst="2020-01-04T12:00Z", id="a")

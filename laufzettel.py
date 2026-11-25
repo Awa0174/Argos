@@ -36,6 +36,7 @@ import hashlib
 import io
 import platform
 import re
+import warnings
 import zlib
 from pathlib import Path
 
@@ -159,6 +160,19 @@ def _probe(name: str, eintrag: dict, archiv: Path, tabelle: pd.DataFrame | pd.Se
     return None
 
 
+def _lese_genau(roh: bytes) -> pd.DataFrame:
+    """Die eingefrorene Tabelle so lesen, dass jede Zahl genau wieder herauskommt. Bis pandas 3 braucht es dafuer
+    float_precision="round_trip". pandas 3.1 warnt, dass die Angabe wegfaellt, weil genaues Lesen dort der
+    Normalfall wird. Deshalb: mit der Angabe lesen und die Warnung dazu stumm halten. Kennt pandas die Angabe
+    nicht mehr, ohne sie lesen. Ob die Zahlen stimmen, prueft danach ohnehin der Fingerabdruck beim Nachrechnen."""
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=".*float_precision.*")
+        try:
+            return pd.read_csv(io.BytesIO(roh), index_col=0, float_precision="round_trip")
+        except TypeError:
+            return pd.read_csv(io.BytesIO(roh), index_col=0)
+
+
 def auftauen(name: str, eintrag: dict, archiv: Path) -> pd.DataFrame | pd.Series:
     """Eine eingefrorene Tabelle zurueckholen und pruefen, dass sie noch den Fingerabdruck aus dem Laufzettel
     hat. Fehlt die Datei oder passt der Fingerabdruck nicht: ArchivFehler."""
@@ -172,7 +186,7 @@ def auftauen(name: str, eintrag: dict, archiv: Path) -> pd.DataFrame | pd.Series
     if hashlib.sha256(roh).hexdigest()[:16] != eintrag["abdruck"]:
         raise ArchivFehler(f"{datei.name} wurde veraendert: Der Fingerabdruck passt nicht mehr zum Laufzettel")
     try:
-        tabelle = pd.read_csv(io.BytesIO(roh), index_col=0, float_precision="round_trip")
+        tabelle = _lese_genau(roh)
         name_index = tabelle.index.name
         if eintrag.get("tage", True):
             tabelle.index = pd.to_datetime(tabelle.index, format="ISO8601")

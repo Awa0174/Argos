@@ -671,3 +671,24 @@ Fenster brachte er weniger Ertrag pro Jahr als Halten (+8,3 % gegen +10,5 %).
 **Stand:** Der Holdout der Branchen ist verbraucht. Der Holdout der Länder ab 2016 bleibt zu. Keine neue
 Rechnung auf diesen Daten.
 
+
+## Aufräumen nach den drei Studien (25.11.2026)
+
+**Erledigt:**
+- `laufzettel.py` liest eingefrorene Tabellen jetzt über `_lese_genau`. Die Warnung von pandas 3.1 zu
+  `float_precision` bleibt stumm, und fällt die Angabe in einem späteren pandas weg, wird ohne sie gelesen.
+  Geprüft mit pandas 3.0.5 und 3.1.1, ein neuer Test.
+- `auftragsbuch.position_lesen` geprüft: Nur eine leere Liste oder die Antwort „nichts“ mit dem Code 1 (Erfolg)
+  gilt als „keine Position“. Jeder andere Code heißt „Stand unbekannt“, dann wird nicht gekauft. Das ist so
+  gewollt und kein Fehler. Ein neuer Test hält die Fälle fest. Am echten MT5 ist es noch nicht belegt.
+
+**Bewusst nicht geändert:**
+- Cash bringt in `validierung.simuliere` weiter 0 % Zins. Das zu ändern würde jede Messung aller Regeln
+  verschieben und ist eine Methodenänderung, kein Aufräumen. Die drei neuen Studien in `referenz/` rechnen
+  bereits mit dem risikofreien Zins.
+- Die Beschriftungen im Chart der Trend-Korb-Studie. Die Studie ist abgeschlossen, und eine Änderung an ihrem
+  Code würde ihren Fingerabdruck ändern.
+
+**Offen bei Awa:** MT5 lehnte die Probeorder am 24.11. mit „Trade disabled“ ab. Es fehlt der Blick in die
+Spezifikation von US500 und XAUUSD (Zeile „Handel“). Danach der erste echte Lauf und die Entscheidung zum
+Fehlerzähler.
