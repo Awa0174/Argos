@@ -552,3 +552,18 @@ sind nie geöffnet worden und bleiben zu.
 darunter `paper_trading_mt5.py`, `auftragsbuch.py`, `regeln.py` und `validierung.py`. Diese Änderungen
 betreffen den Abendlauf und die Prüfmaschine und brauchen eine eigene Durchsicht. Bis dahin weicht der Laptop
 in diesen Dateien vom Hauptzweig ab.
+
+## Branchen-Kombination: Ergebnis des Laufs, der zählt (25.11.2026)
+
+Lauf `S261125-152446-6ac1` auf dem Laptop, echte Daten von Kenneth French, 942 Monate von Juli 1927 bis
+Dezember 2005. Die Demo lief vorher zweimal, sie zählt nie.
+
+**Urteil: widerlegt.** Der Sharpe-Unterschied nach Kosten beträgt +0,17 (Kombination 0,61, Halten 0,44) mit
+p = 0,0214. Verlangt war p unter 0,01. Bedingung 2 (doppelte Kosten, +0,14) und Bedingung 3 (größter
+Abschnitt 1950er mit 26 %) sind erfüllt, Bedingung 1 nicht.
+
+**Folgen, wie vorab festgelegt:** Der Holdout ab 2006 bleibt zu und wird für diese Regel nicht geöffnet.
+Stufe 2 mit Sektor-ETFs findet nicht statt. Es werden keine Varianten auf denselben Daten nachgeschoben.
+
+**Nebenzahlen (entscheiden nichts):** größter Rückgang -65 % statt -84 %, Schwankung 15 % statt 19 %, Kosten
+0,55 % pro Jahr. Bericht, Zahlen und Chart liegen in `referenz/ergebnisse/`.
