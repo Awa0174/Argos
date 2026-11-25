@@ -1,0 +1,126 @@
+{
+ "fenster": {
+  "von": "1976-01",
+  "bis": "2015-12",
+  "monate": 480
+ },
+ "haupt": {
+  "unterschied": 0.08547066292615374,
+  "p": 0.287,
+  "sharpe_a": 0.5732192913456353,
+  "sharpe_b": 0.4877486284194816
+ },
+ "doppelte_kosten": 0.05168556262075996,
+ "abschnitte": {
+  "gesamt": 11.830819399984637,
+  "zeilen": [
+   {
+    "abschnitt": "1976 bis 1979",
+    "monate": 48,
+    "summe": 3.702211732090542,
+    "anteil": 0.3129294435933448,
+    "sharpe_unterschied": 0.1578524236968526
+   },
+   {
+    "abschnitt": "1980er",
+    "monate": 120,
+    "summe": 3.8190614859495597,
+    "anteil": 0.3228061689416473,
+    "sharpe_unterschied": -0.09147146966765218
+   },
+   {
+    "abschnitt": "1990er",
+    "monate": 120,
+    "summe": 0.796408538159812,
+    "anteil": 0.06731643102935425,
+    "sharpe_unterschied": 0.009499078301754449
+   },
+   {
+    "abschnitt": "2000er",
+    "monate": 120,
+    "summe": 7.0134722989059455,
+    "anteil": 0.5928137402651124,
+    "sharpe_unterschied": 0.3560706599954986
+   },
+   {
+    "abschnitt": "2010 bis 2015",
+    "monate": 72,
+    "summe": -3.5003346551212235,
+    "anteil": -0.29586578382945894,
+    "sharpe_unterschied": -0.10089584283154435
+   }
+  ],
+  "groesster": "2000er",
+  "groesster_anteil": 0.5928137402651124,
+  "erfuellt": false
+ },
+ "bedingungen": {
+  "1_unterschied_belegt": false,
+  "2_doppelte_kosten": true,
+  "3_kein_abschnitt_ueber_haelfte": false
+ },
+ "urteil": {
+  "art": "offen",
+  "bestanden": false,
+  "text": "offen"
+ },
+ "kennzahlen": {
+  "kombination": {
+   "ertrag_jahr": 0.1333097813556765,
+   "schwankung_jahr": 0.1616182476389525,
+   "sharpe": 0.5732192913456353,
+   "rueckgang": -0.3873168556331057,
+   "kosten_jahr": 0.005898701853788439,
+   "anteil": 0.8197916666666667
+  },
+  "halten": {
+   "ertrag_jahr": 0.12124534213031568,
+   "schwankung_jahr": 0.1694390917995925,
+   "sharpe": 0.4877486284194816,
+   "rueckgang": -0.5804336621051913,
+   "kosten_jahr": 0.0004766285789220265,
+   "anteil": 0.9999999999999999
+  },
+  "momentum": {
+   "ertrag_jahr": 0.1325368274947336,
+   "schwankung_jahr": 0.1921204032170347,
+   "sharpe": 0.5080432652629546,
+   "rueckgang": -0.5978711424889587,
+   "kosten_jahr": 0.006212157741385251,
+   "anteil": 1.0
+  },
+  "trend": {
+   "ertrag_jahr": 0.11753720957938762,
+   "schwankung_jahr": 0.11389185368593485,
+   "sharpe": 0.6257487066236597,
+   "rueckgang": -0.21314438291964133,
+   "kosten_jahr": 0.0022619980418580026,
+   "anteil": 0.6796130952380951
+  }
+ },
+ "neben_sharpe_unterschied": {
+  "momentum": 0.020294636843473046,
+  "trend": 0.1380000782041781
+ },
+ "lauf_id": "S261125-161757-ccc7",
+ "lauf_art": "wiederholung",
+ "kuenstlich": false,
+ "herkunft": {
+  "laender": {
+   "abruf_utc": "2026-11-25T16:07:15Z",
+   "sha256": "6041ff104726d6aadfea76c4ef25af35594e799b90064b76b6bb83bd4acb0091",
+   "datei": "french/laender_f_f_international_countries/20261125T160715Z.zip.gz",
+   "adresse": "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/F-F_International_Countries.zip"
+  },
+  "faktoren": {
+   "abruf_utc": "2026-11-25T15:24:37Z",
+   "sha256": "b03d39e4bb253dda0f14893db3b78e64b40b8d6549a0fc0fd4111dae84c98618",
+   "datei": "french/faktoren/20261125T152437Z.zip.gz",
+   "adresse": "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/F-F_Research_Data_Factors_CSV.zip"
+  }
+ },
+ "zaehlt": "ja, das ist der erste vollständige Lauf",
+ "code_studie": "156ffdf013d174e6",
+ "datenstand": "98775b2bfad6d03f",
+ "datei": "C:\\Users\\HP\\Documents\\trading_ki\\referenz\\ergebnisse\\laender_S261125-161757-ccc7.md"
+}
