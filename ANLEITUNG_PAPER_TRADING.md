@@ -233,3 +233,9 @@ Dazu gehören seit dem 21.11.2026 `test_auftragsbuch.py` und `test_abendbericht.
 - **Sofort stoppen:** Lege im Ordner eine Datei `NOTAUS.txt` an. Das tust nur du, das Programm legt sie nicht mehr selbst an. Dann sendet das Programm gar nichts mehr an den Broker: Es kauft nicht, es verkauft nicht und es setzt keinen Stop. Offene Positionen bleiben also offen, ihr Stop liegt weiter beim Broker. Der Lauf sagt das jeden Abend in der Ausgabe („NOTAUS ist aktiv“) und schreibt weiter alles mit. Willst du eine Position loswerden, schließe sie in MT5 von Hand (nächster Punkt). Zum Entsperren löschst du die Datei. Bis zum 20.11.2026 brach der Lauf mit einer Fehlermeldung ab, sobald er bei aktivem Notaus eine Position schließen wollte. Das ist etwas anderes als die „Notbremse“ in `ANLEITUNG_RISIKO.md`. Die ist eine Fassung der Risiko-Schicht mit festem Stop.
 - **Alles schließen:** In MT5 im Fenster „Handel“ mit Rechtsklick auf die Position → Schließen.
 - **Rückgängig machen:** Lösche `paper_trading_mt5.py`, `test_paper_trading.py`, `ANLEITUNG_PAPER_TRADING.md` und die `paper_*`-Dateien. Am Rest ändert sich nichts.
+
+### Ausführung und Kosten (24.11.2026)
+
+Der CLI-Einstieg reserviert pro Projektordner den MT5-Lauf exklusiv. Das Betriebssystem gibt die Sperre nach Prozessende frei. Der Exitcode der Probeorder ist 0 bei drei bestätigten Schritten und 1 bei einer fehlgeschlagenen Probe. Mehrere eigene Tickets im selben Symbol werden mit Gesamtmenge und Einzeltickets im JSON-Bericht dokumentiert. Der Tageslauf bricht bei mehrdeutigem Positionsstand ab.
+
+Im Backtest ist `finanzierung_pa` der Kreditzins. `swap_pa` modelliert als separate Annahme einen jährlichen Nettokostensatz auf den über Nacht gehaltenen Nominalwert, einschließlich Kalendertagen über das Wochenende. Den Satz anhand des jeweiligen Brokerinstruments bestimmen.

@@ -210,10 +210,12 @@ def position_lesen(mt5, symbol: str, magic: int) -> tuple[bool, object]:
     if alle is None:
         fehler = mt5.last_error()
         code = fehler[0] if isinstance(fehler, tuple) and fehler else None
-        if isinstance(code, int) and code < 0:       # MT5 zaehlt Fehler negativ, 1 heisst "Erfolg"
+        if code != 1:                               # Nur ein ausdruecklicher Erfolg bestaetigt den Leerstand.
             return False, None
         alle = ()
     eigene = [p for p in alle if getattr(p, "symbol", symbol) == symbol and getattr(p, "magic", None) == magic]
+    if len(eigene) > 1:
+        return False, None
     return True, (eigene[0] if eigene else None)
 
 
@@ -310,12 +312,28 @@ def ausfuehren(mt5, buch: Auftragsbuch, risiko, anfrage: dict, aktion: str, magi
     davor = _stand(vorher)                           # jetzt festhalten, nicht erst nach der Order
     a = buch.absicht(symbol, aktion, modus="handeln", vorher=davor if lesbar_vorher else None, **wunsch)
     nummer = a["auftrag_id"]
+    if aktion == KAUF and (not lesbar_vorher or vorher is not None):
+        text = "Positionsstand unklar oder Position bereits offen. Kauf gesperrt."
+        buch.schreibe("ANTWORT", auftrag_id=nummer, symbol=symbol, aktion=aktion, klasse=NICHT_GESENDET, text=text)
+        return Ausfuehrung(nummer, NICHT_GESENDET, False, grund=text)
     if a.get("_nicht_geschrieben") and aktion == KAUF:
         # Ohne Eintrag kein Kauf: Geht die Antwort verloren, wuesste morgen niemand von dieser Order.
         # Verkaufen und Stops setzen geht trotzdem hinaus, denn das macht das Risiko kleiner.
         text = "Auftragsbuch liess sich nicht schreiben, deshalb kein Kauf"
         buch.schreibe("ANTWORT", auftrag_id=nummer, symbol=symbol, aktion=aktion, klasse=NICHT_GESENDET, text=text)
         return Ausfuehrung(nummer, NICHT_GESENDET, False, grund=text)
+
+    if aktion == KAUF and hasattr(mt5, "order_check"):
+        try:
+            probe = mt5.order_check(anfrage)
+            meldung = ("keine Antwort" if probe is None else
+                       f"{probe.retcode} {probe.comment}" if probe.retcode != 0 else "")
+        except Exception as fehler:
+            meldung = str(fehler)
+        if meldung:
+            text = f"Broker-Vorpruefung: {meldung}"
+            buch.schreibe("ANTWORT", auftrag_id=nummer, symbol=symbol, aktion=aktion, klasse=NICHT_GESENDET, text=text)
+            return Ausfuehrung(nummer, NICHT_GESENDET, False, grund=text)
 
     ergebnis, fehler = None, None
     try:

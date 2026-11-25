@@ -297,33 +297,44 @@ def senden(anfrage: dict, handeln: bool, risiko: RisikoManager, buch: ab.Auftrag
                          bid=getattr(tick, "bid", None), ask=getattr(tick, "ask", None), toleranz=toleranz)
 
 
-def eigene_positionen() -> dict | None:
-    """Die offenen Positionen dieses Programms je Symbol (erkennbar an MAGIC). None = MT5 hat einen Fehler
-    gemeldet: Dann weiss niemand, was offen ist, und der Lauf darf daraus nicht "alles ausgestoppt" lesen.
-    Gibt es keine Positionen, liefert MT5 je nach Version ein leeres Ergebnis oder None OHNE Fehler."""
+def positionstickets():
+    """Ein konsistenter Schnappschuss der offenen eigenen Tickets."""
     alle = mt5.positions_get()
     if alle is None:
         fehler = mt5.last_error()
-        code = fehler[0] if isinstance(fehler, tuple) and fehler else None
-        if isinstance(code, int) and code < 0:       # MT5 zaehlt Fehler negativ, 1 heisst "Erfolg"
+        if not isinstance(fehler, tuple) or not fehler or fehler[0] != 1:
             return None
         alle = ()
-    return {p.symbol: p for p in alle if p.magic == MAGIC}
+    return [p for p in alle if p.magic == MAGIC]
+
+
+def eigene_positionen() -> dict | None:
+    tickets = positionstickets()
+    if tickets is None:
+        return None
+    offen = {p.symbol: p for p in tickets}
+    if len(offen) != len(tickets):
+        print("Mehrere eigene Tickets je Symbol. Bitte Positionen im Abendbericht pruefen.")
+        return None
+    return offen
 
 
 def endzustand() -> dict | None:
-    """Was der Broker am Ende des Laufs zeigt: je Symbol Menge, Einstieg und Stop der eigenen Position.
-    None = der Broker nennt die Positionen nicht."""
-    offen = eigene_positionen()
-    if offen is None:
+    tickets = positionstickets()
+    if tickets is None:
         return None
-    zahl = {}                                        # Argos rechnet mit EINER eigenen Position je Symbol
-    for p in mt5.positions_get() or ():
-        if p.magic == MAGIC:
-            zahl[p.symbol] = zahl.get(p.symbol, 0) + 1
-    return {s_: {"menge": float(p.volume), "einstieg": float(p.price_open), "stop": float(p.sl or 0.0),
-                 **({"anzahl": zahl[s_]} if zahl.get(s_, 1) > 1 else {})}
-            for s_, p in sorted(offen.items())}
+    gruppen = {}
+    for p in tickets:
+        gruppen.setdefault(p.symbol, []).append(p)
+    stand = {}
+    for symbol, gruppe in gruppen.items():
+        menge = sum(float(p.volume) for p in gruppe)
+        stand[symbol] = {"menge": menge, "einstieg": sum(p.volume * p.price_open for p in gruppe) / menge,
+                         "stop": min(float(p.sl or 0) for p in gruppe)}
+        if len(gruppe) > 1:
+            stand[symbol].update(anzahl=len(gruppe), tickets=[
+                {"ticket": p.ticket, "menge": p.volume, "stop": p.sl, "einstieg": p.price_open} for p in gruppe])
+    return stand
 
 
 # ---- Auftragsbuch und Abendbericht ------------------------------------------------
@@ -497,16 +508,22 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
 
     # Wiederanlauf: Absichten frueherer Laeufe ohne Abschluss ZUERST klaeren, dann erst Neues senden.
     # (Absturz mitten im Lauf, oder die Antwort des Brokers ging verloren.)
+    offene_risiken = set(meine) - set(infos)
     try:
         alte, _unlesbar = ab.lese(buch.datei)
+        if _unlesbar:
+            offene_risiken.update(SYMBOLE)
     except OSError as fehler:
         alte = []
+        offene_risiken.update(SYMBOLE)
         print(f"  WARNUNG: {ab.DATEI} laesst sich nicht lesen ({type(fehler).__name__}). Offene Auftraege "
               "frueherer Laeufe koennen heute nicht geklaert werden.")
     selbst_geschlossen, vorsicht = set(), set()
     if handeln:
         for g in ab.wiederanlauf(mt5, buch, alte, MAGIC, toleranz={s_: i.point / 2 for s_, i in infos.items()}):
             print(f"  WIEDERANLAUF {g['symbol']} {g['aktion']} (Auftrag {g['auftrag_id']}): {g['hinweis']}.")
+            if g["folge"] == "unklar":
+                offene_risiken.add(g["symbol"])
             if g["folge"] == "geschlossen":
                 selbst_geschlossen.add(g["symbol"])
             elif g["folge"] == "vermutlich_stop":
@@ -566,6 +583,25 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
         return {**zeile, "aktion": f"{zeile['aktion']} NICHT AUSGEFUEHRT",
                 "info": "; ".join(t for t in (grund, str(zeile["info"])) if t)}
 
+    if handeln:
+        genutzt = [r for e_ in entscheidungen.values() for r in e_.regeln]
+        nur_sma = bool(genutzt) and all(r.startswith("SMA 200") for r in genutzt)
+        try:
+            equity = konto_lesen().loc[:pd.Timestamp(heute)].copy()
+            equity.loc[pd.Timestamp(heute)] = float(konto.equity)
+        except (ValueError, OSError) as fehler:
+            equity = None
+            buch.schreibe("PRUEFUNG", name="verfall", status="fehler", text=str(fehler))
+        if equity is None:
+            print("\n20: Verfalls-Check heute uebersprungen (paper_konto.csv nicht lesbar).")
+        elif nur_sma:
+            mit_regel = {s: k for s, k in kerzen.items() if entscheidungen.get(s) and entscheidungen[s].regeln}
+            pruefung = verfall_check(equity, mit_regel, risiko)
+            if pruefung["status"] != "zu_frueh":             # die ersten 60 Abende steht nichts im Auftragsbuch
+                buch.schreibe("PRUEFUNG", name="verfall", **pruefung)
+        else:
+            print("\n20: Verfalls-Check vergleicht bisher nur mit dem SMA-200-Backtest; "
+                  "fuer andere freigegebene Regeln folgt er spaeter.")
     aktionen = []
     gedaechtnis = VorhersageGedaechtnis(ORDNER)
     for s, k in kerzen.items():
@@ -665,6 +701,10 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
         if s in ausgestoppt:
             status[s] = (f"{lage} -> kein Einstieg, wurde ausgestoppt (erst wieder, nachdem die Regeln einmal "
                          "'raus' sagten)")
+            continue
+
+        if offene_risiken:
+            status[s] = "Kein Einstieg: offenes Risiko oder unvollstaendiges Auftragsbuch"
             continue
 
         # Einstieg: Vorschlag an die Risiko-Schicht
@@ -794,23 +834,11 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
                       "Programm offen (z. B. Excel)? Bitte schliessen.")
                 print(f"           Die Stimmen von heute stehen in {ziel.name} und werden beim naechsten Lauf "
                       "einsortiert. Nichts ist verloren.")
-        equity = mitschreiben(KONTO_DATEI, lambda: konto_merken(heute, mt5.account_info().equity))
+        mitschreiben(KONTO_DATEI, lambda: konto_merken(heute, mt5.account_info().equity))
         neu = mitschreiben("vorhersagen.csv", lambda: gedaechtnis.auswerten({s: k["Close"]
                                                                                for s, k in kerzen.items()}))
         if neu:
             print(f"\n18: {neu} Vorhersage(n) ausgewertet: {gedaechtnis.statistik()}")
-        genutzt = [r for e_ in entscheidungen.values() for r in e_.regeln]
-        nur_sma = bool(genutzt) and all(r.startswith("SMA 200") for r in genutzt)
-        if equity is None:
-            print("\n20: Verfalls-Check heute uebersprungen (paper_konto.csv nicht lesbar).")
-        elif nur_sma:
-            mit_regel = {s: k for s, k in kerzen.items() if entscheidungen.get(s) and entscheidungen[s].regeln}
-            pruefung = verfall_check(equity, mit_regel, risiko)
-            if pruefung["status"] != "zu_frueh":             # die ersten 60 Abende steht nichts im Auftragsbuch
-                buch.schreibe("PRUEFUNG", name="verfall", **pruefung)
-        else:
-            print("\n20: Verfalls-Check vergleicht bisher nur mit dem SMA-200-Backtest; "
-                  "fuer andere freigegebene Regeln folgt er spaeter.")
     # Auftragsbuch: je Symbol der Datenstand und das Ergebnis, dann der Endzustand beim Broker und der Bericht
     for s_ in SYMBOLE:
         k_, e_ = kerzen.get(s_), entscheidungen.get(s_)
@@ -1000,7 +1028,7 @@ def probeorder(symbol: str) -> bool:
     return gut
 
 
-if __name__ == "__main__":
+def main():
     if "--symbole" in sys.argv:
         i = sys.argv.index("--symbole")
         symbole_suchen(sys.argv[i + 1] if len(sys.argv) > i + 1 else "")
@@ -1008,6 +1036,12 @@ if __name__ == "__main__":
         orderfehler_zuruecksetzen()
     elif "--probeorder" in sys.argv:
         i = sys.argv.index("--probeorder")
-        probeorder(sys.argv[i + 1] if len(sys.argv) > i + 1 else "")
+        sys.exit(0 if probeorder(sys.argv[i + 1] if len(sys.argv) > i + 1 else "") else 1)
     else:
         tageslauf(handeln="--handeln" in sys.argv)
+
+
+if __name__ == "__main__":
+    from lauf_sperre import exklusiver_lauf
+    with exklusiver_lauf(ORDNER / "paper_lauf.lock"):
+        main()
