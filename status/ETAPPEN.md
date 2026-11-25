@@ -704,5 +704,17 @@ Vierteljahres-Datensätzen der SEC und prüft an einer festen Stichprobe, ob Alp
 Firmen, die es heute nicht mehr gibt. Das Programm rechnet keine Renditen und liest keine Kurse nach dem
 Meldetag (15 Tests). Bericht: `unternehmen/ergebnisse/insider_datencheck.md`.
 
-**Danach:** Erst wenn der Check zeigt, dass Daten und Fallzahl reichen, kommt der Eintrag in `HYPOTHESEN.md`
-(Regel, Fenster, Kosten, Holdout), dann das Programm, dann ein Lauf. Bezahlte Daten nur mit Awas Ja.
+**Ergebnis des Checks (25.11.2026):** Die SEC-Dateien wurden sauber gelesen (2016q1 bis 2026q1). Rund 9.100
+Kaufgruppen ab 3 Käufern, etwa 900 pro Jahr. Alpaca lieferte für 85 von 88 Stichproben Kurse. Etwa ein Drittel
+der Firmen hat mehr als 10 Mio. USD Tagesumsatz, die Regel braucht also einen Filter für „klein“.
+
+**Schritt 1, festgeschrieben (25.11.2026):** Awa hat den Entwurf per Karte freigegeben. Der Eintrag steht in
+`HYPOTHESEN.md` unter „Studie: Gehäufte Insiderkäufe bei kleinen Firmen“: mindestens 3 Käufer und 100.000 USD
+in 30 Tagen, Umsatz 0,1 bis 10 Mio. USD, Kurs ab 2 USD, Kauf zum Schlusskurs des Folgetags, 63 Handelstage
+halten, 0,5 % Kosten je Seite, 30 % Abschlag bei verschwundenen Firmen im Minus, Vergleich IWM, Messfenster
+April 2016 bis Dezember 2022, p unter 0,05. Alles ab 2023 ist Holdout und wird vom Programm nicht abgefragt.
+
+**Schritt 2, Programm:** `python -m unternehmen.insider_studie` (22 Tests). Der erste vollständige Lauf zählt.
+Der Lauf lädt einige tausend Kursreihen und dauert etwa eine Stunde. Geladenes bleibt in
+`unternehmen/sec_cache/alpaca_tage/` liegen, ein abgebrochener Lauf kann einfach neu gestartet werden.
+Bericht: `unternehmen/ergebnisse/insider_<Laufkennung>.md`.
