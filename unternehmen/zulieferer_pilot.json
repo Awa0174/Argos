@@ -1,0 +1,401 @@
+{
+  "Halbleiter": {
+    "gruppen": {
+      "kuerzung": {
+        "anzahl": 6,
+        "mittel": 0.15123059499909122,
+        "median": 0.15195847216488934,
+        "ohne_besten": 0.10913141612084325
+      },
+      "vergleich": {
+        "anzahl": 5,
+        "mittel": 0.1710950341025979,
+        "median": 0.15698755437799794,
+        "ohne_besten": 0.11135447745181098
+      }
+    },
+    "kunde": "AAPL",
+    "zulieferer": "QRVO",
+    "beziehungsbeleg": "https://www.sec.gov/Archives/edgar/data/1604778/000160477818000023/qorvo2018033110-k.htm",
+    "kunden_sha256": "e09694ac00676aacdb9d29dc4ba16c457a00d9f48aa85f74ac8075ce97795fee",
+    "zulieferer_sha256": "077161694facd4d21a7f526a97360591e1a5139f3e8779eb0354e51110c459e8",
+    "faelle": [
+      {
+        "signal_am": "2019-05-02",
+        "kundenmeldung": "0000320193-19-000066",
+        "capex_yoy": -0.4367103694874851,
+        "kuerzung": true,
+        "zielquartal": "2019-09-28",
+        "umsatz_yoy": -0.08790278175077426,
+        "ziel_bekannt": "2019-11-04",
+        "zulieferermeldung": "0001604778-19-000084"
+      },
+      {
+        "signal_am": "2019-08-01",
+        "kundenmeldung": "0000320193-19-000076",
+        "capex_yoy": -0.3878175696357514,
+        "kuerzung": true,
+        "zielquartal": "2019-12-28",
+        "umsatz_yoy": 0.0441447502793364,
+        "ziel_bekannt": "2020-01-31",
+        "zulieferermeldung": "0001604778-20-000008"
+      },
+      {
+        "signal_am": "2019-11-01",
+        "kundenmeldung": "0000320193-19-000119",
+        "capex_yoy": -0.08681354817494247,
+        "kuerzung": false,
+        "zielquartal": "2020-03-28",
+        "umsatz_yoy": 0.15698755437799794,
+        "ziel_bekannt": "2020-05-21",
+        "zulieferermeldung": "0001604778-20-000030"
+      },
+      {
+        "signal_am": "2020-01-30",
+        "kundenmeldung": "0000320193-20-000010",
+        "capex_yoy": -0.37198211624441135,
+        "kuerzung": true,
+        "zielquartal": "2020-06-27",
+        "umsatz_yoy": 0.015282401450235739,
+        "ziel_bekannt": "2020-07-31",
+        "zulieferermeldung": "0001604778-20-000057"
+      },
+      {
+        "signal_am": "2020-05-04",
+        "kundenmeldung": "0000320193-20-000052",
+        "capex_yoy": -0.2158273381294964,
+        "kuerzung": true,
+        "zielquartal": "2020-10-03",
+        "umsatz_yoy": 0.3143605165749761,
+        "ziel_bekannt": "2020-11-06",
+        "zulieferermeldung": "0001604778-20-000086"
+      },
+      {
+        "signal_am": "2020-08-03",
+        "kundenmeldung": "0000320193-20-000062",
+        "capex_yoy": -0.21750000000000003,
+        "kuerzung": true,
+        "zielquartal": "2021-01-02",
+        "umsatz_yoy": 0.2597721940504423,
+        "ziel_bekannt": "2021-02-05",
+        "zulieferermeldung": "0001604778-21-000010"
+      },
+      {
+        "signal_am": "2020-11-02",
+        "kundenmeldung": "0000320193-20-000096",
+        "capex_yoy": -0.3575801224342816,
+        "kuerzung": true,
+        "zielquartal": "2021-04-03",
+        "umsatz_yoy": 0.36172648939033114,
+        "ziel_bekannt": "2021-05-25",
+        "zulieferermeldung": "0001604778-21-000032"
+      },
+      {
+        "signal_am": "2021-01-29",
+        "kundenmeldung": "0000320193-21-000010",
+        "capex_yoy": 0.6611295681063123,
+        "kuerzung": false,
+        "zielquartal": "2021-07-03",
+        "umsatz_yoy": 0.41005726070574555,
+        "ziel_bekannt": "2021-08-06",
+        "zulieferermeldung": "0001604778-21-000042"
+      },
+      {
+        "signal_am": "2021-04-30",
+        "kundenmeldung": "0000320193-21-000056",
+        "capex_yoy": 0.22450080949811113,
+        "kuerzung": false,
+        "zielquartal": "2021-10-02",
+        "umsatz_yoy": 0.18387010370728074,
+        "ziel_bekannt": "2021-11-05",
+        "zulieferermeldung": "0001604778-21-000058"
+      },
+      {
+        "signal_am": "2021-07-29",
+        "kundenmeldung": "0000320193-21-000065",
+        "capex_yoy": 0.3373801916932908,
+        "kuerzung": false,
+        "zielquartal": "2022-01-01",
+        "umsatz_yoy": 0.01746657484148284,
+        "ziel_bekannt": "2022-02-04",
+        "zulieferermeldung": "0001604778-22-000010"
+      },
+      {
+        "signal_am": "2021-11-01",
+        "kundenmeldung": "0000320193-21-000105",
+        "capex_yoy": 0.8066143497757847,
+        "kuerzung": false,
+        "zielquartal": "2022-04-02",
+        "umsatz_yoy": 0.08709367688048242,
+        "ziel_bekannt": "2022-05-23",
+        "zulieferermeldung": "0001604778-22-000029"
+      }
+    ]
+  },
+  "Autozulieferer": {
+    "gruppen": {
+      "kuerzung": {
+        "anzahl": 8,
+        "mittel": 0.10078631331163156,
+        "median": -0.10948490820709439,
+        "ohne_besten": -0.09772906268307784
+      },
+      "vergleich": {
+        "anzahl": 3,
+        "mittel": -0.27696573866359553,
+        "median": -0.14103901523054452,
+        "ohne_besten": -0.41934307154181105
+      }
+    },
+    "kunde": "GM",
+    "zulieferer": "AXL",
+    "beziehungsbeleg": "https://www.sec.gov/Archives/edgar/data/1062231/000106223119000013/axl201810-k.htm",
+    "kunden_sha256": "e62161d8f058c3b37c42fd90f779e6bf9945a54c71e384e3e6a3ddab68fc6c49",
+    "zulieferer_sha256": "c05bd00f693988f18fb201eff590a391e1ed1cf97f464510689443c22861c253",
+    "faelle": [
+      {
+        "signal_am": "2019-05-01",
+        "kundenmeldung": "0001467858-19-000084",
+        "capex_yoy": -0.113556338028169,
+        "kuerzung": true,
+        "zielquartal": "2019-09-30",
+        "umsatz_yoy": -0.07682993946064942,
+        "ziel_bekannt": "2019-11-04",
+        "zulieferermeldung": "0001062231-19-000066"
+      },
+      {
+        "signal_am": "2019-08-02",
+        "kundenmeldung": "0001467858-19-000107",
+        "capex_yoy": -0.2967772967772968,
+        "kuerzung": true,
+        "zielquartal": "2019-12-31",
+        "umsatz_yoy": -0.1558939850067883,
+        "ziel_bekannt": "2020-02-17",
+        "zulieferermeldung": "0001062231-20-000009"
+      },
+      {
+        "signal_am": "2019-10-30",
+        "kundenmeldung": "0001467858-19-000121",
+        "capex_yoy": -0.37765716870194477,
+        "kuerzung": true,
+        "zielquartal": "2020-03-31",
+        "umsatz_yoy": -0.21853187529083296,
+        "ziel_bekannt": "2020-05-11",
+        "zulieferermeldung": "0001062231-20-000038"
+      },
+      {
+        "signal_am": "2020-02-06",
+        "kundenmeldung": "0001467858-20-000028",
+        "capex_yoy": 0.24602091859936337,
+        "kuerzung": false,
+        "zielquartal": "2020-06-30",
+        "umsatz_yoy": -0.6976471278530776,
+        "ziel_bekannt": "2020-08-03",
+        "zulieferermeldung": "0001062231-20-000059"
+      },
+      {
+        "signal_am": "2020-05-07",
+        "kundenmeldung": "0001467858-20-000069",
+        "capex_yoy": -0.39225422045680236,
+        "kuerzung": true,
+        "zielquartal": "2020-09-30",
+        "umsatz_yoy": -0.15696911887444853,
+        "ziel_bekannt": "2020-11-02",
+        "zulieferermeldung": "0001062231-20-000074"
+      },
+      {
+        "signal_am": "2020-07-30",
+        "kundenmeldung": "0001467858-20-000113",
+        "capex_yoy": -0.23939808481532143,
+        "kuerzung": true,
+        "zielquartal": "2020-12-31",
+        "umsatz_yoy": 0.005524475524475436,
+        "ziel_bekannt": "2021-02-15",
+        "zulieferermeldung": "0001062231-21-000013"
+      },
+      {
+        "signal_am": "2020-11-06",
+        "kundenmeldung": "0001467858-20-000128",
+        "capex_yoy": -0.2790697674418605,
+        "kuerzung": true,
+        "zielquartal": "2021-03-31",
+        "umsatz_yoy": 0.06073688128023824,
+        "ziel_bekannt": "2021-05-10",
+        "zulieferermeldung": "0001062231-21-000027"
+      },
+      {
+        "signal_am": "2021-02-11",
+        "kundenmeldung": "0001467858-21-000037",
+        "capex_yoy": -0.2802919708029197,
+        "kuerzung": true,
+        "zielquartal": "2021-06-30",
+        "umsatz_yoy": 1.4903939452745973,
+        "ziel_bekannt": "2021-08-02",
+        "zulieferermeldung": "0001062231-21-000037"
+      },
+      {
+        "signal_am": "2021-05-06",
+        "kundenmeldung": "0001467858-21-000117",
+        "capex_yoy": -0.2826797385620915,
+        "kuerzung": true,
+        "zielquartal": "2021-09-30",
+        "umsatz_yoy": -0.14213987695353936,
+        "ziel_bekannt": "2021-11-08",
+        "zulieferermeldung": "0001062231-21-000043"
+      },
+      {
+        "signal_am": "2021-08-05",
+        "kundenmeldung": "0001467858-21-000142",
+        "capex_yoy": 0.414568345323741,
+        "kuerzung": false,
+        "zielquartal": "2021-12-31",
+        "umsatz_yoy": -0.14103901523054452,
+        "ziel_bekannt": "2022-02-14",
+        "zulieferermeldung": "0001062231-22-000008"
+      },
+      {
+        "signal_am": "2021-10-28",
+        "kundenmeldung": "0001467858-21-000152",
+        "capex_yoy": 0.873991935483871,
+        "kuerzung": false,
+        "zielquartal": "2022-03-31",
+        "umsatz_yoy": 0.007788927092835518,
+        "ziel_bekannt": "2022-05-09",
+        "zulieferermeldung": "0001062231-22-000026"
+      }
+    ]
+  },
+  "Luftfahrt": {
+    "gruppen": {
+      "kuerzung": {
+        "anzahl": 6,
+        "mittel": -0.05094763507826875,
+        "median": 0.02579649292269859,
+        "ohne_besten": -0.17205866380040713
+      },
+      "vergleich": {
+        "anzahl": 5,
+        "mittel": -0.14052566904793076,
+        "median": 0.05855433643932284,
+        "ohne_besten": -0.2516728500754552
+      }
+    },
+    "kunde": "BA",
+    "zulieferer": "SPR",
+    "beziehungsbeleg": "https://www.sec.gov/Archives/edgar/data/1364885/000162828019001118/spr-20181231x10k.htm",
+    "kunden_sha256": "794d5fb4c83e163b258afbc6828a6d9ce6657f3dae28d5fce0c29623619a957d",
+    "zulieferer_sha256": "8acbc40e21909e2ed69a8bd5e5a997fdb61c26a50a4024abfdb3582737857d95",
+    "faelle": [
+      {
+        "signal_am": "2019-04-25",
+        "kundenmeldung": "0000012927-19-000030",
+        "capex_yoy": 0.2715736040609138,
+        "kuerzung": false,
+        "zielquartal": "2019-09-26",
+        "umsatz_yoy": 0.05855433643932284,
+        "ziel_bekannt": "2019-11-01",
+        "zulieferermeldung": "0001628280-19-012985"
+      },
+      {
+        "signal_am": "2019-07-25",
+        "kundenmeldung": "0000012927-19-000063",
+        "capex_yoy": 0.11968085106382986,
+        "kuerzung": false,
+        "zielquartal": "2019-12-31",
+        "umsatz_yoy": 0.06756388601318575,
+        "ziel_bekannt": "2020-03-02",
+        "zulieferermeldung": "0001628280-20-002543"
+      },
+      {
+        "signal_am": "2019-10-24",
+        "kundenmeldung": "0000012927-19-000077",
+        "capex_yoy": 0.017505470459518557,
+        "kuerzung": false,
+        "zielquartal": "2020-04-02",
+        "umsatz_yoy": -0.4525358268116678,
+        "ziel_bekannt": "2020-05-07",
+        "zulieferermeldung": "0001628280-20-006586"
+      },
+      {
+        "signal_am": "2020-02-03",
+        "kundenmeldung": "0000012927-20-000014",
+        "capex_yoy": -0.09696969696969693,
+        "kuerzung": false,
+        "zielquartal": "2020-07-02",
+        "umsatz_yoy": -0.6802737959426616,
+        "ziel_bekannt": "2020-08-05",
+        "zulieferermeldung": "0001628280-20-011585"
+      },
+      {
+        "signal_am": "2020-04-30",
+        "kundenmeldung": "0000012927-20-000045",
+        "capex_yoy": -0.1457085828343313,
+        "kuerzung": true,
+        "zielquartal": "2020-10-01",
+        "umsatz_yoy": -0.580030209906766,
+        "ziel_bekannt": "2020-11-04",
+        "zulieferermeldung": "0001628280-20-015328"
+      },
+      {
+        "signal_am": "2020-07-30",
+        "kundenmeldung": "0000012927-20-000065",
+        "capex_yoy": -0.17339667458432306,
+        "kuerzung": true,
+        "zielquartal": "2020-12-31",
+        "umsatz_yoy": -0.5525953146531924,
+        "ziel_bekannt": "2021-02-26",
+        "zulieferermeldung": "0001628280-21-003321"
+      },
+      {
+        "signal_am": "2020-10-29",
+        "kundenmeldung": "0000012927-20-000076",
+        "capex_yoy": -0.4365591397849462,
+        "kuerzung": true,
+        "zielquartal": "2021-04-01",
+        "umsatz_yoy": -0.16383551471270774,
+        "ziel_bekannt": "2021-05-06",
+        "zulieferermeldung": "0001628280-21-009026"
+      },
+      {
+        "signal_am": "2021-02-02",
+        "kundenmeldung": "0000012927-21-000011",
+        "capex_yoy": -0.4071588366890381,
+        "kuerzung": true,
+        "zielquartal": "2021-07-01",
+        "umsatz_yoy": 0.5546075085324231,
+        "ziel_bekannt": "2021-08-05",
+        "zulieferermeldung": "0001628280-21-015482"
+      },
+      {
+        "signal_am": "2021-04-29",
+        "kundenmeldung": "0000012927-21-000040",
+        "capex_yoy": -0.3200934579439252,
+        "kuerzung": true,
+        "zielquartal": "2021-09-30",
+        "umsatz_yoy": 0.21542850055810492,
+        "ziel_bekannt": "2021-11-04",
+        "zulieferermeldung": "0001628280-21-021390"
+      },
+      {
+        "signal_am": "2021-07-29",
+        "kundenmeldung": "0000012927-21-000073",
+        "capex_yoy": -0.3620689655172413,
+        "kuerzung": true,
+        "zielquartal": "2021-12-31",
+        "umsatz_yoy": 0.22073921971252575,
+        "ziel_bekannt": "2022-02-16",
+        "zulieferermeldung": "0001628280-22-002704"
+      },
+      {
+        "signal_am": "2021-10-28",
+        "kundenmeldung": "0000012927-21-000094",
+        "capex_yoy": -0.06488549618320616,
+        "kuerzung": false,
+        "zielquartal": "2022-03-31",
+        "umsatz_yoy": 0.304063055062167,
+        "ziel_bekannt": "2022-05-05",
+        "zulieferermeldung": "0001628280-22-012196"
+      }
+    ]
+  }
+}
