@@ -138,3 +138,31 @@ Mit `--datei NAME.zip` lässt sich eine weitere Datei aus dem Verzeichnis laden.
 
 Zurücknehmen: Die beiden Dateien `referenz/laender_datencheck.py` und `referenz/test_laender_datencheck.py`
 löschen. Sonst hängt nichts davon ab.
+
+## Wiederholung der Branchen-Regel auf Ländern
+
+Dieselbe Regel wie bei den Branchen, unverändert, auf 14 Länderindizes von Kenneth French (in US-Dollar, ohne
+USA). Regel, Messfenster (Januar 1976 bis Dezember 2015), Holdout (ab Januar 2016) und die drei möglichen
+Urteile stehen in `HYPOTHESEN.md` und wurden vor der ersten Rechnung festgelegt.
+
+| Datei | Aufgabe |
+|---|---|
+| `laender_studie.py` | Liest die Länderdatei und den Zins aus dem Archiv, prüft sie, rechnet und schreibt den Bericht. Simulation, Kosten und Bootstrap kommen unverändert aus `branchen_studie.py`. |
+| `test_laender_studie.py` | 17 Tests mit künstlichen Daten in einem Ordner auf Zeit. |
+
+```
+python -m referenz.laender_studie --demo     Probelauf mit künstlichen Daten, zählt nie
+python -m referenz.laender_studie            der Lauf, der zählt
+```
+
+Die Daten liegen schon im Archiv: die Länder vom Datencheck, der Zins vom Abruf der Branchen-Studie. Es zählt
+der erste vollständige Lauf. Der Bericht liegt danach in `referenz/ergebnisse/laender_S….md`.
+
+**Die drei Urteile:** „bestätigt“ (Unterschied über null, p unter 0,05, hält doppelte Kosten aus, kein
+Zeitabschnitt trägt mehr als die Hälfte), „offen“ (Unterschied über null, aber nicht alle Bedingungen),
+„nicht bestätigt“ (Unterschied null oder negativ). „Offen“ ist kein Erfolg. Das Programm hat keine Tür zum
+Holdout.
+
+**Zurücknehmen:** `referenz/laender_studie.py` und `referenz/test_laender_studie.py` löschen. Sonst hängt
+nichts davon ab. Solange die Studie zählt, darf `branchen_studie.py` nicht geändert werden, weil ihr
+Fingerabdruck zum Code der Länder-Studie gehört.
