@@ -718,3 +718,11 @@ April 2016 bis Dezember 2022, p unter 0,05. Alles ab 2023 ist Holdout und wird v
 Der Lauf lädt einige tausend Kursreihen und dauert etwa eine Stunde. Geladenes bleibt in
 `unternehmen/sec_cache/alpaca_tage/` liegen, ein abgebrochener Lauf kann einfach neu gestartet werden.
 Bericht: `unternehmen/ergebnisse/insider_<Laufkennung>.md`.
+
+**Schritt 3, Ergebnis (25.11.2026): offen.** Lauf S261125-214157-babb, erster vollständiger Lauf. Sharpe-Unterschied
+nach Kosten +0,10 (Regel 0,60, IWM 0,49), p = 0,711. Keine der drei Bedingungen erfüllt: p weit über 0,05, mit
+doppelten Kosten -0,05, und der ganze Vorsprung stammt aus 2016 (ohne 2016 lag die Regel hinten). 1958 Positionen
+aus 4419 Signalen. Nur 4 Positionen gelten als verschwunden, das ist für kleine Firmen auffällig wenig:
+Vermutlich fehlen bei Alpaca verschwundene Firmen, das Ergebnis wäre dann noch zu freundlich. Der Holdout ab 2023
+bleibt zu. Die Regel wird nicht angepasst. Bericht: `unternehmen/ergebnisse/insider_S261125-214157-babb.md`.
+
