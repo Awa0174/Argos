@@ -405,3 +405,34 @@ Fingerabdruck). Ein erster Lauf drei Minuten vorher brach ohne Ergebnis ab und e
 - Im Chart überlagern sich die Beschriftungen am rechten Rand, wenn zwei Körbe fast gleich enden. Nur Optik. Eine
   Änderung am Code der Studie wäre für spätere Läufe eine neue Fassung.
 - Die Tests der Studie brauchen auf dem Laptop etwa drei Minuten, in der Cloud etwa 40 Sekunden.
+
+## Neuausrichtung: eine Hauptfrage (25.11.2026)
+
+**Entschieden (Awa, 25.11.2026):** Argos bekommt eine Hauptfrage statt vieler einzelner Regeln. Daytrading wird
+archiviert, neue Module und Datenquellen ruhen. Der Abendlauf auf dem Demokonto läuft als Übung weiter. Die
+Hauptfrage: Bringt eine feste Kombination aus Momentum und Trendfilter über mehrere Märkte nach Kosten mehr Ertrag
+pro Schwankung als einfaches Halten? Bis Ende Februar 2027 soll die Antwort feststehen. Beide Antworten zählen.
+
+**Umgesetzt:**
+- Eintrag „Studie: Branchen-Kombination aus Momentum und Trendfilter“ in `HYPOTHESEN.md`, vor dem ersten Abruf der
+  Daten (eigener Commit).
+- `referenz/branchen_studie.py`: Abruf der zwei Dateien von Kenneth French über `echtdaten/archiv.py`, Prüfung der
+  Daten, die Regel in einer Fassung, Simulation je Monat mit Kosten, Hauptzahl mit Block-Bootstrap, die drei
+  Bedingungen, Nebenzahlen, Bericht mit Chart, Laufzettel. Dazu die Holdout-Tür mit vier Riegeln.
+- `referenz/ANLEITUNG_REFERENZ.md` um die zweite Studie ergänzt.
+
+**Getestet:** 36 neue Tests in `referenz/test_branchen_studie.py`, alle mit künstlichen Daten in einem Ordner auf
+Zeit. Sie prüfen unter anderem: Die Entscheidung für einen Monat ändert sich nicht, wenn spätere Renditen anders sind.
+Momentum lässt den jüngsten Monat aus. Der Trendfilter legt gewählte Branchen im Abwärtstrend in den Zins. Kosten
+fallen auf beiden Seiten eines Wechsels an. Der Lauf sieht keinen Monat ab 2006. Ein zweiter Lauf entscheidet nichts.
+Die Holdout-Tür bleibt zu ohne Awas Ja, ohne bestandenen ersten Lauf, bei geändertem Code und nach dem ersten Öffnen.
+
+**Nicht getestet:** Das Lesen der echten Dateien von Kenneth French. Die Cloud erreicht die Seite nicht. Der
+Leser ist nach dem bekannten Aufbau der Dateien gebaut und bricht mit einer klaren Meldung ab, wenn etwas nicht
+passt. Ein solcher Abbruch ist kein Versuch.
+
+**Offen:**
+- Awa startet auf dem Laptop: `--demo`, dann `--abrufen`, dann den Lauf, der zählt.
+- SEC-Zeitstempel: `unternehmen/meldungen.py` liest die Annahmezeit als New Yorker Ortszeit, sie ist aber UTC.
+  Die Wirkung ist vorsichtig (Meldungen gelten höchstens einen Tag zu spät als bekannt), die Reparatur steht aus.
+- Der Intraday-Zweig liegt nur auf dem Laptop und muss als Archiv ins Repo.

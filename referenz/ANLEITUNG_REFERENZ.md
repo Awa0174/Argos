@@ -75,3 +75,49 @@ python -m unittest referenz.test_trendkorb_studie
 ```
 Läuft auf dem Laptop etwa drei Minuten. Geht nach einer Änderung etwas schief: Die Studie ändert keine Regel, keine Order
 und kein Risiko. Es reicht, die Dateien in `referenz/` durch die vorige Fassung zu ersetzen.
+
+## Zweite Studie: Branchen-Kombination aus Momentum und Trendfilter
+
+Das ist die Hauptfrage seit dem 25.11.2026. Was sie misst und was sie entscheidet, steht in `HYPOTHESEN.md` unter
+„Studie: Branchen-Kombination aus Momentum und Trendfilter“. Es stand dort, bevor Argos die Daten geladen hat.
+
+**Die Frage:** Bringt eine feste Kombination aus Momentum und Trendfilter über zwölf US-Branchen nach Kosten mehr
+Ertrag pro Schwankung, als alle zwölf einfach zu halten?
+
+**Die Regel in drei Sätzen:** Am Monatsende werden die zwölf Branchen nach ihrer Rendite der letzten zwölf Monate
+ohne den jüngsten geordnet. Die besten vier bekommen je ein Viertel des Kontos. Eine gewählte Branche wird nur
+gehalten, wenn ihr Kurs über dem Durchschnitt der letzten zehn Monatsenden liegt, sonst liegt ihr Viertel im Zins.
+
+**Die Daten:** Monatsrenditen ab 1926 aus der Datenbibliothek von Kenneth French (gratis). Gemessen wird von Juli
+1927 bis Dezember 2005. Alle Monate ab Januar 2006 sind der Holdout und werden vor jeder Rechnung abgeschnitten.
+
+| Datei | Aufgabe |
+|---|---|
+| `branchen_studie.py` | Holt die Daten, prüft sie, rechnet Regel und Vergleich und schreibt den Bericht. |
+| `test_branchen_studie.py` | 36 Tests mit künstlichen Daten in einem Ordner auf Zeit. |
+
+**Starten (aus `trading_ki`, mit aktivierter .venv):**
+
+```
+python -m referenz.branchen_studie --demo       Probelauf mit künstlichen Daten, zählt nie
+python -m referenz.branchen_studie --abrufen    holt die zwei Dateien von Kenneth French ins Archiv
+python -m referenz.branchen_studie              der Lauf, der zählt
+```
+
+Es zählt der **erste vollständige Lauf** mit echten Daten. Jeder spätere Lauf steht im Bericht als „entscheidet
+nichts“. Deshalb zuerst `--demo` starten und erst dann den echten Lauf.
+
+**Bestanden ist Stufe 1 nur, wenn alle drei Bedingungen gelten:**
+
+1. Der Sharpe-Unterschied ist größer als null und sein p-Wert kleiner als 0,01.
+2. Mit doppelten Kosten bleibt der Unterschied größer als null.
+3. Kein Zeitabschnitt (Jahrzehnt) liefert mehr als die Hälfte des Vorsprungs.
+
+Ist eine verletzt, gilt die Idee als widerlegt, und der Holdout bleibt zu.
+
+**Der Holdout** öffnet sich nur nach einem bestandenen ersten Lauf, nur einmal und nur mit Awas ausdrücklichem Ja:
+`python -m referenz.branchen_studie --holdout --awa-sagt-ja`. Das Programm prüft selbst, ob der erste Lauf bestanden
+hat, ob Code und Abruf noch dieselben sind und ob die Tür schon einmal offen war.
+
+**Zurücknehmen:** Die Studie ändert keine andere Datei. Wer sie nicht mehr will, löscht `referenz/branchen_studie.py`
+und `referenz/test_branchen_studie.py`. Der Abendlauf merkt davon nichts.
