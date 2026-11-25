@@ -250,12 +250,18 @@ def _form4_xml(tag, name, rolle, code, stueck, preis, plan) -> str:
 """
 
 
+def _sec_zeit(tag, uhrzeit: str) -> str:
+    """New-Yorker Ortszeit -> Schreibweise der SEC (UTC mit "Z"), wie im echten submissions-JSON."""
+    ort = pd.Timestamp(f"{pd.Timestamp(tag):%Y-%m-%d}T{uhrzeit}", tz="America/New_York")
+    return ort.tz_convert("UTC").strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
 def demo_submissions_und_dokumente() -> tuple[dict, dict[str, bytes]]:
     zeilen, dokumente, nr = [], {}, 500
     for form, ende, filed, accn in _meldungstermine():
         zeilen.append(dict(accessionNumber=accn, filingDate=filed.strftime("%Y-%m-%d"),
                            reportDate=ende.strftime("%Y-%m-%d"),
-                           acceptanceDateTime=filed.strftime("%Y-%m-%d") + "T16:20:00.000Z",
+                           acceptanceDateTime=_sec_zeit(filed, "16:20:00"),
                            form=form, items="", primaryDocument=f"demo-{ende:%Y%m%d}.htm",
                            primaryDocDescription=form))
         # Quartalszahlen per Pressemitteilung (8-K 2.02) eine Woche vor dem Bericht, vor Boersenbeginn
@@ -269,12 +275,12 @@ def demo_submissions_und_dokumente() -> tuple[dict, dict[str, bytes]]:
             {"name": "pm.htm"}, {"name": "demo-ex991.htm"}, {"name": "0009999999-index.htm"}]}}).encode()
         dokumente[basis + "demo-ex991.htm"] = _pressemitteilung(ende).encode()
         zeilen.append(dict(accessionNumber=accn_pm, filingDate=pm.strftime("%Y-%m-%d"),
-                           reportDate=pm.strftime("%Y-%m-%d"), acceptanceDateTime=pm.strftime("%Y-%m-%d") + "T07:00:00.000Z",
+                           reportDate=pm.strftime("%Y-%m-%d"), acceptanceDateTime=_sec_zeit(pm, "07:00:00"),
                            form="8-K", items="2.02,9.01", primaryDocument="pm.htm", primaryDocDescription="8-K"))
     for tag, zeit, items in ACHT_K_SONDER:
         nr += 1
         zeilen.append(dict(accessionNumber=f"0009999999-{tag[2:4]}-{nr:06d}", filingDate=tag, reportDate=tag,
-                           acceptanceDateTime=f"{tag}T{zeit}.000Z", form="8-K", items=items,
+                           acceptanceDateTime=_sec_zeit(tag, zeit), form="8-K", items=items,
                            primaryDocument="ereignis.htm", primaryDocDescription="8-K"))
     for eintrag in INSIDER:
         nr += 1
@@ -282,7 +288,7 @@ def demo_submissions_und_dokumente() -> tuple[dict, dict[str, bytes]]:
         meldetag = tag + pd.offsets.BDay(2)                  # Form 4 muss in 2 Werktagen kommen
         accn = f"0001234567-{tag:%y}-{nr:06d}"
         zeilen.append(dict(accessionNumber=accn, filingDate=meldetag.strftime("%Y-%m-%d"),
-                           reportDate=eintrag[0], acceptanceDateTime=meldetag.strftime("%Y-%m-%d") + "T18:30:00.000Z",
+                           reportDate=eintrag[0], acceptanceDateTime=_sec_zeit(meldetag, "18:30:00"),
                            form="4", items="", primaryDocument="xslF345X05/form4.xml",
                            primaryDocDescription="FORM 4"))
         url = f"https://www.sec.gov/Archives/edgar/data/{CIK}/{accn.replace('-', '')}/form4.xml"

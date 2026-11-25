@@ -1,0 +1,79 @@
+gruppe,stichtag,ticker,rang,name,cusip,fehler,boersenhandel_erwartet,balken,erwartet,volumen,einstieg,ausstieg
+Pilot,2022-02-15,AAPL,1,Apple Inc,037833100,,,390,390,5,ja,ja
+Pilot,2022-02-15,MSFT,2,Microsoft Corp,594918104,,,390,390,5,ja,ja
+Pilot,2022-02-15,AMZN,3,Amazon.com Inc,023135106,,,389,390,5,ja,ja
+Pilot,2022-02-15,FB,4,Facebook Inc,30303M102,,,390,390,5,ja,ja
+Pilot,2022-02-15,GOOGL,5,Alphabet Inc,02079K305,,,372,390,5,ja,ja
+Pilot,2022-02-15,GOOG,6,Alphabet Inc,02079K107,,,379,390,5,ja,ja
+Pilot,2022-02-15,TSLA,7,Tesla Inc,88160R101,,,390,390,5,ja,ja
+Pilot,2022-02-15,NVDA,8,NVIDIA Corp,67066G104,,,390,390,5,ja,ja
+Pilot,2022-02-15,BRK.B,9,Berkshire Hathaway Inc,084670702,,,390,390,5,ja,ja
+Pilot,2022-02-15,JPM,10,JPMorgan Chase & Co,46625H100,,,390,390,5,ja,ja
+Pilot,2022-02-15,JNJ,11,Johnson & Johnson,478160104,,,390,390,5,ja,ja
+Pilot,2022-02-15,V,12,Visa Inc,92826C839,,,390,390,5,ja,ja
+Pilot,2022-02-15,UNH,13,UnitedHealth Group Inc,91324P102,,,387,390,5,ja,ja
+Pilot,2022-02-15,HD,14,Home Depot Inc/The,437076102,,,390,390,5,ja,ja
+Pilot,2022-02-15,PG,15,Procter & Gamble Co/The,742718109,,,390,390,5,ja,ja
+Pilot,2022-02-15,BAC,16,Bank of America Corp,060505104,,,390,390,5,ja,ja
+Pilot,2022-02-15,DIS,17,Walt Disney Co/The,254687106,,,390,390,5,ja,ja
+Pilot,2022-02-15,PYPL,18,PayPal Holdings Inc,70450Y103,,,390,390,5,ja,ja
+Pilot,2022-02-15,MA,19,Mastercard Inc,57636Q104,,,390,390,5,ja,ja
+Pilot,2022-02-15,ADBE,20,Adobe Inc,00724F101,,,390,390,5,ja,ja
+Pilot,2022-02-15,NFLX,21,Netflix Inc,64110L106,,,390,390,5,ja,ja
+Pilot,2022-02-15,CRM,22,salesforce.com Inc,79466L302,,,390,390,5,ja,ja
+Pilot,2022-02-15,CMCSA,23,Comcast Corp,20030N101,,,390,390,5,ja,ja
+Pilot,2022-02-15,XOM,24,Exxon Mobil Corp,30231G102,,,390,390,5,ja,ja
+Pilot,2023-02-15,AAPL,1,Apple Inc,037833100,,,390,390,5,ja,ja
+Pilot,2023-02-15,MSFT,2,Microsoft Corp,594918104,,,390,390,5,ja,ja
+Pilot,2023-02-15,AMZN,3,Amazon.com Inc,023135106,,,390,390,5,ja,ja
+Pilot,2023-02-15,META,4,Facebook Inc,30303M102,,,390,390,5,ja,ja
+Pilot,2023-02-15,GOOGL,5,Alphabet Inc,02079K305,,,390,390,5,ja,ja
+Pilot,2023-02-15,GOOG,6,Alphabet Inc,02079K107,,,390,390,5,ja,ja
+Pilot,2023-02-15,TSLA,7,Tesla Inc,88160R101,,,390,390,5,ja,ja
+Pilot,2023-02-15,NVDA,8,NVIDIA Corp,67066G104,,,390,390,5,ja,ja
+Pilot,2023-02-15,BRK.B,9,Berkshire Hathaway Inc,084670702,,,388,390,5,ja,ja
+Pilot,2023-02-15,JPM,10,JPMorgan Chase & Co,46625H100,,,390,390,5,ja,ja
+Pilot,2023-02-15,JNJ,11,Johnson & Johnson,478160104,,,390,390,5,ja,ja
+Pilot,2023-02-15,V,12,Visa Inc,92826C839,,,390,390,5,ja,ja
+Pilot,2023-02-15,UNH,13,UnitedHealth Group Inc,91324P102,,,386,390,5,ja,ja
+Pilot,2023-02-15,HD,14,Home Depot Inc/The,437076102,,,390,390,5,ja,ja
+Pilot,2023-02-15,PG,15,Procter & Gamble Co/The,742718109,,,390,390,5,ja,ja
+Pilot,2023-02-15,BAC,16,Bank of America Corp,060505104,,,390,390,5,ja,ja
+Pilot,2023-02-15,DIS,17,Walt Disney Co/The,254687106,,,390,390,5,ja,ja
+Pilot,2023-02-15,PYPL,18,PayPal Holdings Inc,70450Y103,,,390,390,5,ja,ja
+Pilot,2023-02-15,MA,19,Mastercard Inc,57636Q104,,,390,390,5,ja,ja
+Pilot,2023-02-15,ADBE,20,Adobe Inc,00724F101,,,386,390,5,ja,ja
+Pilot,2023-02-15,NFLX,21,Netflix Inc,64110L106,,,390,390,5,ja,ja
+Pilot,2023-02-15,CRM,22,salesforce.com Inc,79466L302,,,390,390,5,ja,ja
+Pilot,2023-02-15,CMCSA,23,Comcast Corp,20030N101,,,390,390,5,ja,ja
+Pilot,2023-02-15,XOM,24,Exxon Mobil Corp,30231G102,,,390,390,5,ja,ja
+Pilot,2024-02-15,AAPL,1,Apple Inc,037833100,,,390,390,5,ja,ja
+Pilot,2024-02-15,MSFT,2,Microsoft Corp,594918104,,,390,390,5,ja,ja
+Pilot,2024-02-15,AMZN,3,Amazon.com Inc,023135106,,,390,390,5,ja,ja
+Pilot,2024-02-15,META,4,Facebook Inc,30303M102,,,390,390,5,ja,ja
+Pilot,2024-02-15,GOOGL,5,Alphabet Inc,02079K305,,,390,390,5,ja,ja
+Pilot,2024-02-15,GOOG,6,Alphabet Inc,02079K107,,,390,390,5,ja,ja
+Pilot,2024-02-15,TSLA,7,Tesla Inc,88160R101,,,390,390,5,ja,ja
+Pilot,2024-02-15,NVDA,8,NVIDIA Corp,67066G104,,,390,390,5,ja,ja
+Pilot,2024-02-15,BRK.B,9,Berkshire Hathaway Inc,084670702,,,390,390,5,ja,ja
+Pilot,2024-02-15,JPM,10,JPMorgan Chase & Co,46625H100,,,390,390,5,ja,ja
+Pilot,2024-02-15,JNJ,11,Johnson & Johnson,478160104,,,390,390,5,ja,ja
+Pilot,2024-02-15,V,12,Visa Inc,92826C839,,,390,390,5,ja,ja
+Pilot,2024-02-15,UNH,13,UnitedHealth Group Inc,91324P102,,,390,390,5,ja,ja
+Pilot,2024-02-15,HD,14,Home Depot Inc/The,437076102,,,390,390,5,ja,ja
+Pilot,2024-02-15,PG,15,Procter & Gamble Co/The,742718109,,,390,390,5,ja,ja
+Pilot,2024-02-15,BAC,16,Bank of America Corp,060505104,,,390,390,5,ja,ja
+Pilot,2024-02-15,DIS,17,Walt Disney Co/The,254687106,,,390,390,5,ja,ja
+Pilot,2024-02-15,PYPL,18,PayPal Holdings Inc,70450Y103,,,390,390,5,ja,ja
+Pilot,2024-02-15,MA,19,Mastercard Inc,57636Q104,,,383,390,5,ja,ja
+Pilot,2024-02-15,ADBE,20,Adobe Inc,00724F101,,,389,390,5,ja,ja
+Pilot,2024-02-15,NFLX,21,Netflix Inc,64110L106,,,390,390,5,ja,ja
+Pilot,2024-02-15,CRM,22,salesforce.com Inc,79466L302,,,390,390,5,ja,ja
+Pilot,2024-02-15,CMCSA,23,Comcast Corp,20030N101,,,390,390,5,ja,ja
+Pilot,2024-02-15,XOM,24,Exxon Mobil Corp,30231G102,,,390,390,5,ja,ja
+Kontrolle,2022-02-15,TWTR,,,,,True,390,390,5,ja,ja
+Kontrolle,2023-02-15,TWTR,,,,,False,0,390,0,nein,nein
+Kontrolle,2023-02-15,SIVB,,,,,True,297,390,5,ja,ja
+Kontrolle,2023-05-15,SIVB,,,,,False,0,390,0,nein,nein
+Kontrolle,2023-02-15,FRC,,,,,True,389,390,5,ja,ja
+Kontrolle,2023-05-15,FRC,,,,,False,0,390,0,nein,nein

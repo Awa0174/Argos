@@ -1,0 +1,179 @@
+ARGOS INTRADAY
+Projektbriefing, Architektur und Arbeitsplan
+Stand: 25. November 2026
+
+1. Ziel und Entscheidung
+
+Argos bleibt bestehen. Der Intraday-Teil soll zeigen, ob eine überprüfbare
+Handelsregel nach realistischen Ausführungskosten einen wiederholbaren Vorteil
+liefert und sich dieser Vorteil bei unserer Positionsgröße wirtschaftlich lohnt.
+Ein Tagesbericht sorgt für schnelles Feedback zur Technik. Die Ertragsfrage
+entscheidet eine vorab festgelegte Stichprobe.
+
+Wir bauen ein Intraday-Paket in derselben Codebasis. Tagesbetrieb und Intraday
+erhalten getrennte Startbefehle, Prozesse, Zustände, Journale und Risikolimits.
+Sie teilen Datenarchiv, Laufzettel, Börsenkalender und Dashboard. Die erste
+Strategie ist eine feste Regel. Später arbeitet eine Forschungs-KI mit Werkzeugen
+zum Lesen, Simulieren und Vergleichen.
+
+2. Ausgangslage und Rahmen
+
+- Das bestehende Argos arbeitet mit Tagesdaten und hat ein MT5-Demokonto.
+  Die gemeldete US500-Probeorder wurde mit „Trade disabled“ abgelehnt. Der
+  Datencheck, der historische Replay und der Schattenbetrieb sind lesend.
+- US500 ist der erste Kandidat. MT5 ist vorerst die einzige Intraday-Quelle.
+  Der frühere Yahoo-Abruf für SPY war eine Abdeckungsprüfung im Chat. Im Projekt
+  steht daraus kein gespeicherter Datensatz zur Verfügung. SPY wäre eine
+  separate Studie mit eigener Datenquelle, eigenen Kosten und eigener Freigabe.
+- Die einmal beobachteten 0,50 Spread-Punkte auf dem MT5-Demokonto sind eine
+  Momentaufnahme. Kosten rund um Einstieg und Ausstieg werden separat geprüft.
+- Der Tagesdaten-Holdout ab 5. Juli 2022 bleibt bestehen. Für Intraday gilt ein
+  eigenes Kalenderdatum. Es wird vor der ersten Renditeauswertung festgeschrieben.
+- Ausschließlich Demobetrieb. Neue kostenpflichtige Dienste, Holdout-Freigaben
+  und Änderungen automatischer Orderfreigaben liegen bei Awa. Zugangsdaten
+  kommen aus der bestehenden lokalen Konfiguration und erscheinen weder im
+  Journal noch im Bericht.
+- Der Laptop-Ordner ist C:\Users\HP\Documents\trading_ki. Awa startet dort
+  terminalgebundene MT5-Befehle selbst. Bei Git-Arbeit gelten kleine, einzeln
+  funktionierende Commits und die bestehende Historie von main.
+
+3. Etappe 1 · Lesender MT5-Datencheck
+
+Geplanter Einstiegspunkt: intraday/datencheck_mt5.py. Die erste Umsetzung
+ist mit einer MT5-Attrappe testbar. US500 erhält die vollständige Prüfung.
+XAUUSD und weitere sichtbare Index-CFDs erscheinen in einer Bestandsliste.
+
+- M1, M5 und M30: ersten und letzten Datenpunkt, Anzahl, vollständige Sitzungen
+  und Lücken pro Monat ausweisen. Die Grenze der im Terminal verfügbaren
+  Historie samt relevanter Terminaleinstellung dokumentieren.
+- UTC aus der Python-Schnittstelle nach America/New_York umrechnen. Den
+  US-Kalender aus ereignisse/kalender.py nutzen und Broker-Sitzungen gesondert
+  prüfen. Zeitumstellung, Feiertage und verkürzte Tage in Tests abdecken.
+- Symbolinformationen erfassen: Handelsmodus, Punkt- und Tickgröße, Tickwert,
+  Kontraktgröße, Swap und verfügbare Angaben zu Handelszeiten. Fehlende Angaben
+  ausdrücklich kennzeichnen. Keine Testorder zur Diagnose senden.
+- Quote-Historie per kurzer Tick-Abfrage über verschiedene Monate und
+  Marktphasen prüfen. Ausweisen, wie viele Sitzungen alle vier Kontrollpunkte
+  abdecken: Vortagesschluss, 10:00, 15:30 und 15:59 Uhr New Yorker Zeit.
+  Stichproben und flächendeckende Abdeckung jeweils als solche kennzeichnen.
+- Geld-/Brief-Spreads in Punkten und Basispunkten rund um die geplanten
+  Handelszeiten zusammenfassen. Das Kerzenfeld spread separat ausweisen.
+  Fehlende, veraltete oder widersprüchliche Quotes zählen und dokumentieren.
+  Eine laufende Quote-Aufzeichnung kommt nur bei offener Datenfrage hinzu.
+- Bericht in intraday/ergebnisse/, Rohdaten mit Zeitstempel und Prüfsumme über
+  echtdaten/archiv.py und Fortschritt in status/ETAPPEN.md festhalten.
+  Datumsabdeckung und Quote-Qualität prüfen. Renditen und Signale bleiben
+  bis zur Festschreibung der Untersuchung außerhalb dieses Schritts.
+
+Entscheidung: Liegt die für das Replay nötige Historie in ausreichender Dichte
+vor? Ist nur eine Kerzen-Näherung möglich, bleibt das Ergebnis ein technischer
+Probelauf. Fehlen entscheidende Zeitfenster, meldet Argos die konkrete Lücke.
+
+4. Etappe 2 · Intraday-Momentum US500 v1 festschreiben
+
+Die Regel orientiert sich am Intraday-Momentum von Gao, Han, Li und Zhou.
+Die Übertragung auf US500 und die Long/Cash-Variante sind eigene Annahmen.
+„Nacht gegen Tag“ bleibt eine optionale Nebenrechnung. Der Eröffnungsausbruch
+ist eine eigene spätere Hypothese.
+
+- Informationsstand: Rendite vom vorherigen regulären US-Sitzungsschluss
+  bis 10:00 Uhr New Yorker Zeit. Beide Referenzkurse müssen zum jeweiligen
+  Zeitpunkt verfügbar gewesen sein. Das gilt auch für den Schluss eines
+  verkürzten Vortags. Die Definition des Referenzkurses und die Behandlung
+  von CFD-Dividendenausgleichen werden vor der Renditeauswertung festgelegt.
+- Signal positiv: höchstens ein Long-Einstieg je Sitzung. Signal null oder
+  negativ: Cash. Verkürzte aktuelle Sitzungen bleiben außerhalb von v1.
+- Einstieg ab 15:30 Uhr zum ersten gültigen Briefkurs. Ausstieg ab 15:59 Uhr
+  zum ersten gültigen Geldkurs vor Sitzungsende. Maximale Wartezeit,
+  Quote-Qualität, Gebühren und zusätzlicher Slippage-Aufschlag werden vorab
+  festgeschrieben. Der Stresstest verdoppelt die modellierten gesamten
+  Ausführungskosten, ohne den bereits im Bid/Ask enthaltenen Spread doppelt
+  abzuziehen.
+- Fehlt der Einstiegsquote, protokolliert Argos den ausgelassenen Versuch.
+  Fehlt nach einem Einstieg der Ausstiegsquote, bleibt der Fall sichtbar.
+  Die Studie legt vorab fest, wie solche Fälle behandelt werden und wann die
+  Ausführungsdaten für eine Freigabe zu unvollständig sind.
+- Vergleiche: Cash, täglich long im selben Zeitfenster und zufällig gewählte
+  Handelstage mit derselben Handelszahl innerhalb vorab festgelegter
+  Kalenderblöcke. Dieselben Kostenregeln und dieselbe definierte
+  Grundgesamtheit gelten für alle Vergleiche. Tage in Cash zählen mit.
+- Hauptgröße: gepaarte tägliche Nettodifferenz zum vorab gewählten Vergleich,
+  in Basispunkten pro Sitzung. Block-Bootstrap für die Unsicherheit. Nettorendite
+  gegen Cash, Kosten pro Trade, Handelszahl, Drawdown und Kostenstress zusätzlich
+  berichten. Die Zufallsauswahl beantwortet die Frage nach der Tagesauswahl.
+- Holdout-Datum vor der ersten Renditeberechnung festlegen und unverändert
+  lassen. Das letzte vollständige Kalenderjahr ist ein Kandidat, abhängig
+  von der gemessenen Abdeckung. Danach die Streuung nur auf den vorab
+  benannten Entwicklungsdaten schätzen. Mindeststichprobe, Zielvorteil und
+  Bestehensgrenzen in HYPOTHESEN.md datieren, bevor die Regel abschließend
+  getestet wird. Die benötigte Stichprobe hängt an der Streuung gepaarter
+  Tagesergebnisse und der Abhängigkeit zwischen Tagen. 400 Trades sind eine
+  grobe Modellrechnung, keine Zusage. Ist die Stichprobe zu klein, lautet das
+  Urteil „offen“.
+- Wirtschaftlichkeit: Nettorendite pro Trade mal Positionswert mal jährliche
+  Handelszahl, abzüglich jährlicher Daten- und Betriebskosten. Bei 10.000 EUR
+  Positionswert, 120 Trades und 2 Basispunkten netto entstehen rechnerisch
+  240 EUR vor Fixkosten. Bei 330 EUR jährlichen Datenkosten bräuchte es allein
+  dafür 2,75 Basispunkte je Trade. Ein fester Hebel gehört nicht in v1.
+
+5. Etappen 3 und 4 · Replay und Schattenbetrieb
+
+intraday/signal.py berechnet eine Entscheidung aus den zum Stichtag bekannten
+Daten. intraday/replay.py spielt diese Entscheidung mit archivierten Quotes
+nach. Beide verwenden dieselbe Zeit- und Ausführungslogik. Künstliche Tests
+prüfen Zukunftszugriff, fehlende Quotes, Transaktionskosten und Sitzungsschluss.
+
+Der Laufzettel speichert Regelversion, Datenabdrücke, Zeitfenster, Kostenmodell,
+Codeversion und Ergebnis. Im Journal stehen je Sitzung Signal, Zeitstempel,
+Quote, hypothetische Ausführung, Kosten und gegebenenfalls der Auslassgrund.
+Das Dashboard zeigt die Tageszeilen und die Vergleichsergebnisse.
+
+intraday/schatten.py nutzt später denselben Signalkern mit laufenden Quotes.
+Der Tagesbericht zeigt, was beobachtet wurde und wo Replay und laufender Betrieb
+abweichen. Die Regeln bleiben während einer festgeschriebenen Messphase stabil.
+
+6. Etappe 5 · Forschungs-KI
+
+Die bestehende Modellanbindung in modelle/llm.py ist der Ausgangspunkt. Die KI
+wählt zwischen drei Werkzeugen: daten_pruefen, replay_starten und
+laeufe_vergleichen. Argos selbst führt die reproduzierbaren Berechnungen aus.
+
+- Der Replay akzeptiert registrierte Regelversionen und genehmigte
+  Entwicklungszeiträume. Der Holdout ist an der Werkzeugschnittstelle gesperrt.
+- Gleiche Eingaben können einen vorhandenen Lauf wiederverwenden. Jede neue
+  tatsächlich gerechnete Strategievariante wird als Versuch erfasst. Reine
+  Erklärungen oder Datenprüfungen erscheinen im Aktivitätsprotokoll.
+- Ergebnis: Lauf-ID, verwendeter Datenstand, Annahmen, Resultate und konkrete
+  offene Frage. Regeländerungen liegen als Vorschläge zur Freigabe bei Awa.
+  Vor dem Betrieb wird ein API-Budget mit harter Obergrenze eingerichtet.
+  Das Briefing nennt maximal 50 EUR pro Monat.
+- Eine regularisierte logistische Regression kommt erst infrage, wenn die
+  feste Regel als Referenz steht. Training nur auf früheren Tagen. Ein Modell
+  bleibt im Projekt, wenn sein Zusatznutzen nach Kosten auf späteren Daten
+  nachvollziehbar ist.
+
+7. Spätere Demo-Freigabe
+
+Voraussetzung sind nachvollziehbare Daten, ein nach den vorab festgelegten
+Maßstäben ausreichender Nettoeffekt, eine positive Wirtschaftlichkeitsrechnung
+und ein funktionierender Schattenbetrieb. Demo-Ausführung erhält getrennte
+Positionskennungen, ein Intraday-Verlustlimit, Spread- und Quote-Sperren,
+Brokerabgleich beim Wiederanlauf und einen überprüften Ausstieg vor
+Sitzungsende. Das vorhandene auftragsbuch.py liefert die Basis fürs Journal.
+Ein Demolauf prüft den Betrieb und die Abläufe. Weitere Märkte sind jeweils
+ein eigener Test mit denselben Regeln und ihren eigenen Ausführungskosten.
+
+8. Stand und nächster Arbeitsauftrag
+
+Dieses Skript konsolidiert die Planung. Intraday-Code, MT5-Ergebnisse,
+endgültige Prüfgrenzen und Holdout-Datum stehen noch aus. Als erstes wird
+Etappe 1 umgesetzt und mit der Attrappe geprüft. Nach jeder Etappe halten wir
+in status/ETAPPEN.md fest, was gebaut und getestet wurde und was noch offen ist.
+Vor der nächsten Etappe mit echtem Kurszugriff folgt eine Abstimmung mit Awa.
+
+Quellen
+Gao et al., Market Intraday Momentum
+https://papers.ssrn.com/sol3/papers.cfm?abstract_id=2440866
+MetaTrader 5 Python-Referenz für Kerzen und Ticks
+https://www.mql5.com/en/docs/python_metatrader5/mt5copyratesrange_py
+https://www.mql5.com/en/docs/python_metatrader5/mt5copyticksrange_py

@@ -1,0 +1,69 @@
+{
+  "lauf_id": "S261125-011320-b9a4",
+  "studie": "Intraday-Momentum US500 spät v1",
+  "zeitraum": [
+    "2020-01-01",
+    "2024-12-31"
+  ],
+  "tickarchiv": {
+    "abruf_utc": "2026-11-25T00:15:39Z",
+    "quelle": "mt5_intraday",
+    "name": "US500_ticks",
+    "datei": "mt5_intraday/US500_ticks/20261125T001539Z.csv.gz",
+    "bytes": 50422921,
+    "sha256": "d13879bcb189589b79006167d8ac71daf54dfc4d2d54f4829de136e84e93afd3",
+    "adresse": "",
+    "hinweis": ""
+  },
+  "zusatzarchiv": {
+    "abruf_utc": "2026-11-25T01:13:19Z",
+    "quelle": "mt5_intraday",
+    "name": "US500_ticks_signal_1530",
+    "datei": "mt5_intraday/US500_ticks_signal_1530/20261125T011319Z.csv.gz",
+    "bytes": 8235867,
+    "sha256": "f1c111d37ad339393a7a8fe74006ab4e05434000456ba134272dc424e8c08b4e",
+    "adresse": "",
+    "hinweis": "2020-01-01 bis 2024-12-31, 1246 gültige Sitzungen, 0 Abruffehler"
+  },
+  "parameter": {
+    "kosten_bp": 2,
+    "blocklaenge": 10,
+    "wiederholungen": 2000,
+    "seed": 0,
+    "min_trades": 400,
+    "min_abdeckung": 0.95,
+    "max_fehlende_ausstiege": 0.01,
+    "min_netto_bp_trade": 2,
+    "ticks_sha256": "d13879bcb189589b79006167d8ac71daf54dfc4d2d54f4829de136e84e93afd3",
+    "signalzeit": "15:30"
+  },
+  "zahlen": {
+    "sitzungen": 1258,
+    "ausgewertet": 1237,
+    "fehlende_ausstiege": 2,
+    "trades": 683,
+    "netto_bp": -1.50790224690162,
+    "netto_long_bp": -2.5282536579682415,
+    "vorteil_bp": 1.0203514110666214,
+    "stress_bp": -3.0315370308242406,
+    "stress_vorteil_bp": 2.2751836624924864,
+    "vorteil_intervall_95_bp": [
+      -0.18350472884646518,
+      2.1713996148688293
+    ],
+    "zufall_netto_bp": -1.4529597693242386,
+    "vorteil_gegen_zufall_bp": -0.054942477577381243
+  },
+  "regulaere_sitzungen": 1249,
+  "abdeckung": 0.9903923138510808,
+  "anteil_fehlende_ausstiege": 0.0016012810248198558,
+  "netto_bp_trade": -2.731003044534852,
+  "kriterien": {
+    "netto_gegen_cash": false,
+    "untergrenze_gegen_long": false,
+    "kostenstress_gegen_cash": false,
+    "kostenstress_gegen_long": true,
+    "wirtschaftliche_schwelle": false
+  },
+  "urteil": "nicht bestanden · Entwicklung"
+}

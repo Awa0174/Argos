@@ -1,0 +1,77 @@
+{
+  "lauf_id": "S261125-023737-1dbd",
+  "studie": "Aktien Eröffnungsausbruch v1",
+  "plan": {
+    "sitzungen": 747,
+    "balkentage_mit_vorlauf": 771,
+    "balkentage_erwartet": 771,
+    "planbare_sitzungen": 697,
+    "obergrenze_auswertbare_sitzungen_aus_balken": 684,
+    "planstatus": {
+      "geplant": 697,
+      "zu_wenig_aktien": 50
+    },
+    "signale_mit_quote_bedarf": 1167
+  },
+  "sitzungen": 747,
+  "ausgewertet": 683,
+  "abdeckung": 0.9143239625167336,
+  "sitzungsstatus": {
+    "ausgewertet": 683,
+    "datenluecke": 14,
+    "zu_wenig_aktien": 50
+  },
+  "arme": {
+    "strategie": {
+      "trades": 574,
+      "moegliche_einstiege": 593,
+      "fehlende_ausstiege": 1,
+      "anteil_fehlende_ausstiege": 0.0016863406408094434,
+      "slotstatus": {
+        "cash": 446,
+        "trade": 592,
+        "ausstiegsquote_fehlt": 1,
+        "signal_unbekannt": 3
+      },
+      "netto_bp": -1.496482786906372,
+      "stress_bp": -2.631463472453449,
+      "netto_bp_trade": -7.1226323585857285
+    },
+    "vergleich": {
+      "trades": 629,
+      "moegliche_einstiege": 649,
+      "fehlende_ausstiege": 1,
+      "anteil_fehlende_ausstiege": 0.0015408320493066256,
+      "slotstatus": {
+        "trade": 648,
+        "cash": 383,
+        "signal_unbekannt": 10,
+        "ausstiegsquote_fehlt": 1
+      },
+      "netto_bp": -2.816549907268291,
+      "stress_bp": -3.958650976845697,
+      "netto_bp_trade": -12.233409136179603
+    }
+  },
+  "vorteil_bp": 1.3200671203619194,
+  "stress_vorteil_bp": 1.3271875043922479,
+  "vorteil_intervall_95_bp": [
+    -2.270357427933849,
+    4.302962240952358
+  ],
+  "datenkriterien": {
+    "mindestabdeckung": false,
+    "mindesttrades": true,
+    "ausstiegsabdeckung_strategie": true,
+    "ausstiegsabdeckung_vergleich": true,
+    "unsicherheitsintervall_verfuegbar": true
+  },
+  "kriterien": {
+    "netto_gegen_cash": false,
+    "untergrenze_gegen_vergleich": false,
+    "kostenstress_gegen_cash": false,
+    "kostenstress_gegen_vergleich": true,
+    "wirtschaftliche_schwelle": false
+  },
+  "urteil": "offen · Daten- oder Stichprobengrenze"
+}

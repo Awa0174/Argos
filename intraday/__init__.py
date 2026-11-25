@@ -1,0 +1,1 @@
+"""Intraday-Forschung für Argos."""
