@@ -608,3 +608,22 @@ Programm zuerst das Verzeichnis und meldet sauber, wenn die Datei fehlt.
 
 **Offen:** Awa startet den Datencheck auf dem Laptop. Danach kommen Eintrag in `HYPOTHESEN.md` mit
 Holdout-Datum (Awas Ja nötig) und der eine Lauf, der zählt.
+
+## Wiederholung auf Ländern: Eintrag und Programm (25.11.2026)
+
+**Datencheck gelaufen (Laptop, 25.11.2026):** `F-F_International_Countries.zip` gibt es, 21 Länderdateien,
+Januar 1975 bis Dezember 2025. 14 Länder sind ab Januar 1975 vollständig.
+
+**Entschieden (Awa, 25.11.2026):** Holdout ab Januar 2016. Gemessen wird Januar 1976 bis Dezember 2015
+(480 Monate) mit 14 festen Ländern.
+
+**Gebaut:** Eintrag „Studie: Wiederholung der Branchen-Regel auf Ländern“ in `HYPOTHESEN.md` (eigener Commit
+vor dem Code). `referenz/laender_studie.py` rechnet die Regel mit der Simulation, den Kosten und dem Bootstrap
+der Branchen-Studie. Drei Urteile: bestätigt, offen, nicht bestätigt. Keine Tür zum Holdout.
+
+**Getestet:** 17 Tests mit künstlichen Daten. Für zwölf Märkte liefert die Auswahl genau die Anteile der
+Branchen-Studie. In der Cloud wurde an der echten Datei nur geprüft, dass sie sich lesen lässt (14 Länder,
+492 Monate, keine Lücken). Es wurde keine Rendite einer Regel gerechnet.
+
+**Offen:** Awa startet den Lauf auf dem Laptop. Erwartung: Die Studie erkennt einen Vorsprung in der Größe
+der Branchen-Studie nur in etwa 4 von 10 Fällen, „offen“ ist das wahrscheinlichste Urteil.
