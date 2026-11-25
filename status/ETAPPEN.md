@@ -433,6 +433,19 @@ passt. Ein solcher Abbruch ist kein Versuch.
 
 **Offen:**
 - Awa startet auf dem Laptop: `--demo`, dann `--abrufen`, dann den Lauf, der zählt.
-- SEC-Zeitstempel: `unternehmen/meldungen.py` liest die Annahmezeit als New Yorker Ortszeit, sie ist aber UTC.
-  Die Wirkung ist vorsichtig (Meldungen gelten höchstens einen Tag zu spät als bekannt), die Reparatur steht aus.
 - Der Intraday-Zweig liegt nur auf dem Laptop und muss als Archiv ins Repo.
+
+## SEC-Zeitstempel repariert (25.11.2026)
+
+**Fehler:** `unternehmen/meldungen.py` las die Annahmezeit der SEC (`acceptanceDateTime`) als New Yorker
+Ortszeit. Sie ist UTC. Meldungen aus den letzten vier bis fünf Stunden vor Börsenschluss galten deshalb erst am
+nächsten Tag als bekannt. Der Fehler ging in die sichere Richtung: nie zu früh, höchstens einen Tag zu spät.
+
+**Gebaut:** Die Zeit wird als UTC gelesen und mit Sommer- und Winterzeit nach New York umgerechnet. Die
+künstlichen Daten schreiben die Zeit jetzt so wie die SEC.
+
+**Getestet:** Neuer Test mit je einer Meldung in Sommer- und Winterzeit, vor und nach Börsenschluss, dazu
+fehlende und unlesbare Uhrzeit. Alle 51 Tests in `unternehmen/` und die 25 in `echtdaten/` bestanden.
+
+**Wirkung:** Keine Regel im Abendlauf nutzt diese Zeit. Betroffen sind nur Auswertungen in `unternehmen/`.
+Frühere Ergebnisse dort waren eher zu vorsichtig.

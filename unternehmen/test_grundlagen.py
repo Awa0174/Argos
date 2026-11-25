@@ -100,6 +100,32 @@ class TestMeldungen(unittest.TestCase):
         self.assertEqual(ml.verfuegbar_ab("2025-01-31", "2025-01-31T17:00:00"), T("2025-02-03"))  # Fr -> Mo
         self.assertEqual(ml.verfuegbar_ab("2025-01-30"), T("2025-01-31"))      # ohne Uhrzeit vorsichtig
 
+    def test_sec_zeit_ist_utc(self):
+        """acceptanceDateTime ist UTC. Sommerzeit: New York = UTC-4, Winterzeit: UTC-5."""
+        def liste(tag, zeit):
+            return ml.meldungsliste({"filings": {"recent": {
+                "accessionNumber": ["a"], "form": ["8-K"], "filingDate": [tag], "reportDate": [tag],
+                "acceptanceDateTime": [zeit], "items": [""], "primaryDocument": ["x.htm"],
+                "primaryDocDescription": ["8-K"]}}}).iloc[0]
+        # Sommer (Mittwoch): 19:42 UTC = 15:42 New York, vor Boersenschluss -> derselbe Tag
+        s = liste("2025-05-07", "2025-05-07T19:42:10.000Z")
+        self.assertEqual(s["angenommen"], T("2025-05-07 15:42:10"))
+        self.assertEqual(s["verfuegbar_ab"], T("2025-05-07"))
+        # Sommer: 20:05 UTC = 16:05 New York, nach Boersenschluss -> naechster Tag
+        self.assertEqual(liste("2025-05-07", "2025-05-07T20:05:00.000Z")["verfuegbar_ab"], T("2025-05-08"))
+        # Winter (Mittwoch): 20:42 UTC = 15:42 New York -> derselbe Tag; 21:05 UTC = 16:05 -> naechster Tag
+        w = liste("2025-01-15", "2025-01-15T20:42:00.000Z")
+        self.assertEqual(w["angenommen"], T("2025-01-15 15:42:00"))
+        self.assertEqual(w["verfuegbar_ab"], T("2025-01-15"))
+        self.assertEqual(liste("2025-01-15", "2025-01-15T21:05:00.000Z")["verfuegbar_ab"], T("2025-01-16"))
+        # Frueh am Morgen bleibt derselbe Tag: 11:30 UTC = 06:30 New York im Winter
+        self.assertEqual(liste("2025-01-15", "2025-01-15T11:30:00.000Z")["verfuegbar_ab"], T("2025-01-15"))
+        # Fehlende oder unlesbare Uhrzeit: vorsichtig der naechste Werktag
+        self.assertEqual(liste("2025-01-15", "")["verfuegbar_ab"], T("2025-01-16"))
+        self.assertEqual(liste("2025-01-15", "kaputt")["verfuegbar_ab"], T("2025-01-16"))
+        # Ein Wert mit Zeitzone wird umgerechnet, nicht abgeschnitten
+        self.assertEqual(ml.verfuegbar_ab("2025-05-07", pd.Timestamp("2025-05-07T19:42:00Z")), T("2025-05-07"))
+
     def test_meldungsliste(self):
         sub, _ = demo.demo_submissions_und_dokumente()
         t = ml.meldungsliste(sub)
