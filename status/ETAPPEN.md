@@ -627,3 +627,16 @@ Branchen-Studie. In der Cloud wurde an der echten Datei nur geprüft, dass sie s
 
 **Offen:** Awa startet den Lauf auf dem Laptop. Erwartung: Die Studie erkennt einen Vorsprung in der Größe
 der Branchen-Studie nur in etwa 4 von 10 Fällen, „offen“ ist das wahrscheinlichste Urteil.
+
+## Wiederholung auf Ländern: Ergebnis (25.11.2026)
+
+**Lauf S261125-161757-ccc7 (Laptop): offen.** Sharpe-Unterschied nach Kosten +0,09 (0,57 gegen 0,49),
+p = 0,287. Doppelte Kosten: +0,05, erfüllt. Größter Zeitabschnitt: 2000er mit 59 %, nicht erfüllt. Größter
+Rückgang -38,7 % gegen -58,0 %.
+
+**Was das heißt:** Der Vorsprung ist da, aber nicht vom Zufall zu unterscheiden. Er kommt fast ganz vom
+Trendfilter (+0,14 allein), Momentum allein bringt +0,02. Der Holdout ab 2016 bleibt zu, die Regel wird nicht
+angepasst.
+
+**Offen:** Awa entscheidet, wie es weitergeht. Keine neue Rechnung auf denselben Daten.
+
