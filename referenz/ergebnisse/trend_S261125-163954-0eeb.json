@@ -1,0 +1,89 @@
+{
+ "fenster": {
+  "von": "2006-01",
+  "bis": "2026-09",
+  "monate": 249
+ },
+ "haupt": {
+  "unterschied": 0.1218074601483693,
+  "p": 0.2494,
+  "sharpe_a": 0.744513270737704,
+  "sharpe_b": 0.6227058105893347
+ },
+ "doppelte_kosten": 0.0992508008108004,
+ "anteil_verduennt": 0.7319277108433735,
+ "bedingungen": {
+  "1_unterschied_belegt": false,
+  "2_doppelte_kosten": true,
+  "3_rueckgang_kleiner_als_verduennt": true
+ },
+ "urteil": {
+  "art": "offen",
+  "bestanden": false,
+  "text": "offen"
+ },
+ "kennzahlen": {
+  "trend": {
+   "ertrag_jahr": 0.08287282530089501,
+   "schwankung_jahr": 0.08984762935520883,
+   "sharpe": 0.744513270737704,
+   "rueckgang": -0.1394136873825359,
+   "kosten_jahr": 0.002257013485437176,
+   "anteil": 0.7319277108433735
+  },
+  "halten": {
+   "ertrag_jahr": 0.10537304992049079,
+   "schwankung_jahr": 0.15384855061474378,
+   "sharpe": 0.6227058105893347,
+   "rueckgang": -0.4957648831500423,
+   "kosten_jahr": 0.00041143489710983587,
+   "anteil": 1.0
+  },
+  "verduennt": {
+   "ertrag_jahr": 0.08350327097449539,
+   "schwankung_jahr": 0.11258384120633265,
+   "sharpe": 0.6225729050402331,
+   "rueckgang": -0.3851297569214791,
+   "kosten_jahr": 0.00031626039829291716,
+   "anteil": 0.7319277108433735
+  }
+ },
+ "abschnitte": [
+  {
+   "abschnitt": "2006 bis 2009",
+   "monate": 48,
+   "sharpe_unterschied": 0.8154335885307669
+  },
+  {
+   "abschnitt": "2010 bis 2019",
+   "monate": 120,
+   "sharpe_unterschied": -0.08761871952109168
+  },
+  {
+   "abschnitt": "2020 bis 2026",
+   "monate": 81,
+   "sharpe_unterschied": -0.09992175779872248
+  }
+ ],
+ "lauf_id": "S261125-163954-0eeb",
+ "lauf_art": "holdout_neue_frage",
+ "kuenstlich": false,
+ "herkunft": {
+  "branchen": {
+   "abruf_utc": "2026-11-25T15:24:36Z",
+   "sha256": "78ff32de9b3b308c96beb48a5f6f8ae06209495ef63ee6efa274d6bdbb491b86",
+   "datei": "french/branchen/20261125T152436Z.zip.gz",
+   "adresse": "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/12_Industry_Portfolios_CSV.zip"
+  },
+  "faktoren": {
+   "abruf_utc": "2026-11-25T15:24:37Z",
+   "sha256": "b03d39e4bb253dda0f14893db3b78e64b40b8d6549a0fc0fd4111dae84c98618",
+   "datei": "french/faktoren/20261125T152437Z.zip.gz",
+   "adresse": "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/F-F_Research_Data_Factors_CSV.zip"
+  }
+ },
+ "zaehlt": "ja, das ist der erste vollständige Lauf",
+ "code_studie": "50fc2f18114a6366",
+ "datenstand": "7159e4f4fbb5dd16",
+ "datei": "C:\\Users\\HP\\Documents\\trading_ki\\referenz\\ergebnisse\\trend_S261125-163954-0eeb.md"
+}

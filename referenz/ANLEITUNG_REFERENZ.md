@@ -166,3 +166,31 @@ Holdout.
 **Zurücknehmen:** `referenz/laender_studie.py` und `referenz/test_laender_studie.py` löschen. Sonst hängt
 nichts davon ab. Solange die Studie zählt, darf `branchen_studie.py` nicht geändert werden, weil ihr
 Fingerabdruck zum Code der Länder-Studie gehört.
+
+## Trendfilter allein auf den Branchen ab 2006
+
+In beiden Studien kam der Vorsprung vor allem vom Trendfilter, aber das war nur eine Nebenzahl. Diese Studie
+macht daraus eine eigene Frage und prüft sie auf den Monaten, die bisher verschlossen waren: Januar 2006 bis
+September 2026. Awa hat am 25.11.2026 entschieden, den Holdout der Branchen-Studie dafür zu öffnen. Er ist
+danach verbraucht.
+
+| Datei | Aufgabe |
+|---|---|
+| `trend_studie.py` | Liest Branchen und Zins aus dem Archiv, prüft sie, rechnet und schreibt den Bericht. Regel, Simulation, Kosten und Bootstrap kommen unverändert aus `branchen_studie.py`. |
+| `test_trend_studie.py` | 12 Tests mit künstlichen Daten in einem Ordner auf Zeit. |
+
+```
+python -m referenz.trend_studie --demo     Probelauf mit künstlichen Daten, zählt nie
+python -m referenz.trend_studie            der Lauf, der zählt
+```
+
+**Zwei Vergleiche:** Halten (alle zwölf zu gleichen Teilen) und verdünntes Halten (dauerhaft so viel
+investiert, wie der Trendfilter im Mittel investiert war, der Rest im Zins). Der zweite zeigt, ob der Filter
+den Zeitpunkt trifft oder nur weniger investiert ist.
+
+**Die drei Urteile:** „bestätigt“ (Sharpe-Unterschied gegen Halten über null mit p unter 0,05, hält doppelte
+Kosten aus, größter Rückgang kleiner als beim verdünnten Halten), „offen“ (Unterschied über null, aber nicht
+alle Bedingungen), „nicht bestätigt“ (Unterschied null oder negativ).
+
+**Zurücknehmen:** `referenz/trend_studie.py` und `referenz/test_trend_studie.py` löschen. Ein gelaufener Lauf
+lässt sich nicht zurücknehmen: Die Monate ab 2006 sind dann gesehen.
