@@ -121,3 +121,20 @@ hat, ob Code und Abruf noch dieselben sind und ob die Tür schon einmal offen wa
 
 **Zurücknehmen:** Die Studie ändert keine andere Datei. Wer sie nicht mehr will, löscht `referenz/branchen_studie.py`
 und `referenz/test_branchen_studie.py`. Der Abendlauf merkt davon nichts.
+
+## Datencheck für die Wiederholung auf Ländern (Schritt 0)
+
+Bevor dieselbe Regel auf Länderindizes geprüft wird, schaut ein kleines Programm nach, welche Dateien es bei
+Kenneth French gibt und wie sie aufgebaut sind. Es rechnet keine Renditen.
+
+```
+python -m referenz.laender_datencheck --demo
+python -m referenz.laender_datencheck
+```
+
+Der erste Befehl zeigt mit künstlichen Daten, wie der Bericht aussieht. Der zweite liest das Verzeichnis der
+Datenbibliothek, lädt die vermutete Länderdatei ins Archiv und schreibt `referenz/ergebnisse/laender_datencheck.md`.
+Mit `--datei NAME.zip` lässt sich eine weitere Datei aus dem Verzeichnis laden.
+
+Zurücknehmen: Die beiden Dateien `referenz/laender_datencheck.py` und `referenz/test_laender_datencheck.py`
+löschen. Sonst hängt nichts davon ab.

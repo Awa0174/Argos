@@ -592,3 +592,19 @@ Lieferplan-Pilot in `unternehmen/`. Die Oberfläche zeigt gespeicherte Analysen 
 **Zu beobachten:** `auftragsbuch.py` wertet jede Brokerantwort außer „Erfolg“ als unklaren Stand. Das ist
 sicher, kann aber einen Kauf blockieren, wenn MT5 bei leerem Konto einen anderen Code meldet. Im
 Abendbericht auf „Positionsstand unklar“ achten.
+
+## Wiederholung auf Ländern: Schritt 0, Datencheck (25.11.2026)
+
+**Entschieden (Awa, 25.11.2026):** Dieselbe Regel wird unverändert auf Länderindizes von Kenneth French
+wiederholt. Grenze für „bestätigt“ ist p unter 0,05, weil es ein einzelner vorab festgelegter Test ist. Das
+Urteil der Branchen-Studie bleibt „widerlegt“.
+
+**Gebaut:** `referenz/laender_datencheck.py` liest das Verzeichnis der Datenbibliothek, lädt die Länderdatei
+ins Archiv und beschreibt nur ihren Aufbau: Dateien, Zeilen, erster und letzter Monat, Lücken, Spaltenzahl,
+Kopfzeilen. Keine Renditen, keine Regel.
+
+**Getestet:** 8 Tests mit künstlichen Daten. Der Name der echten Datei ist eine Vermutung, deshalb liest das
+Programm zuerst das Verzeichnis und meldet sauber, wenn die Datei fehlt.
+
+**Offen:** Awa startet den Datencheck auf dem Laptop. Danach kommen Eintrag in `HYPOTHESEN.md` mit
+Holdout-Datum (Awas Ja nötig) und der eine Lauf, der zählt.
