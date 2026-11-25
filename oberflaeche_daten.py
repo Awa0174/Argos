@@ -36,7 +36,8 @@ ORDNER = Path(__file__).parent
 ZIELE = [ORDNER / "oberflaeche" / "public" / "daten.json",     # fuer "npm run dev"
          ORDNER / "oberflaeche" / "fertig" / "daten.json"]     # fuer oberflaeche_starten.py
 TESTDATEIEN = ["test_risiko", "test_validierung", "test_paper_trading", "test_signale", "test_makro"]
-BERICHTE = ["validierung_bericht.txt", "signale_bericht.txt", "makro_bericht.txt", "risiko_protokoll.txt"]
+BERICHTE = ["abendbericht.txt", "regeln_bericht.txt", "validierung_bericht.txt", "signale_bericht.txt", "makro_bericht.txt", "risiko_protokoll.txt",
+            "unternehmen/lieferplan_bericht.txt"]
 MAX_PUNKTE = 600            # so viele Punkte je Linie reichen fuer ein scharfes Diagramm
 
 
@@ -308,11 +309,29 @@ def abschnitt_paper() -> dict:
 def abschnitt_berichte() -> list[dict]:
     """Die Text-Berichte der Startskripte, so wie sie sind (falls schon einmal erzeugt)."""
     liste = []
-    for name in BERICHTE:
+    studien = sorted((p for ordner in ("referenz", "ereignisse")
+                      for p in (ORDNER / ordner / "ergebnisse").glob("*.md") if "demo" not in p.stem),
+                     key=lambda p: p.stat().st_mtime, reverse=True)
+    for name in [*BERICHTE, *(str(p.relative_to(ORDNER)) for p in studien)]:
         datei = ORDNER / name
         if datei.exists():
             liste.append({"datei": name, "geaendert": dt.datetime.fromtimestamp(datei.stat().st_mtime)
                           .strftime("%Y-%m-%d %H:%M"), "text": datei.read_text(encoding="utf-8")[-60_000:]})
+    pilot = ORDNER / "unternehmen" / "zulieferer_pilot.json"
+    if pilot.exists():
+        daten = json.loads(pilot.read_text(encoding="utf-8"))
+        text = ["Umsatzwachstum zum Vorjahr im ersten vollen Zuliefererquartal nach der Kundenmeldung.",
+                "Eine Kürzung bedeutet mindestens 10 % weniger Kundeninvestitionen als im Vorjahresquartal.",
+                "Explorativer Vergleich vor Juli 2022 mit einem Firmenpaar je Branche."]
+        for branche, paar in daten.items():
+            text.append(f"\n{branche}: {paar['kunde']} / {paar['zulieferer']}")
+            for gruppe, werte in paar.get("gruppen", {}).items():
+                if werte["anzahl"]:
+                    bezeichnung = {"kuerzung": "Mit Kürzung", "vergleich": "Vergleichsquartale"}[gruppe]
+                    median = f"{werte['median'] * 100:+.1f}".replace(".", ",")
+                    text.append(f"{bezeichnung} · {werte['anzahl']} Quartale · Median {median} %")
+        liste.append({"datei": "Zuliefererstudie", "geaendert": dt.datetime.fromtimestamp(pilot.stat().st_mtime)
+                      .strftime("%Y-%m-%d %H:%M"), "text": "\n".join(text)})
     return liste
 
 
@@ -354,7 +373,8 @@ def schreiben(ergebnis: dict) -> list[Path]:
     geschrieben = []
     for ziel in ZIELE:
         if ziel.parent.exists():
-            ziel.write_text(text, encoding="utf-8")
+            from validierung import schreibe_sicher
+            schreibe_sicher(ziel, text)
             geschrieben.append(ziel)
     return geschrieben
 
