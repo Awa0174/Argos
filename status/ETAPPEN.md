@@ -640,3 +640,19 @@ angepasst.
 
 **Offen:** Awa entscheidet, wie es weitergeht. Keine neue Rechnung auf denselben Daten.
 
+
+## Trendfilter allein: Eintrag und Programm (25.11.2026)
+
+**Entschieden (Awa, 25.11.2026, per Karte):** „A: Branchen ab 2006 öffnen“. Der Holdout der Branchen-Studie
+wird für die neue Frage „Trendfilter allein“ geöffnet und ist danach verbraucht. Die Holdout-Prüfung der
+Kombination entfällt endgültig. Der Holdout der Länder ab 2016 bleibt zu.
+
+**Gebaut:** Eintrag „Studie: Trendfilter allein auf den Branchen ab 2006“ in `HYPOTHESEN.md` (eigener Commit
+vor dem Code). `referenz/trend_studie.py` rechnet die Zeile „nur Trendfilter“ unverändert von Januar 2006 bis
+September 2026 (249 Monate), gegen Halten und gegen verdünntes Halten.
+
+**Getestet:** 12 Tests mit künstlichen Daten. An den echten Dateien wurde nur geprüft, dass sie bis September
+2026 reichen und keine Lücken haben. Es wurde keine Rendite daraus gerechnet.
+
+**Offen:** Awa startet den Lauf auf dem Laptop. Die Studie erkennt einen Vorsprung von +0,14 nur in etwa
+einem Drittel der Fälle, „offen“ ist das wahrscheinlichste Urteil.
