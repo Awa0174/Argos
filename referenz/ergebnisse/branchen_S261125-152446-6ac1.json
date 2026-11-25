@@ -1,0 +1,153 @@
+{
+ "fenster": {
+  "von": "1927-07",
+  "bis": "2005-12",
+  "monate": 942
+ },
+ "haupt": {
+  "unterschied": 0.17009246507501086,
+  "p": 0.0214,
+  "sharpe_a": 0.6104157015061865,
+  "sharpe_b": 0.44032323643117566
+ },
+ "doppelte_kosten": 0.1353309759525802,
+ "abschnitte": {
+  "gesamt": 46.22902301297252,
+  "zeilen": [
+   {
+    "abschnitt": "1927 bis 1929",
+    "monate": 30,
+    "summe": 11.386466435621228,
+    "anteil": 0.24630558237032232,
+    "sharpe_unterschied": 0.45501037594842664
+   },
+   {
+    "abschnitt": "1930er",
+    "monate": 120,
+    "summe": -4.186950582711361,
+    "anteil": -0.0905697397398263,
+    "sharpe_unterschied": -0.0006197607124734383
+   },
+   {
+    "abschnitt": "1940er",
+    "monate": 120,
+    "summe": 4.101575639148523,
+    "anteil": 0.08872295739405012,
+    "sharpe_unterschied": -0.007698766165635473
+   },
+   {
+    "abschnitt": "1950er",
+    "monate": 120,
+    "summe": 11.937050837126563,
+    "anteil": 0.2582155117960606,
+    "sharpe_unterschied": 0.015473686102586814
+   },
+   {
+    "abschnitt": "1960er",
+    "monate": 120,
+    "summe": 8.530246636385527,
+    "anteil": 0.18452145601242362,
+    "sharpe_unterschied": 0.2801517320507433
+   },
+   {
+    "abschnitt": "1970er",
+    "monate": 120,
+    "summe": 0.9543368250350455,
+    "anteil": 0.020643672801980803,
+    "sharpe_unterschied": 0.04108537847399803
+   },
+   {
+    "abschnitt": "1980er",
+    "monate": 120,
+    "summe": 0.41850446942519626,
+    "anteil": 0.009052851264188689,
+    "sharpe_unterschied": -0.11163227987218571
+   },
+   {
+    "abschnitt": "1990er",
+    "monate": 120,
+    "summe": 9.773730250408322,
+    "anteil": 0.21141978812023943,
+    "sharpe_unterschied": 0.08647107128617482
+   },
+   {
+    "abschnitt": "2000 bis 2005",
+    "monate": 72,
+    "summe": 3.3140625025334782,
+    "anteil": 0.07168791998056082,
+    "sharpe_unterschied": 0.2114054891006169
+   }
+  ],
+  "groesster": "1950er",
+  "groesster_anteil": 0.2582155117960606,
+  "erfuellt": true
+ },
+ "bedingungen": {
+  "1_unterschied_belegt": false,
+  "2_doppelte_kosten": true,
+  "3_kein_abschnitt_ueber_haelfte": true
+ },
+ "urteil": {
+  "bestanden": false,
+  "text": "widerlegt"
+ },
+ "kennzahlen": {
+  "kombination": {
+   "ertrag_jahr": 0.12330879579172382,
+   "schwankung_jahr": 0.14967569161956423,
+   "sharpe": 0.6104157015061865,
+   "rueckgang": -0.6527837478529808,
+   "kosten_jahr": 0.005459604773134556,
+   "anteil": 0.7998938428874734
+  },
+  "halten": {
+   "ertrag_jahr": 0.10756325771106368,
+   "schwankung_jahr": 0.19047233974994845,
+   "sharpe": 0.44032323643117566,
+   "rueckgang": -0.8345698450670742,
+   "kosten_jahr": 0.0003361085644284928,
+   "anteil": 1.0
+  },
+  "momentum": {
+   "ertrag_jahr": 0.12947071344278682,
+   "schwankung_jahr": 0.1877183473744689,
+   "sharpe": 0.550402428376164,
+   "rueckgang": -0.7538744718061348,
+   "kosten_jahr": 0.005576471464525188,
+   "anteil": 1.0
+  },
+  "trend": {
+   "ertrag_jahr": 0.10174970781569681,
+   "schwankung_jahr": 0.11569081056196175,
+   "sharpe": 0.5822077303951559,
+   "rueckgang": -0.5083452947672064,
+   "kosten_jahr": 0.002072909761401474,
+   "anteil": 0.6894019815994338
+  }
+ },
+ "neben_sharpe_unterschied": {
+  "momentum": 0.11007919194498839,
+  "trend": 0.14188449396398028
+ },
+ "lauf_id": "S261125-152446-6ac1",
+ "lauf_art": "stufe1",
+ "kuenstlich": false,
+ "herkunft": {
+  "branchen": {
+   "abruf_utc": "2026-11-25T15:24:36Z",
+   "sha256": "78ff32de9b3b308c96beb48a5f6f8ae06209495ef63ee6efa274d6bdbb491b86",
+   "datei": "french/branchen/20261125T152436Z.zip.gz",
+   "adresse": "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/12_Industry_Portfolios_CSV.zip"
+  },
+  "faktoren": {
+   "abruf_utc": "2026-11-25T15:24:37Z",
+   "sha256": "b03d39e4bb253dda0f14893db3b78e64b40b8d6549a0fc0fd4111dae84c98618",
+   "datei": "french/faktoren/20261125T152437Z.zip.gz",
+   "adresse": "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/F-F_Research_Data_Factors_CSV.zip"
+  }
+ },
+ "zaehlt": "ja, das ist der erste vollständige Lauf",
+ "code_studie": "13851ac198f03e58",
+ "datenstand": "8f3f8da0bd506933",
+ "datei": "C:\\Users\\HP\\Documents\\trading_ki\\referenz\\ergebnisse\\branchen_S261125-152446-6ac1.md"
+}
