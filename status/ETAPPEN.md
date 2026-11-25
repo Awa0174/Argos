@@ -692,3 +692,17 @@ Rechnung auf diesen Daten.
 **Offen bei Awa:** MT5 lehnte die Probeorder am 24.11. mit „Trade disabled“ ab. Es fehlt der Blick in die
 Spezifikation von US500 und XAUUSD (Zeile „Handel“). Danach der erste echte Lauf und die Entscheidung zum
 Fehlerzähler.
+
+## Neue Richtung: eine Nische prüfen (25.11.2026)
+
+Nach drei Studien ohne Beleg hat Awa am 25.11.2026 entschieden: Argos prüft eine Nische, in der große Fonds
+kaum handeln können. Gewählt ist die Frage, ob gehäufte Käufe von Vorständen und Direktoren kleiner Firmen
+(SEC Form 4, Code P) einen Vorteil nach Kosten bringen.
+
+**Schritt 0, Datencheck:** `python -m unternehmen.insider_datencheck` zählt Kaufgruppen pro Jahr aus den
+Vierteljahres-Datensätzen der SEC und prüft an einer festen Stichprobe, ob Alpaca Tageskurse liefert, auch für
+Firmen, die es heute nicht mehr gibt. Das Programm rechnet keine Renditen und liest keine Kurse nach dem
+Meldetag (15 Tests). Bericht: `unternehmen/ergebnisse/insider_datencheck.md`.
+
+**Danach:** Erst wenn der Check zeigt, dass Daten und Fallzahl reichen, kommt der Eintrag in `HYPOTHESEN.md`
+(Regel, Fenster, Kosten, Holdout), dann das Programm, dann ein Lauf. Bezahlte Daten nur mit Awas Ja.
