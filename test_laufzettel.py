@@ -69,6 +69,26 @@ class TestArchiv(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_auftauen_warnt_nicht_und_uebersteht_den_wegfall_der_angabe(self):
+        """pandas 3.1 warnt, dass float_precision wegfaellt. Die Warnung bleibt stumm, und ohne die Angabe
+        (spaeteres pandas) wird trotzdem gelesen."""
+        import warnings
+        a = kurse(tage=300, seed=3)
+        eintrag = lz.einfrieren({"SPY": a}, self.archiv)["SPY"]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            pd.testing.assert_frame_equal(lz.auftauen("SPY", eintrag, self.archiv), a, check_exact=True,
+                                          check_freq=False)
+        echt = pd.read_csv
+
+        def ohne_angabe(*args, **kwargs):
+            if "float_precision" in kwargs:
+                raise TypeError("read_csv() got an unexpected keyword argument 'float_precision'")
+            return echt(*args, float_precision="round_trip", **kwargs)     # so genau liest pandas dann von selbst
+        with mock.patch.object(lz.pd, "read_csv", ohne_angabe):
+            pd.testing.assert_frame_equal(lz.auftauen("SPY", eintrag, self.archiv), a, check_exact=True,
+                                          check_freq=False)
+
     def test_einfrieren_und_auftauen_liefert_genau_dieselbe_tabelle(self):
         """Der Kern: Eine Nachrechnung mit eingefrorenen Kursen ist nur dann dieselbe Rechnung, wenn jede Zahl
         bis zur letzten Stelle zurueckkommt."""
