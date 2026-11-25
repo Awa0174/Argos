@@ -405,6 +405,88 @@ Fingerabdruck). Ein erster Lauf drei Minuten vorher brach ohne Ergebnis ab und e
 - Im Chart überlagern sich die Beschriftungen am rechten Rand, wenn zwei Körbe fast gleich enden. Nur Optik. Eine
   Änderung am Code der Studie wäre für spätere Läufe eine neue Fassung.
 - Die Tests der Studie brauchen auf dem Laptop etwa drei Minuten, in der Cloud etwa 40 Sekunden.
+ 
+## Argos Intraday · Etappe 1 (25.11.2026)
+
+- Lesender MT5-Datencheck für M1, M5, M30, Sitzungsabdeckung und vier Quote-Fenster. Preisabruf setzt eine bestätigte Regelregistrierung in HYPOTHESEN.md voraus. Die angefragten Datumsgrenzen werden vor dem Verbindungsaufbau und im Datencheck geprüft.
+- MT5-Randdatumsabfrage vom Laptop am 25.11.2026. Die ältesten sichtbaren Kerzen beginnen in New Yorker Zeit am 13.08.2026 (M1), 29.04.2025 (M5) und 02.04.2018 (M30). Alle drei Abfragen lieferten 100.000 Kerzen. Der Holdout ist daher wie vereinbart ab 01.01.2025 festgeschrieben. Preis- und Tickabdeckung im Entwicklungsfenster stehen noch aus.
+- Der vorläufige Replay-Kern verarbeitet künstliche Quotes, erfasst Ausfälle und berechnet Cash-, Long- und handelszahlgleiche Vergleiche. Sieben gezielte Tests prüfen die Attrappe, die Zeitsperre und den Simulationskern.
+- Offen sind die historische Tickabdeckung, die Brokerkosten, die wirtschaftliche Bestehensgrenze, der Replay-Laufzettel und die Einbindung in das Dashboard. Schattenbetrieb, KI und Demo-Ausführung folgen nach den vorgesehenen Prüfungen.
+
+Für den nächsten Schritt im Projektordner bei geöffnetem MT5 ausführen:
+
+```powershell
+.\.venv\Scripts\python.exe -m intraday.datencheck_mt5
+```
+
+**Ergebnis der historischen Stichprobe (25.11.2026):** M30 ist in 1246 von 1258 US-Sitzungen vollständig. Für M1 und M5 lieferte das Terminal im Entwicklungsfenster keine Kerzen. Alle vier Tickfenster waren an 177 von 180 vorab über die Monate verteilten regulären Sitzungen brauchbar. Das sind 98,3 % der Stichprobe. Der Broker-Handelsmodus ist gesperrt. Der Bericht liegt unter `intraday/ergebnisse/datencheck_20261125T000838Z.md`.
+
+**Vollprüfung (25.11.2026):** Alle vier Fenster lagen an 1233 von 1249 regulären Sitzungen vor. Je Jahr waren es 243/251 (2020), 251/251 (2021), 247/250 (2022), 247/248 (2023) und 245/249 (2024). Es fehlen fünf Ausstiegsfenster, bei denen ein Replay prüfen muss, ob ein Einstieg vorlag. Der Median-Spreads beträgt an Einstieg und Ausstieg jeweils 0,51 Basispunkte. Bericht `intraday/ergebnisse/datencheck_20261125T001539Z.md`, archivierter Tick-SHA-256 `d13879bcb189589b79006167d8ac71daf54dfc4d2d54f4829de136e84e93afd3`. Bis hierhin wurden keine Strategierenditen berechnet. Die nächste Etappe ist die Festschreibung der Kostenannahmen und Entscheidungskriterien vor dem Replay.
+
+## Argos Intraday · US500-Replay v1 (25.11.2026)
+
+Entwicklungslauf `S261125-002113-0ca0`, 2020–2024. 1233 von 1249 regulären Sitzungen ausgewertet, 677 abgeschlossene Strategietrades. Zwei Ausstiege fehlten nach einem möglichen Einstieg der täglichen Long-Referenz. Die Daten- und Stichprobengrenzen waren erfüllt.
+
+Momentum erzielte netto −1,70 bp je auswertbarer Sitzung beziehungsweise −3,10 bp je Trade. Täglich Long lag bei −2,33 bp, die handelszahlgleiche Zufallsreferenz bei −1,25 bp. Der Vorteil gegen täglich Long betrug +0,63 bp mit 95-%-Block-Bootstrap-Intervall [−0,67; +1,79] bp. Unter doppelten Kosten lag Momentum bei −3,22 bp je Sitzung. Urteil: auf den Entwicklungsdaten nicht bestanden. Der Holdout bleibt geschlossen. Tagesprotokoll, Ergebnis und Laufzettel liegen in `intraday/ergebnisse/`.
+
+## Argos Intraday · US500 mit spätem Signal (25.11.2026)
+
+Die neue Fassung ist vor dem Abruf registriert. Sie misst den Mittelkurs strikt vor 15:30 New Yorker Zeit. Einstieg, Ausstieg, Kosten, Zeitraum und Entscheidungsschwellen entsprechen v1. Das neue Zeitfenster wird für alle regulären Sitzungen aus 2020–2024 separat abgefragt und unveränderlich archiviert. Beide Datenabdrücke gehen in den Laufzettel ein. Neun gezielte Tests bestanden. Im Ausführungskontext der Entwicklungsumgebung war kein MT5-Terminal sichtbar. Der neue Abruf und das Ergebnis stehen aus.
+
+Am Laptop mit geöffnetem Terminal im Projektordner ausführen:
+
+```powershell
+.\.venv\Scripts\python.exe -m intraday.replay_starten --spaet --mt5-abrufen
+```
+
+**Ergebnis:** Lauf `S261125-011320-b9a4` abgeschlossen. Der Zusatzabruf enthielt an 1246 Sitzungen einen gültigen Signalquote, ohne Abruffehler. 1237 von 1249 regulären Sitzungen waren paarweise auswertbar, mit 683 abgeschlossenen Strategietrades. Netto −1,51 bp je Sitzung (−2,73 bp je Trade), täglich Long −2,53 bp, Zufallsreferenz −1,45 bp. Der Vorteil gegen täglich Long lag bei +1,02 bp, 95-%-Intervall [−0,18; +2,17] bp. Unter doppelten Kosten lag die Regel bei −3,03 bp je Sitzung. Urteil: auf den Entwicklungsdaten nicht bestanden. Der Holdout ab 2025 bleibt geschlossen. Damit ist die Untersuchung der beiden Schlussphasenregeln für US500 abgeschlossen.
+
+## Argos Intraday · Daten für ungewöhnlich aktive Einzelaktien (25.11.2026)
+
+Die im US500-Bericht gespeicherte MT5-Liste umfasst 13.226 Symbole. AAPL, MSFT, NVDA, TSLA, AMD und PLTR sind enthalten. Die historischen Kürzel TWTR, ATVI, SIVB, FRC, SAVE und BBBY fehlen in dieser Liste. Für einen breit angelegten Aktientest brauchen wir das je Sitzung gültige Universum. Eine aktuelle Terminal-Liste reicht dafür nicht.
+
+Die lesende Stichprobe `python -m intraday.aktien_datencheck_mt5` meldet M1/M5-Randdaten, Minutenabdeckung, befülltes Stückvolumen und Quote-Verfügbarkeit für fest gewählte Titel und Tage. Zehn gezielte Tests bestanden. Der Terminalprozess war aus der Entwicklungsumgebung nicht sichtbar. Die Stichprobe mit echten Terminalsitzungen steht aus.
+
+Alternativquelle für einen kleinen historischen Probelauf ist Alpaca mit explizitem SIP-Feed und historischer Abfrage. In der Umgebung ist kein Zugang eingerichtet. Für das historische Universum kommt Massive All Tickers mit Datum infrage. Der Gratisplan reicht nach Anbieterangaben zwei Jahre zurück. NBBO-Quotes sind bei Massive separat tarifgebunden. Anbieterzugang und Historiengrenzen vor einer Studienfreigabe mit einer festen Stichprobe prüfen. Es wurden keine Einzelaktienrenditen gerechnet.
+
+**MT5-Stichprobe abgeschlossen:** In den 18 Kombinationen aus sechs aktuell sichtbaren Aktien und drei festgelegten Tagen in 2022–2024 lieferte MT5 keine M1-Balken und keine Quotes in den Ausführungsfenstern. Die Randabfrage zeigt M1 erst ab November 2025 und M5 seit Oktober 2021. Historisches M5-Stückvolumen wurde nicht geprüft. M5 allein kann die fehlenden Ausführungsquotes nicht ersetzen. Bericht: `intraday/ergebnisse/aktien_datencheck_mt5.md`. Nächste Quellenprobe: historische SIP-Minutenbalken und Quotes für dieselben Stichprobentage und zusätzlich einen damals börsennotierten, inzwischen delisteten Kontrolltitel. Dafür fehlt ein Alpaca-Datenzugang.
+
+Die lesende Alpaca-Probe ist als `python -m intraday.aktien_datencheck_alpaca` vorbereitet. Sie prüft die 18 bisherigen Aktie-Tag-Kombinationen und TWTR am 15.02.2022 über den historischen SIP-Feed. Selektiert wird jeweils das am Datum gültige Kürzel. Der Bericht enthält nur Abdeckung und Verfügbarkeit. Die künstliche Prüfung deckte 19 Fälle, 57 Abfragen und API-Paginierung ab. Die echte Abfrage wartet auf lokal hinterlegte Zugangsdaten. Die API-Schlüssel werden über `schluessel.env` geladen.
+
+**Echte Alpaca-SIP-Probe abgeschlossen:** Alle 19 Aktie-Tag-Kombinationen lieferten 390/390 Minutenbalken, positives Stückvolumen in den ersten fünf Minuten und gültige Bid-/Ask-Quotes in beiden Ausführungsfenstern. Der Kontrollfall TWTR am 15.02.2022 war vollständig. Bericht: `intraday/ergebnisse/aktien_datencheck_alpaca.md`. Der Zugang liefert die für den Test benötigten Datenarten. Ein stichtagsbezogenes Aktienuniversum für den breiten Versuch steht noch aus. Es wurden keine Strategierenditen berechnet.
+
+**Historische Listenprobe:** `python -m intraday.aktienuniversum_sec` extrahiert die US-Stammaktienpositionen aus drei bereits vor dem jeweiligen Stichtag veröffentlichten SPY-Fondsberichten. Für 15.02.2022, 15.02.2023 und 15.02.2024 ergeben sich 479, 479 und 476 eindeutige CUSIPs. Die Listen enthalten die im Bericht gemeldeten Positionen. Sie bilden ein historisches Large-Cap-Universum für eine mögliche Vorstudie ab. Das tagesgenaue Universum aller gelisteten US-Aktien steht weiterhin aus.
+
+Die CSV `intraday/ergebnisse/aktienuniversum_sec.csv` hält Bestandsdatum, Veröffentlichungsdatum, CUSIP/ISIN, EDGAR-Meldung und SHA-256 fest. Die ursprünglichen SPY-Meldungen enthalten in diesen Zeilen keine Ticker. Ein OpenFIGI-Gegencheck lieferte für Twitter und Activision die gesuchten Kürzel, für SVB und First Republic hingegen die späteren OTC-Kürzel SIVBQ und FRCB. Historische Ticker müssen für einen Replay deshalb datiert zugeordnet werden. Die drei angefragten FINRA-Tagesdateien antworteten mit HTTP 403. Ein kostenpflichtiger Datenzugang wurde nicht eingerichtet. Die Quellenprüfung berechnete keine Renditen.
+
+Die CSV wurde auf 1.434 eindeutige Stichtag-CUSIP-Paare und Veröffentlichung vor dem jeweiligen Stichtag geprüft. Twitter steht in beiden älteren Fondslisten. Am zweiten Prüftag, dem 15.02.2023, war TWTR bereits vom Handel ausgesetzt (NYSE-Meldung https://www.sec.gov/Archives/edgar/data/876661/000087666122000890/ruleprovisionnotice.htm). Eine Fondsposition zählt deshalb als Kandidat. Die Börsenhandelbarkeit am konkreten Handelstag wird gesondert belegt.
+
+**Large-Cap-Pilotgruppe festgelegt und geprüft:** Die 24 US-Stammaktienpositionen mit höchstem gemeldetem USD-Bestandswert aus dem SPY-Bericht zum 30.09.2021, veröffentlicht am 26.11.2021. Die Gruppe bleibt für die drei Prüftage fest und enthält 24 Aktienklassen, davon zwei Alphabet-Klassen. Alle 24 CUSIPs sind in allen drei SEC-Kandidatenlisten enthalten. Die Tickerzuordnung wurde über OpenFIGI geprüft. Bei Meta wird die veröffentlichte Umstellung FB → META ab 09.06.2022 berücksichtigt. Für Exxon wird das historisch belegte XOM und für Johnson & Johnson JNJ benutzt. Berkshire Klasse B liefert bei Alpaca unter BRK.B Daten.
+
+Alpaca-SIP-Probe `intraday/ergebnisse/aktienpilot_alpaca.csv`: 72 Pilotfälle und 6 Kontrollen. In allen 72 Pilotfällen war das Stückvolumen in den ersten fünf Minuten positiv und es gab einen gültigen Quote ab 09:35 und ab 15:59. 63 von 72 Fällen enthielten alle 390 Minutenbalken. Bei TWTR, SIVB und FRC gab es am Kontrolltag vor dem jeweiligen Ende des regulären Börsenhandels Balken und Quotes und am Kontrolltag danach weder Balken noch Quotes zum ursprünglichen Börsenkürzel. Die Drei-Tage-Probe prüft die Anschlussfähigkeit der Daten. Die vollständige Zeitreihe, tatsächlich ausgelöste Ausbruchsfenster und der Aktien-Holdout sind noch offen. Es wurden keine Strategierenditen berechnet.
+
+## Argos Intraday · Eröffnungsausbruch mit relativem Volumen (25.11.2026)
+
+- Hypothese, 24er-Universum, Kosten, Zufallsreferenz, Stichprobengrenzen und getrennte Zeiträume in HYPOTHESEN.md festgeschrieben. Vorlauf ab 29.11.2021, Entwicklung 2022–2024, Aktien-Holdout ab 01.01.2025.
+- Signalkern und sitzungsweiser Replay auf künstlichen Daten. Maximal vier gleich große Slots, 20-Sitzungs-Volumenreferenz, 35 Sekunden modellierte Balkenverzögerung. Fehlende Daten und Ausstiegsquotes werden gesondert erfasst. 17 gezielte Tests bestanden.
+- Lesender Mehrsymbolabruf archiviert rohe SIP-M1-Balken mit historischen Kürzeln und Prüfsumme. Probe 15.02.2022: 24 Aktien, 2.158 von 2.160 erwarteten Balken im Morgenfenster, 23 vollständige Fenster. Wiederholung nutzte den lokalen Cache. CLI und Archivleser wiesen eine Anfrage in den Holdout ab.
+- Der Probearbeitsschritt berechnete keine echten Strategierenditen. Der historische Entwicklungslauf wurde anschließend mit den unveränderten Kriterien gestartet.
+
+**Entwicklungslauf `S261125-023737-1dbd`:** 771 archivierte reguläre Balkentage einschließlich Vorlauf, fünf abgeglichene Split-Ereignisse auf Aktienklassenebene und 2.334 verfügbare, per SHA-256 dokumentierte Quote-Fenster. 683 von 747 regulären Entwicklungssitzungen (91,43 %) gingen in den gepaarten Vergleich ein. 50 Sitzungen verfehlten die Mindestzahl von 20 gültigen Aktien beim Öffnungsvolumen oder seinem Vorlauf. Bei 14 Sitzungen waren ausgewählte Signale oder Ausstiege nicht vollständig. Datendiagnose: 44 der 50 Sitzungen hätten die Mindestzahl auch ohne Split-Neustart verfehlt. Bei BRK.B und PG fehlte mindestens eine der fünf erforderlichen Öffnungsminuten oder ihr positives Volumen an 77 beziehungsweise 34 Entwicklungstagen.
+
+Der Volumenfilter erzielte −1,50 bp je Sitzung und −7,12 bp je Trade über 574 Trades. Die Referenz erzielte −2,82 bp je Sitzung bei 629 Trades. Die gepaarte Differenz betrug +1,32 bp je Sitzung mit einem 95-%-Block-Bootstrap-Intervall von −2,27 bis +4,30 bp. Mittelkurs vor modellierten Ausführungskosten −1,72 bp je Strategietrade. Kostenstress −2,63 bp für die Strategie je Sitzung. Formales Urteil: offen wegen Abdeckung unter 95 %. Der beobachtete Nettoertrag auf vollständigen Paaren genügt auch wirtschaftlich nicht. Der Aktien-Holdout ab 2025 bleibt geschlossen.
+
+Die Auswertung in `intraday/ergebnisse/aktien_orb_S261125-023737-1dbd.json`, das Tagesprotokoll und der Laufzettel wurden abgeglichen. 22 gezielte Intraday-Tests bestanden. Keine Orders.
+
+## Argos Intraday · Datenprüfung für vorbörsliche Quartalszahlen (25.11.2026)
+
+Das SEC-Register für das feste Universum aus 24 Aktienklassen und 23 Emittenten enthält für 2022–2024 insgesamt 310 Meldungskandidaten. Bei 134 war die EDGAR-Annahme vor 09:25 Uhr New Yorker Zeit. Die Annahmezeit stimmte in allen 134 Fällen mit dem jeweiligen SEC-Filing-Index überein. Nach Prüfung auf gleiches Berichtsdatum, Hinweise auf veröffentlichte Quartalszahlen im Originaltext und Deduplizierung blieben 116 Aktie-Tag-Fälle von 13 Emittenten an 85 unterschiedlichen Handelstagen. Die EDGAR-Annahmezeit ist ein Zeitindikator. Eine minutengenaue öffentliche Veröffentlichung belegt sie allein nicht.
+
+Bei acht Fällen an acht Tagen belegen zeitgestempelte Pressemitteilungen von Bank of America und Home Depot eine Veröffentlichung vor Börsenbeginn. Die Pressebelege wurden stichprobenartig gesucht und sind in `intraday/earnings_pressebelege.csv` hinterlegt. Der Zeitstempel belegt die Veröffentlichung über den jeweiligen Nachrichtenverteiler. Andere Kanäle könnten die Zahlen früher veröffentlicht haben.
+
+Alpaca SIP lieferte in allen 116 Fällen fünf Öffnungsminuten mit positivem Stückvolumen und gültige Geld- und Briefkurse im Fenster vor dem vorherigen regulären Börsenschluss sowie ab 09:35 und 15:59 Uhr New Yorker Zeit. Das gilt auch für alle acht Fälle mit direktem Pressebeleg. Ergebnisse in `intraday/ergebnisse/aktien_earnings_sec.csv` und `intraday/ergebnisse/aktien_earnings_abdeckung.csv`. `python -m unittest discover -s intraday -q` bestand alle 25 Tests.
+
+Die Stichprobe mit direkten Pressebelegen ist für einen Renditetest zu klein und auf zwei Unternehmen konzentriert. Nächster Prüfschritt sind weitere belegte Veröffentlichungszeiten im Entwicklungsfenster. Es wurden keine Gap-Signale oder Renditen berechnet, keine Holdout-Daten ab 2025 abgefragt und keine Orders ausgelöst.
 
 ## Neuausrichtung: eine Hauptfrage (25.11.2026)
 
@@ -449,3 +531,24 @@ fehlende und unlesbare Uhrzeit. Alle 51 Tests in `unternehmen/` und die 25 in `e
 
 **Wirkung:** Keine Regel im Abendlauf nutzt diese Zeit. Betroffen sind nur Auswertungen in `unternehmen/`.
 Frühere Ergebnisse dort waren eher zu vorsichtig.
+
+## Intraday-Teil archiviert (25.11.2026)
+
+**Entschieden (Awa, 25.11.2026):** Daytrading ist geparkt. Der Intraday-Teil wird nicht weitergebaut.
+
+**Im Repo liegt jetzt** der Stand vom Laptop, unverändert: der Ordner `intraday/` mit Programmen, 25 Tests und
+den Berichten in `intraday/ergebnisse/`, dazu `lauf_sperre.py`, `ARGOS_INTRADAY_PROJEKTSKRIPT.txt` und die
+Einträge in `HYPOTHESEN.md` und oben in dieser Datei.
+
+**Ergebnisse in einem Satz je Versuch:** US500 Momentum in der letzten halben Stunde in zwei Fassungen nach
+Kosten negativ und nicht bestanden. Eröffnungsausbruch bei 24 Aktien nach Kosten negativ, formal offen wegen
+zu wenig Abdeckung. Vorbörsliche Quartalszahlen: nur acht belegte Fälle, kein Urteil. Beide Holdouts ab 2025
+sind nie geöffnet worden und bleiben zu.
+
+**Nur auf dem Laptop bleiben** die Rohdaten in `echtdaten/rohdaten/`, die Tagesprotokolle der Läufe und
+`intraday/ergebnisse/laufzettel.jsonl`. Laufzettel und Rohdaten sind im ganzen Projekt von Git ausgenommen.
+
+**Noch nicht im Repo:** Am 24.11.2026 wurden auf dem Laptop außerdem rund 20 bestehende Dateien geändert,
+darunter `paper_trading_mt5.py`, `auftragsbuch.py`, `regeln.py` und `validierung.py`. Diese Änderungen
+betreffen den Abendlauf und die Prüfmaschine und brauchen eine eigene Durchsicht. Bis dahin weicht der Laptop
+in diesen Dateien vom Hauptzweig ab.
