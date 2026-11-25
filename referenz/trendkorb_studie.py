@@ -248,6 +248,8 @@ def sharpe_wie_hauptzahl(r) -> float:
 
 
 def _orders_im_fenster(sim: v.Simulation, fenster: pd.DatetimeIndex) -> int:
+    if sim.orders_je_tag is not None:
+        return int(sim.orders_je_tag.loc[fenster].sum())
     g = sim.gewichte
     wechsel = (g - g.shift(1).fillna(0.0)).abs() > 1e-9          # dieselbe Zaehlung wie in simuliere()
     return int(wechsel.loc[fenster].sum().sum())

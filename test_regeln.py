@@ -1128,13 +1128,13 @@ class TestPruefen(unittest.TestCase):
             "Kaputtes Datum": {**self.FREI, "nicht_neu_geprueft_seit": "irgendwann"},
             "Normal": dict(self.FREI)}}
         heute = dt.date(2026, 11, 20)
-        self.assertEqual(rg.verfallene_freigaben(liste, heute), ["Lange weg", "Kaputtes Datum"])
+        self.assertEqual(rg.verfallene_freigaben(liste, heute), ["Lange weg", "Kaputtes Datum", "Normal"])
         gilt, verfallen = rg.freigabe_heute(liste, heute)
-        self.assertEqual(verfallen, ["Lange weg", "Kaputtes Datum"])
+        self.assertEqual(verfallen, ["Lange weg", "Kaputtes Datum", "Normal"])
         self.assertEqual({n: e["freigegeben"] for n, e in gilt["regeln"].items()},
-                         {"Lange weg": False, "Kurz weg": True, "Kaputtes Datum": False, "Normal": True})
+                         {"Lange weg": False, "Kurz weg": True, "Kaputtes Datum": False, "Normal": False})
         self.assertTrue(liste["regeln"]["Lange weg"]["freigegeben"])         # die Vorlage bleibt unveraendert
-        self.assertEqual(rg.erwartete_regeln(gilt)["XAUUSD"], ["Kurz weg", "Normal"])
+        self.assertEqual(rg.erwartete_regeln(gilt)["XAUUSD"], ["Kurz weg"])
         # Genau am 45. Tag gilt sie noch, am 46. nicht mehr
         self.assertEqual(rg.verfallene_freigaben({"regeln": {"x": liste["regeln"]["Kurz weg"]}},
                                                  dt.date(2026, 12, 16)), [])
@@ -1660,7 +1660,8 @@ class TestPruefen(unittest.TestCase):
 
     def test_konflikt_index_laesst_sich_aus_den_rohdaten_von_damals_nachbauen(self):
         regeln, _ = rg._konflikt(True)
-        self.assertTrue(v.traegt_fertige_daten(regeln[0].strategie))
+        self.assertIn("Konflikt-Index", regeln[0].daten)
+        self.assertFalse(v.traegt_fertige_daten(regeln[0].strategie))
         self.assertEqual(regeln[0].bau_check(), [])
 
     def test_makro_score_laesst_sich_aus_dem_archiv_von_damals_nachbauen(self):
@@ -1675,7 +1676,8 @@ class TestPruefen(unittest.TestCase):
         mst_start.lade = kleines_archiv
         try:
             regel = rg._makro(True)[0][0]
-            self.assertTrue(v.traegt_fertige_daten(regel.strategie))
+            self.assertIn("Makro-Scores", regel.daten)
+            self.assertFalse(v.traegt_fertige_daten(regel.strategie))
             self.assertEqual(regel.bau_check(), [])
             # Jetzt mit Absicht einen Fehler in ein Merkmal bauen: Es kennt die Revisionen der naechsten 10 Tage
             ms.revisions_signal = lambda reihe, tage, uhr=None, **k: echt(reihe, tage, uhr, **k).shift(-10)

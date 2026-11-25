@@ -548,11 +548,6 @@ sind nie geöffnet worden und bleiben zu.
 **Nur auf dem Laptop bleiben** die Rohdaten in `echtdaten/rohdaten/`, die Tagesprotokolle der Läufe und
 `intraday/ergebnisse/laufzettel.jsonl`. Laufzettel und Rohdaten sind im ganzen Projekt von Git ausgenommen.
 
-**Noch nicht im Repo:** Am 24.11.2026 wurden auf dem Laptop außerdem rund 20 bestehende Dateien geändert,
-darunter `paper_trading_mt5.py`, `auftragsbuch.py`, `regeln.py` und `validierung.py`. Diese Änderungen
-betreffen den Abendlauf und die Prüfmaschine und brauchen eine eigene Durchsicht. Bis dahin weicht der Laptop
-in diesen Dateien vom Hauptzweig ab.
-
 ## Branchen-Kombination: Ergebnis des Laufs, der zählt (25.11.2026)
 
 Lauf `S261125-152446-6ac1` auf dem Laptop, echte Daten von Kenneth French, 942 Monate von Juli 1927 bis
@@ -567,3 +562,33 @@ Stufe 2 mit Sektor-ETFs findet nicht statt. Es werden keine Varianten auf densel
 
 **Nebenzahlen (entscheiden nichts):** größter Rückgang -65 % statt -84 %, Schwankung 15 % statt 19 %, Kosten
 0,55 % pro Jahr. Bericht, Zahlen und Chart liegen in `referenz/ergebnisse/`.
+
+## Laptop-Änderungen vom 24.11.2026 ins Repo übernommen (25.11.2026)
+
+Am 24.11.2026 wurden auf dem Laptop rund 20 bestehende Dateien geändert, ohne dass sie im Repo standen. Sie
+sind jetzt durchgesehen und unverändert übernommen. Alle 1057 Tests bestehen (einer übersprungen).
+
+**Abendlauf, alles in die vorsichtige Richtung:**
+- Ein zweiter gleichzeitiger Lauf wird abgewiesen (`lauf_sperre.py`).
+- Kein Kauf, wenn der Positionsstand unklar ist, schon eine Position offen ist oder das Auftragsbuch
+  unvollständig ist. Vor jedem Kauf fragt Argos den Broker mit `order_check`.
+- Mehrere eigene Tickets im selben Symbol brechen den Lauf ab und stehen einzeln im Bericht.
+- Freigaben verfallen jetzt auch, wenn das Prüfdatum der Regel selbst zu alt ist. Das kann Regeln sperren,
+  nie freischalten.
+
+**Rechenmaschine:**
+- Körbe aus mehreren Märkten werden mit Stückzahlen und Cash gerechnet. Zwischen zwei Umschichtungen laufen
+  die Gewichte mit den Kursen. Vorher wurden sie täglich auf das Zielgewicht zurückgesetzt.
+- Neuer Kostensatz `swap_pa` für über Nacht gehaltene CFDs.
+- Der Trend-Korb wurde danach zweimal neu gerechnet (Sharpe-Unterschied +0,13, p 0,229). Beide Läufe
+  entscheiden nichts, das Urteil vom 23.11.2026 bleibt.
+- Das Prognosemodell zählt eine Richtung erst als Gewinn, wenn sie die Kosten für Kauf und Verkauf deckt.
+
+**Sonstiges:** Nachrichtenarchiv behält alle Fassungen einer Meldung und kann zu einem Stichtag gelesen
+werden. Konsensschätzungen zählen nur, wenn sie vor der Bekanntgabe datiert sind. Zulieferer- und
+Lieferplan-Pilot in `unternehmen/`. Die Oberfläche zeigt gespeicherte Analysen und die Studienberichte.
+`requirements.txt` nennt feste Versionen.
+
+**Zu beobachten:** `auftragsbuch.py` wertet jede Brokerantwort außer „Erfolg“ als unklaren Stand. Das ist
+sicher, kann aber einen Kauf blockieren, wenn MT5 bei leerem Konto einen anderen Code meldet. Im
+Abendbericht auf „Positionsstand unklar“ achten.

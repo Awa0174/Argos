@@ -140,6 +140,8 @@ class KostenModell:
     leihgebuehr_pa: float = 0.01       # Gebuehr pro Jahr fuer Leerverkaeufe (negative Gewichte)
     konto: float = 10_000              # Kontogroesse, um feste Gebuehren in % umzurechnen
 
+    swap_pa: float = 0.0             # signierter jaehrlicher CFD-Kostensatz auf den Nominalwert
+
     def satz(self) -> float:
         """Prozentuale Kosten pro Kauf oder Verkauf (ohne Fixgebuehr)."""
         return self.gebuehr_prozent + self.spread / 2 + self.slippage
@@ -148,7 +150,7 @@ class KostenModell:
         """Kopie mit allen Kosten mal faktor (fuer den Stresstest)."""
         return KostenModell(self.gebuehr_prozent * faktor, self.gebuehr_fix * faktor,
                             self.spread * faktor, self.slippage * faktor,
-                            self.finanzierung_pa * faktor, self.leihgebuehr_pa * faktor, self.konto)
+                            self.finanzierung_pa * faktor, self.leihgebuehr_pa * faktor, self.konto, self.swap_pa * faktor)
 
 
 KEINE_KOSTEN = KostenModell(0, 0, 0, 0, 0, 0)
@@ -174,6 +176,8 @@ class Simulation:
     gewichte: pd.DataFrame       # tatsaechlich gehaltene Gewichte (ab Eroeffnung)
     trades: int                  # Anzahl Orders
 
+    orders_je_tag: pd.Series | None = None
+
     @property
     def kosten_pro_jahr(self) -> float:
         return float(self.kosten.mean() * TAGE_PRO_JAHR)
@@ -191,10 +195,94 @@ def gewichte_fuellen(gewichte: pd.DataFrame) -> pd.DataFrame:
     return gewichte.ffill().fillna(0.0)
 
 
+def _korb_simulieren(opn, close, ziel, kosten, ausfuehrung, korb_umschichten):
+    """Stueckzahlen zwischen Entscheidungen halten. Bei geaenderten Zielquoten umschichten."""
+    if ausfuehrung not in ("open", "close"):
+        raise ValueError("Unbekannte Ausfuehrung")
+    n, maerkte = ziel.shape
+    stueck = np.zeros(maerkte)
+    vorheriges_exposure = 0.0
+    letzter_auftrag = np.zeros(maerkte)
+    offen = np.zeros(maerkte, dtype=bool)
+    cash = vorher = float(kosten.konto)
+    ertrag, kostenquote, orders = np.zeros(n), np.zeros(n), np.zeros(n, dtype=int)
+    gewichte = np.zeros((n, maerkte))
+    entscheidungen = ziel.shift(1).fillna(0) if ausfuehrung == "open" else ziel
+    quoten = entscheidungen.to_numpy()
+    schluss = close.ffill().fillna(0).to_numpy()
+    kurse = opn.to_numpy() if ausfuehrung == "open" else close.to_numpy()
+    vorhanden = np.isfinite(kurse)
+    grenzwerte = np.any(np.diff(quoten, axis=0) != 0, axis=1) | np.any(vorhanden[1:] != vorhanden[:-1], axis=1)
+    grenzen = np.r_[0, np.flatnonzero(grenzwerte) + 1, n]
+    kalendertage = ziel.index.to_series().diff().dt.total_seconds().div(86400).fillna(0).to_numpy()
+    for von, bis in zip(grenzen[:-1], grenzen[1:]):
+        if von == bis:
+            continue
+        geaendert = quoten[von] != letzter_auftrag
+        if np.any(geaendert):
+            offen |= True if korb_umschichten else geaendert
+        handeln = offen & vorhanden[von]
+        preis = np.where(vorhanden[von], kurse[von], schluss[von - 1] if von else 0)
+        wert = cash + stueck @ preis
+        if wert <= 0:
+            raise ValueError("Portfolio aufgebraucht")
+        differenz = np.where(handeln, wert * quoten[von] - stueck * preis, 0)
+        orders[von] = np.count_nonzero(np.abs(differenz) > wert * 1e-9)
+        gebuehr = np.abs(differenz).sum() * kosten.satz() + orders[von] * kosten.gebuehr_fix
+        kaeufe = differenz > 0
+        kaufvolumen = differenz[kaeufe].sum()
+        fehlbetrag = differenz.sum() + gebuehr - cash
+        if fehlbetrag > 0 and kaufvolumen > 0 and np.all(quoten[von] >= 0) and quoten[von].sum() <= 1 + 1e-12:
+            # Voll investierte ETF-Koerbe bezahlen Gebuehren aus dem verfuegbaren Kapital.
+            entlastung = min(kaufvolumen, fehlbetrag / (1 + kosten.satz()))
+            differenz[kaeufe] *= 1 - entlastung / kaufvolumen
+            gebuehr = np.abs(differenz).sum() * kosten.satz() + orders[von] * kosten.gebuehr_fix
+        cash -= differenz.sum() + gebuehr
+        stueck[handeln] += differenz[handeln] / preis[handeln]
+        nominal = schluss[von:bis] * stueck
+        gebuehren = np.zeros(bis - von)
+        if kosten.swap_pa or np.any(stueck < 0):
+            for j, position in enumerate(nominal):
+                vorheriger_tag = von + j - 1
+                swap = 0.0
+                if vorheriger_tag >= 0:
+                    swap = vorheriges_exposure * kosten.swap_pa * kalendertage[von + j] / 365
+                gebuehren[j] = (max(0, np.abs(position).sum() - position.sum() - cash)
+                                 * kosten.finanzierung_pa + np.maximum(-position, 0).sum()
+                                 * kosten.leihgebuehr_pa) / TAGE_PRO_JAHR + swap
+                cash -= gebuehren[j]
+                vorheriges_exposure = np.abs(position).sum()
+            cashreihe = cash + gebuehren.sum() - np.cumsum(gebuehren)
+        else:
+            cashreihe = (cash * (1 + kosten.finanzierung_pa / TAGE_PRO_JAHR) ** np.arange(1, bis-von+1)
+                         if cash < 0 else np.full(bis-von, cash))
+            gebuehren = -np.diff(cashreihe, prepend=cash)
+            cash = cashreihe[-1]
+        vorheriges_exposure = np.abs(nominal[-1]).sum()
+        equity = cashreihe + nominal.sum(axis=1)
+        if np.any(equity <= 0):
+            raise ValueError("Portfolio aufgebraucht")
+        kapital = np.r_[vorher, equity[:-1]]
+        gebuehren[0] += gebuehr
+        kostenquote[von:bis] = gebuehren / kapital
+        ertrag[von:bis] = equity / kapital - 1
+        bewertung = np.where(vorhanden[von:bis], kurse[von:bis], schluss[von:bis]) * stueck
+        gewichte[von:bis] = bewertung / (cashreihe + gebuehren + bewertung.sum(axis=1))[:, None]
+        vorher = equity[-1]
+        offen[handeln] = False
+        letzter_auftrag = quoten[von]
+    idx = ziel.index
+    return Simulation(pd.Series(ertrag, idx), pd.Series(ertrag + kostenquote, idx), pd.Series(kostenquote, idx),
+                      pd.DataFrame(gewichte, idx, ziel.columns), int(orders.sum()), pd.Series(orders, idx))
+
+
 def simuliere(daten: dict[str, pd.DataFrame], ziel_gewichte: pd.DataFrame,
-              kosten: KostenModell | None = None, ausfuehrung: str = "open") -> Simulation:
+              kosten: KostenModell | None = None, ausfuehrung: str = "open", *,
+              korb_umschichten: bool = True) -> Simulation:
     """Spielt Zielgewichte zeitlich korrekt ab. Luecken (NaN) in den Gewichten: siehe gewichte_fuellen().
 
+    Bei korb_umschichten=False handelt nur der Markt mit geaendertem Zielgewicht.
+    Bereits gehaltene Stuecke der anderen Maerkte bleiben im Konto.
     Ablauf je Tag t:
       - Abends (Schluss t-1) hat die Strategie Gewichte entschieden.
       - Ueber Nacht halten wir noch die ALTEN Gewichte (Kursluecke Schluss t-1 -> Eroeffnung t).
@@ -226,6 +314,8 @@ def simuliere(daten: dict[str, pd.DataFrame], ziel_gewichte: pd.DataFrame,
     close, opn = close.where(kurs_da), opn.where(kurs_da)
 
     ziel = gewichte_fuellen(ziel_gewichte)
+    if len(ticker) > 1:
+        return _korb_simulieren(opn, close, ziel, kosten, ausfuehrung, korb_umschichten)
     if ausfuehrung == "open":
         neu = ziel.shift(1).fillna(0.0)              # abends entschieden -> morgens gehandelt
         neu = neu.where(kurs_da).ffill().fillna(0.0)     # ohne Kurs kein Handel: Die Order wartet
@@ -250,8 +340,11 @@ def simuliere(daten: dict[str, pd.DataFrame], ziel_gewichte: pd.DataFrame,
     k += hebel * kosten.finanzierung_pa / TAGE_PRO_JAHR                # Finanzierung
     k += (-neu.clip(upper=0)).sum(axis=1) * kosten.leihgebuehr_pa / TAGE_PRO_JAHR   # Leerverkauf
 
+    if kosten.swap_pa:
+        kalendertage = neu.index.to_series().diff().dt.total_seconds().div(86400).fillna(0)
+        k += alt.abs().sum(axis=1) * kosten.swap_pa * kalendertage / 365
     return Simulation(renditen=brutto - k, brutto=brutto, kosten=k, gewichte=neu,
-                      trades=int(anzahl_orders.sum()))
+                      trades=int(anzahl_orders.sum()), orders_je_tag=anzahl_orders)
 
 
 class Abweichungen(list):

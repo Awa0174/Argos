@@ -34,3 +34,11 @@ Laeufe erzeugen lokale Dateien (Protokolle, Berichte, `holdout_tresor.json`,
 Das MT5-Login gehoert nie in eine Datei hier: Angemeldet wird nur im MetaTrader selbst.
 API-Schluessel (FRED, EIA) stehen in `schluessel.env` im Ordner. Die Datei kommt durch `*.env`
 in `.gitignore` nie ins Repo. Eine Umgebungsvariable wie `FRED_API_KEY` geht auch und hat Vorrang.
+
+## Forschung und Betriebsberichte
+
+Der Start mit `python oberflaeche_starten.py` verwendet gespeicherte Analysen und lädt die lokalen Paper- und Studienberichte. `--neu` berechnet die Analysen erneut. Archivierte Nachrichten lassen sich mit `python -m nachrichten.starten --archiv --stand 2020-01-01T12:00:00Z` zum damaligen Kenntnisstand lesen.
+
+Die Zuliefererstudie läuft mit `python -m unternehmen.zulieferer_studie`. `--abrufen` lädt fehlende SEC-Daten über den konfigurierten SEC-Zugang. `--ausgabe unternehmen/zulieferer_pilot.json` speichert Quellprüfsummen, Meldungskennungen und die einzelnen Fälle. Die drei Lieferbeziehungen und das Entwicklungsfenster sind in der Studie festgelegt. Pro Branche gibt es ein Firmenpaar. Die wirtschaftliche Zielgröße ist das folgende Umsatzwachstum.
+
+Optionale Python-Pakete sind `MetaTrader5` für das Windows-Demokonto und `anthropic` für KI-Textanalysen. Die Kernpakete in `requirements.txt` tragen die lokal verwendeten Versionen.

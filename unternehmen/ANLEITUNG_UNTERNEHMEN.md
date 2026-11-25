@@ -165,3 +165,9 @@ Remove-Item -Recurse unternehmen
 
 Mit Git geht es auch Commit für Commit: `git log --oneline` zeigt die Commits, die mit „Unternehmen“
 beginnen, `git revert <nummer>` nimmt einen davon zurück.
+
+Für historische Konsensvergleiche gehört die Spalte `geschaetzt_am` mit ISO-Zeit und Zeitzone in die Konsensdatei. Bei bekanntem Meldetermin zählt die jüngste Schätzung vor diesem Termin. Ist nur der Bekanntgabetag dokumentiert, zählt konservativ ein früherer Tag.
+ 
+## Lieferplan und Fertigwaren
+
+`python -m unternehmen.lieferplan_studie --ausgabe unternehmen/lieferplan_bericht.txt` rechnet den Pilot aus dem lokalen SEC-Archiv neu. In der Oberfläche steht das Ergebnis unter „Berichte“. Das Quellenregister im Modul enthält die historischen 737-Lieferraten und gemeldeten Bauteilsätze. Die SEC-Kennzahl für den Bestand fertiger Waren wird zum jeweiligen historischen Stichtag ausgewertet.

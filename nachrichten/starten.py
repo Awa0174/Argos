@@ -127,6 +127,7 @@ def main(argv=None):
     quelle.add_argument("--gdelt", metavar="SUCHE", help='GDELT-Suche, z. B. "gold"')
     quelle.add_argument("--rss", action="store_true", help="amtliche Feeds (Fed, EZB, SEC) abrufen")
     quelle.add_argument("--archiv", action="store_true", help="nur das vorhandene Archiv auswerten")
+    p.add_argument("--stand", help="Archivfassung zu diesem Zeitpunkt (ISO-Zeit mit Zeitzone)")
     p.add_argument("--zeitraum", default="3d", help="GDELT-Zeitraum, z. B. 24h, 3d, 2w (Standard 3d)")
     p.add_argument("--sprache", default=None, help="GDELT-Quellsprache, z. B. german, english, spanish")
     p.add_argument("--kurs", default=None, help="Yahoo-Ticker fuer die Marktreaktion, z. B. GLD")
@@ -158,7 +159,7 @@ def main(argv=None):
         if a.gdelt or a.rss:
             print(f"Abgerufen: {stat['eingang']}, gesperrt (Lizenz): {stat['gesperrt']}, "
                   f"neu im Archiv: {speichere_archiv(neue, ARCHIV)}")
-        meldungen = lade_archiv(ARCHIV)
+        meldungen = lade_archiv(ARCHIV, stand=a.stand)
         if not meldungen:
             sys.exit(f"Archiv {ARCHIV} ist leer. Erst mit --gdelt oder --rss Meldungen holen.")
         standard = 15 if any(m.herkunft == "gdelt" for m in meldungen) else 0

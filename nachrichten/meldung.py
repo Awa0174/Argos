@@ -120,9 +120,10 @@ class Meldung:
     land: str = ""
     herkunft: str = ""                   # "gdelt", "rss", "manuell", "demo"
     id: str = field(default="")
+    titel_ab: datetime | None = None
 
     def __post_init__(self):
-        for name in ("veroeffentlicht", "erfasst", "aktualisiert"):
+        for name in ("veroeffentlicht", "erfasst", "aktualisiert", "titel_ab"):
             wert = getattr(self, name)
             if wert is None:
                 continue
@@ -158,6 +159,8 @@ def verfuegbar_ab(m: Meldung, verzoegerung: timedelta = timedelta(0), nur_titel:
         t = m.erfasst
     if not nur_titel and m.aktualisiert is not None and m.aktualisiert > t:
         t = m.aktualisiert
+    if m.titel_ab is not None:
+        t = max(t, m.titel_ab)
     return t + verzoegerung
 
 
@@ -238,7 +241,7 @@ def _ist_zahl(x) -> bool:
 # Tabelle und Archiv
 # ===========================================================================
 SPALTEN = ["id", "titel", "text", "quelle", "url", "veroeffentlicht", "erfasst", "aktualisiert",
-           "nur_datum", "sprache", "land", "herkunft"]
+           "nur_datum", "sprache", "land", "herkunft", "titel_ab"]
 
 
 def als_tabelle(meldungen: Iterable[Meldung], verzoegerung: timedelta = timedelta(0)) -> pd.DataFrame:
@@ -258,7 +261,7 @@ def aus_tabelle(df: pd.DataFrame) -> list[Meldung]:
     erg = []
     for z in df.to_dict("records"):
         werte = {k: z.get(k) for k in SPALTEN if k in z}
-        for k in ("erfasst", "aktualisiert"):
+        for k in ("erfasst", "aktualisiert", "titel_ab"):
             if werte.get(k) is not None and pd.isna(werte[k]):
                 werte[k] = None
         for k in ("text", "url", "sprache", "land", "herkunft", "id"):
@@ -273,12 +276,15 @@ def zusammenfuehren(alt: Meldung, neu: Meldung) -> Meldung:
     """Dieselbe Meldung zweimal gesehen: den FRUEHESTEN Erfassungszeitpunkt behalten (der zaehlt
     fuer die Verfuegbarkeit), Text und 'aktualisiert' von der neueren Fassung uebernehmen."""
     erfasst = min((z for z in (alt.erfasst, neu.erfasst) if z is not None), default=None)
+    if verfuegbar_ab(neu) < verfuegbar_ab(alt):
+        return alt
     if (neu.text and neu.text != alt.text) or (neu.titel != alt.titel):
         # Neue Fassung: sie gab es fruehestens ab ihrer Aktualisierung, sonst ab dem Moment,
         # in dem wir sie gesehen haben. Der aeltere Erfassungszeitpunkt gilt nur fuer die alte Fassung.
-        seit = neu.aktualisiert or neu.erfasst
+        seit = max(filter(None, (neu.aktualisiert, neu.erfasst, neu.veroeffentlicht)))
         akt = max((z for z in (alt.aktualisiert, seit) if z is not None), default=None)
         return replace(neu, erfasst=erfasst, aktualisiert=akt,
+                       titel_ab=seit if neu.titel != alt.titel else alt.titel_ab,
                        veroeffentlicht=min(alt.veroeffentlicht, neu.veroeffentlicht))
     return replace(alt, erfasst=erfasst)
 
@@ -287,27 +293,38 @@ def speichere_archiv(meldungen: Iterable[Meldung], pfad: str | Path) -> int:
     """Haengt neue Meldungen an eine JSONL-Datei an (eine Meldung pro Zeile). Schon bekannte
     Meldungen (gleiche id) werden zusammengefuehrt. Rueckgabe: Anzahl NEUER Meldungen.
     Das Archiv ist dein ehrliches Gedaechtnis: 'erfasst' wird nie spaeter ueberschrieben."""
+    from lauf_sperre import exklusiver_lauf
     pfad = Path(pfad)
-    bestand = {m.id: m for m in lade_archiv(pfad)} if pfad.exists() else {}
-    neu = 0
-    for m in meldungen:
+    with exklusiver_lauf(pfad.with_suffix(pfad.suffix + ".lock")):
+        return _archiv_ergaenzen(meldungen, pfad)
+
+
+def _archiv_ergaenzen(meldungen, pfad):
+    historisch = _lese_fassungen(pfad)
+    alte_ids = {m.id for m in historisch}
+    bestand = {}
+    fassungen = []
+    for m in sorted([*historisch, *meldungen], key=verfuegbar_ab):
         if m.id in bestand:
-            bestand[m.id] = zusammenfuehren(bestand[m.id], m)
+            aktuell = zusammenfuehren(bestand[m.id], m)
+            if aktuell != bestand[m.id]:
+                fassungen.append(aktuell)
+                bestand[m.id] = aktuell
         else:
             bestand[m.id] = m
-            neu += 1
+            fassungen.append(m)
     tmp = pfad.with_suffix(pfad.suffix + ".tmp")
     with tmp.open("w", encoding="utf-8") as f:
-        for m in sorted(bestand.values(), key=lambda x: (x.veroeffentlicht, x.id)):
+        for m in fassungen:
             d = asdict(m)
-            for k in ("veroeffentlicht", "erfasst", "aktualisiert"):
+            for k in ("veroeffentlicht", "erfasst", "aktualisiert", "titel_ab"):
                 d[k] = _iso(d[k])
             f.write(json.dumps(d, ensure_ascii=False) + "\n")
     tmp.replace(pfad)                    # erst komplett schreiben, dann tauschen: kein halbes Archiv
-    return neu
+    return len(bestand.keys() - alte_ids)
 
 
-def lade_archiv(pfad: str | Path) -> list[Meldung]:
+def _lese_fassungen(pfad: str | Path) -> list[Meldung]:
     pfad = Path(pfad)
     if not pfad.exists():
         return []
@@ -320,5 +337,16 @@ def lade_archiv(pfad: str | Path) -> list[Meldung]:
                 d = json.loads(zeile)
             except json.JSONDecodeError as e:
                 raise ValueError(f"{pfad}, Zeile {nr}: kein gueltiges JSON ({e})") from None
+            if "titel_ab" not in d and d.get("aktualisiert"):
+                d["titel_ab"] = d["aktualisiert"]
             erg.append(Meldung(**d))
     return erg
+
+def lade_archiv(pfad: str | Path, stand=None) -> list[Meldung]:
+    """Je Meldung die letzte zum Stichtag nutzbare Fassung."""
+    zeit = zeit_utc(stand) if stand is not None else None
+    bestand = {}
+    for meldung in _lese_fassungen(pfad):
+        if zeit is None or verfuegbar_ab(meldung) <= zeit:
+            bestand[meldung.id] = meldung
+    return sorted(bestand.values(), key=lambda m: (m.veroeffentlicht, m.id))

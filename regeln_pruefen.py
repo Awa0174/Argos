@@ -1387,6 +1387,9 @@ def main(argv=None):
               "stand_datei": None if args.demo else STAND,
               "laufzettel": zettel.lauf_id if zettel is not None else None,
               "regeln": ergebnisse, "hinweise": [h.__dict__ for h in hinweise]}
+    for eintrag in ergebnisse.values():
+        if not uebernommen(eintrag):
+            eintrag["geprueft_am"] = inhalt["geprueft_am"]
     laufzettel_eintragen(zettel, ergebnisse)
     name = ("regeln_bericht_demo.txt" if args.demo else "regeln_bericht_nachrechnung.txt" if nachrechnung
             else "regeln_bericht_teil.txt" if teil_lauf else "regeln_bericht.txt")

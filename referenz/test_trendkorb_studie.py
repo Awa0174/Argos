@@ -244,11 +244,16 @@ class TestRechnen(unittest.TestCase):
         self.assertAlmostEqual(inv["ganz"] + inv["teilweise"] + inv["gar_nicht"], 1.0, places=12)
         self.assertTrue(0 < inv["mittel"] < 1)
 
-    def test_mischung_hat_den_sharpe_des_gehaltenen_korbs(self):
+    def test_mischung_haelt_die_gekauften_stuecke_und_cash(self):
         k, m = self.e["koerbe"], self.e["mischung"]
-        # nicht ganz gleich: simuliere() rechnet Nacht und Tag getrennt, (1 + 0,7 a)(1 + 0,7 b) ist nicht 0,7 (1 + a)(1 + b)
-        self.assertAlmostEqual(k["mischung"]["sharpe"], k["halten"]["sharpe"], delta=0.005)
-        self.assertAlmostEqual(k["mischung"]["schwankung"] / k["halten"]["schwankung"], 0.7, delta=0.002)
+        kosten = v.KostenModell()
+        einsatz = kosten.konto * ts.MISCHUNG
+        betrag = einsatz / len(ts.MAERKTE)
+        cash = kosten.konto - einsatz * (1 + kosten.satz()) - len(ts.MAERKTE) * kosten.gebuehr_fix
+        wert = cash + sum(betrag * self.kurse[t].Close / self.kurse[t].Open.iloc[1] for t in ts.MAERKTE)
+        renditen = wert.pct_change().iloc[ts.VORLAUF:]
+        self.assertAlmostEqual(k["mischung"]["sharpe"], renditen.mean() / renditen.std() * np.sqrt(252), places=10)
+        self.assertAlmostEqual(k["mischung"]["schwankung"], renditen.std() * np.sqrt(252), places=10)
         self.assertAlmostEqual(m["vola_verhaeltnis"], k["mischung"]["schwankung"] / k["trend"]["schwankung"])
         self.assertEqual(m["aehnlich"], abs(m["vola_verhaeltnis"] - 1) <= 0.25)
         self.assertAlmostEqual(self.e["doppelt"]["sharpe_halten"], self.e["haupt"]["sharpe_halten"], places=12)

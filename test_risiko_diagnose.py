@@ -248,8 +248,9 @@ class TestDiagnose(unittest.TestCase):
         self.assertAlmostEqual(self.t.loc[rd.WIE_SIE_IST, "CAGR"], k["CAGR"], places=12)
         self.assertAlmostEqual(self.t.loc[rd.WIE_SIE_IST, "Vola"], k["Vola"], places=12)
 
-    def test_einfache_regel_ist_dieselbe_wie_in_der_validierung(self):
-        r = v.simuliere(self.daten, v.sma_strategie(self.daten, {"sma": 200}), rd.KOSTEN).renditen
+    def test_diagnose_referenz_handelt_nur_maerkte_mit_signalwechsel(self):
+        r = v.simuliere(self.daten, v.sma_strategie(self.daten, {"sma": 200}), rd.KOSTEN,
+                        korb_umschichten=False).renditen
         self.assertAlmostEqual(self.t.loc[rd.EINFACH, "CAGR"], v.kennzahlen(r.loc[self.e["von"]:])["CAGR"], places=12)
 
     def test_gegenprobe_landet_bei_der_einfachen_regel(self):

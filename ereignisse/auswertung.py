@@ -165,6 +165,8 @@ def ereignis_tabelle(wert: pd.DataFrame, markt: pd.DataFrame, ereignisse: pd.Dat
         z["vorlauf"] = -pfad[-f.vorher] if f.vorher else 0.0
         for h in f.horizonte:
             pos = erster_nach + h - 1
+            z[f"wert_{h}"] = wert["Close"].iloc[pos] / w_e - 1
+            z[f"markt_{h}"] = m["Close"].iloc[pos] / m_e - 1
             z[f"handelbar_{h}"] = _bereinigte_rendite(w_e, wert["Close"].iloc[pos], m_e, m["Close"].iloc[pos], beta)
             z[f"gesamt_{h}"] = pfad[h]
         pfade[e.id] = pfad

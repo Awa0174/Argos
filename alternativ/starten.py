@@ -229,15 +229,30 @@ def ereignisse_auswerten(kurse: dict, portwatch: pd.DataFrame | None):
     if not studien:
         sag("  Keine Ereignis-Listen. Eigene Liste: alternativ/ereignisse/TICKER_name.csv (siehe Anleitung).")
     for titel, ticker, termine in studien:
-        e = b.ereignis_studie(kurse[ticker]["Close"], kurse[MARKT]["Close"], termine)
-        if e["anzahl"] == 0:
-            sag(f"  {titel}: kein Ereignis mit genug Kursen davor und danach")
+        from ereignisse import register, auswertung
+        zeilen = []
+        for nummer, datum in enumerate(termine):
+            zeit = pd.Timestamp(datum)
+            if zeit.tzinfo is None:
+                zeit = zeit.tz_localize("America/New_York")
+            ende = zeit if zeit != zeit.normalize() else zeit + pd.DateOffset(days=1) - pd.Timedelta(seconds=1)
+            zeilen.append(dict(id=str(nummer), familie=titel, bekannt_ab=zeit, bekannt_bis=ende))
+        if not zeilen:
             continue
-        urteil = "auffaellig" if e["p"] < 0.05 else "nicht von Zufall zu unterscheiden"
-        sag(f"  {titel}: {e['anzahl']} Ereignisse, Ueberrendite Tag 1-20 im Schnitt {e['mittel_CAR']:+.1%}, "
-            f"p = {e['p']:.2f} -> {urteil}")
-        if e["anzahl"] < 10:
-            sag("     (Weniger als 10 Faelle: selbst ein 'auffaelliges' Ergebnis ist kaum belastbar.)")
+        zeiten = register.zeitpunkte(pd.DataFrame(zeilen))
+        tabelle, _ = auswertung.ereignis_tabelle(kurse[ticker], kurse[MARKT], zeiten,
+                                                holdout_ab="2022-07-05")
+        nutzbar = tabelle[tabelle["grund"] == ""]
+        if nutzbar.empty:
+            sag(f"  {titel}: kein vollstaendiges Ereignis im Entwicklungsfenster")
+            continue
+        kosten = 2 * (KOSTEN.satz() + KOSTEN.gebuehr_fix / KOSTEN.konto)
+        netto = nutzbar["handelbar_20"] - kosten
+        sag(f"  {titel}: {len(netto)} Ereignisse, marktbereinigt ab Einstieg bis Tag 20 "
+            f"{netto.mean():+.2%} nach modellierten Kosten der Fondsorder. "
+            f"Fonds brutto {nutzbar['wert_20'].mean():+.2%}, Markt {nutzbar['markt_20'].mean():+.2%}, "
+            f"Luecke {nutzbar['luecke'].mean():+.2%}, "
+            f"p={auswertung.vorzeichen_tausch_p(netto):.3f}. Explorative Auswertung.")
 
 
 # ===========================================================================

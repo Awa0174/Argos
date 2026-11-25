@@ -78,11 +78,24 @@ def lade_konsens(pfad: Path | str = KONSENS_DATEI, ticker: str | None = None) ->
     return k
 
 
-def _konsens_fuer(konsens: pd.DataFrame, kennzahl: str, index: pd.Index) -> pd.Series:
+def _konsens_fuer(konsens: pd.DataFrame, kennzahl: str, bekanntgaben: pd.Series, meldungen=None) -> pd.Series:
     k = konsens[konsens["kennzahl"] == kennzahl]
     werte = {}
-    for ende in index:
+    for ende, termin in bekanntgaben.items():
         nah = k[(k["quartalsende"] - ende).abs() <= pd.Timedelta(days=10)]
+        if pd.notna(termin):
+            if "geschaetzt_am" not in nah:
+                werte[ende] = np.nan
+                continue
+            # termin ist der nutzbare Handelstag. Die SEC-Meldung kann vom Vorabend stammen.
+            grenze = pd.Timestamp(termin).normalize() - pd.offsets.BDay(1)
+            if meldungen is not None and "eingereicht" in meldungen:
+                belege = meldungen.loc[(meldungen.verfuegbar_ab == termin)
+                                       & meldungen.form.isin(["8-K", "8-K/A", "10-Q", "10-K"]), "eingereicht"].dropna()
+                if len(belege):
+                    grenze = belege.min().normalize()
+            stand = pd.to_datetime(nah["geschaetzt_am"], utc=True, errors="coerce", format="mixed")
+            nah = nah.assign(stand=stand).loc[stand < pd.to_datetime(grenze, utc=True)].sort_values("stand")
         werte[ende] = float(nah["konsens"].iloc[-1]) if len(nah) else np.nan
     return pd.Series(werte, dtype=float)
 
@@ -103,14 +116,14 @@ def ueberraschungen(tabelle: pd.DataFrame, meldungen: pd.DataFrame | None = None
     if "umsatz" in tabelle:
         out["umsatz"] = tabelle["umsatz"]
         out["sue_umsatz"] = sue(tabelle["umsatz"])
+    out["verfuegbar_ab"] = tabelle.get("bekannt_ab", pd.NaT)
+    out["bekanntgabe"] = bekanntgaben(tabelle, meldungen) if meldungen is not None else out["verfuegbar_ab"]
     if konsens is not None and len(konsens):
         for name, spalte in (("eps", "eps"), ("umsatz", "umsatz")):
             if spalte in out:
-                k = _konsens_fuer(konsens, name, tabelle.index)
+                k = _konsens_fuer(konsens, name, out["bekanntgabe"], meldungen)
                 out[f"{name}_konsens"] = k
                 out[f"ueberraschung_{name}"] = (out[spalte] - k) / k.abs().where(k != 0)
-    out["verfuegbar_ab"] = tabelle.get("bekannt_ab", pd.NaT)
-    out["bekanntgabe"] = bekanntgaben(tabelle, meldungen) if meldungen is not None else out["verfuegbar_ab"]
     return out
 
 

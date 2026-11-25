@@ -227,8 +227,13 @@ def _makro(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
     tage = kurse[mst_start.TICKER].index
     konsens = ms.lade_konsens(ORDNER / "konsens.csv")
     merkmale = mst.baue_merkmale(quellen, tage, konsens)
-    strategie = mst.baue_gold_strategie(merkmale, mst_start.TICKER)
     scores = mst.gold_scores(merkmale)               # genau damit rechnet die Strategie
+
+    kurse = {**kurse, "Makro-Scores": scores}
+    def strategie(daten, params):
+        ticker = mst_start.TICKER
+        reihe = daten["Makro-Scores"][params.get("signal", "alle")].reindex(daten[ticker].index)
+        return (reihe > params.get("schwelle", 0.0)).astype(float).to_frame(ticker)
 
     def bau_check() -> list[str]:
         """Die Scores noch einmal bauen, aber nur aus dem Archiv, wie es an dem Tag aussah."""
@@ -283,7 +288,11 @@ def _konflikt(demo: bool) -> tuple[list[Regel], list[Hinweis]]:
         kurse = lade_kurse(["GLD"], start=str(index.dropna().index[0].date()))
     handelstage = kurse["GLD"].index
     reihe = konflikt.index_auf_handelstage(index, handelstage)
-    strategie = konflikt.baue_gold_strategie(reihe, "GLD")
+    kurse = {**kurse, "Konflikt-Index": reihe.to_frame("index")}
+
+    def strategie(daten, params):
+        s = daten["Konflikt-Index"]["index"].reindex(daten["GLD"].index)
+        return (s > params.get("schwelle", 1.0)).astype(float).to_frame("GLD")
 
     def bau_check() -> list[str]:
         """Den Index noch einmal bauen, aber nur aus den Tageswerten, die es an dem Abend schon gab.
@@ -561,15 +570,16 @@ def tage_seit(datum, heute: dt.date | None = None) -> int | None:
 
 
 def verfallene_freigaben(freigabe: dict, heute: dt.date | None = None) -> list[str]:
-    """Namen der Regeln, deren Freigabe nur stehen blieb, weil sie nicht neu geprueft werden konnten
-    (Vermerk 'nicht_neu_geprueft_seit'), und bei denen das laenger als MAX_TAGE_OHNE_PRUEFUNG Tage her
-    ist. Ein Vermerk mit unlesbarem Datum zaehlt als verfallen (seine Gueltigkeit laesst sich nicht zeigen)."""
+    """Pruefdatum je Regel und gegebenenfalls den Beginn des Pruefausfalls auswerten.
+    Bei alten Listen ohne beide Angaben gilt das gemeinsame Pruefdatum."""
     namen = []
     for name, e in freigabe.get("regeln", {}).items():
-        if e.get("freigegeben") and e.get("nicht_neu_geprueft_seit"):
-            tage = tage_seit(e["nicht_neu_geprueft_seit"], heute)
-            if tage is None or tage > MAX_TAGE_OHNE_PRUEFUNG:
-                namen.append(name)
+        daten = [d for d in (e.get("geprueft_am"), e.get("nicht_neu_geprueft_seit")) if d]
+        if not daten and freigabe.get("geprueft_am"):
+            daten.append(freigabe["geprueft_am"])
+        alter = (tage_seit(d, heute) for d in daten)
+        if e.get("freigegeben") and any(t is None or t > MAX_TAGE_OHNE_PRUEFUNG for t in alter):
+            namen.append(name)
     return namen
 
 
