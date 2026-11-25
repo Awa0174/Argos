@@ -75,7 +75,10 @@ def entscheidungen(daten: dict[str, pd.DataFrame], horizont: int = 5, ticker: st
     (Spalten u. a. p, signal, grund). signal = 1 heisst: heute Abend Gold kaufen oder halten."""
     tage = daten[ticker].index
     X, _gruppen = katalog(ticker).baue(tage, daten)
-    y = mm.ziel_richtung(daten[ticker]["Close"], horizont)
+    rendite = daten[ticker]["Close"].shift(-horizont) / daten[ticker]["Open"].shift(-1) - 1
+    kosten = v.KostenModell()
+    rundreise = 2 * (kosten.satz() + kosten.gebuehr_fix / kosten.konto)
+    y = (rendite > rundreise).astype(float).where(rendite.notna())
     lauf = dict(horizont=horizont, start=ANLAUF, neu_alle=63)
     roh = {"Logistisch": pg.walk_forward_prognose(X, y, pg.logistisch, "Logistisch", **lauf),
            "Boosting": pg.walk_forward_prognose(X, y, gb.gradient_boosting, "Boosting", **lauf)}

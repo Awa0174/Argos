@@ -181,7 +181,7 @@ def laufe(daten: dict[str, pd.DataFrame], variante: Variante | None = None, term
 
 def einfache_regel(daten: dict[str, pd.DataFrame], sma_tage: int = SMA_TAGE) -> Lauf:
     """Die Regel ohne Risiko-Schicht: ueber dem SMA investiert, das Konto gleichmaessig verteilt."""
-    sim = v.simuliere(daten, v.sma_strategie(daten, {"sma": sma_tage}), KOSTEN)
+    sim = v.simuliere(daten, v.sma_strategie(daten, {"sma": sma_tage}), KOSTEN, korb_umschichten=False)
     start = sim.renditen.index[sma_tage]
     return Lauf(EINFACH, sim.renditen.loc[start:], sim.gewichte.sum(axis=1).loc[start:],
                 {"trades": sim.trades}, [])
@@ -362,8 +362,8 @@ def bericht(e: dict, quelle: str, holdout_start=None) -> list[str]:
     aus += _tabelle_text(t.loc[[EINFACH, GEGENPROBE]], False)
     aus.append(f"   Abstand: {abstand * 100:.2f} Prozentpunkte CAGR, erlaubt sind {GEGENPROBE_GRENZE * 100:.2f}. "
                + ("Gegenprobe bestanden." if abstand <= GEGENPROBE_GRENZE else "Gegenprobe NICHT bestanden."))
-    aus.append("   Ein Rest ist normal: Die einfache Regel haelt jeden Wert immer auf genau einem festen Anteil, der")
-    aus.append("   Backtest kauft einmal und laesst laufen. Steigen die Kurse stark, waechst dieser Rest.")
+    aus.append("   Beide Rechnungen halten Stuecke bis zum Ausstiegssignal. Rundung auf ganze Stuecke und")
+    aus.append("   die Verteilung des verfuegbaren Geldes bei gleichzeitigen Kaeufen koennen zu Abweichungen fuehren.")
     if abstand > GEGENPROBE_GRENZE:
         aus += ["   Lies Abschnitt 3 deshalb mit Vorsicht: Ein Unterschied, der kleiner ist als dieser Abstand,",
                 "   sagt nichts. Der grosse Abstand kann vom Laufenlassen kommen oder von einem Fehler im Geruest.",
