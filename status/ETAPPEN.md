@@ -738,3 +738,16 @@ handeln dürfen nur Regeln, die ihren Test bestanden haben.
 die Firmen pro Jahr (aus den Insider-Datensätzen der SEC, also auch verschwundene Firmen), prüft an einer festen
 Stichprobe von 120 Firmen, ob die SEC Quartalsgewinne und Pressetage hat, und fragt Alpaca nach Kursen. Keine
 Renditen, nichts nach dem 31.12.2022 (9 Tests). Bericht: `unternehmen/ergebnisse/ueberraschung_datencheck.md`.
+
+**Schritt 1, Eintrag (26.11.2026):** Die Regel steht in `HYPOTHESEN.md` unter „Studie: Gewinnüberraschungen bei
+kleinen Firmen“, vor dem Code festgehalten: 2.000 fest gezogene Firmen, Überraschung (SUE) ab 2,0, Signaltag ist
+der Tag der Pressemitteilung (sonst des Quartalsberichts), Filter wie in der Insider-Studie (Umsatz 0,1 bis
+10 Mio. USD, Kurs ab 2 USD), Kauf zum Schlusskurs der ersten Kerze am oder nach dem Signaltag, 63 Handelstage
+halten, 0,5 % Kosten je Seite, 30 % Abschlag bei verschwundenen Firmen im Minus, Vergleich IWM, Messfenster
+April 2016 bis Dezember 2022, p unter 0,05. Alles ab 2023 ist Holdout und wird vom Programm nicht abgefragt.
+
+**Schritt 2, Programm:** `python -m unternehmen.ueberraschung_studie` (15 Tests). Der erste vollständige Lauf
+zählt. Der Lauf lädt die Gewinnzahlen von 2.000 Firmen bei der SEC und danach die Kurse bei Alpaca und dauert
+mehrere Stunden. Fertige Firmen liegen in `unternehmen/sec_cache/ueberraschung_firmen/`, Kurse in
+`unternehmen/sec_cache/alpaca_tage/`: Ein abgebrochener Lauf kann einfach neu gestartet werden.
+Bericht: `unternehmen/ergebnisse/ueberraschung_<Laufkennung>.md`.
