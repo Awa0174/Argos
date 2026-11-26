@@ -751,3 +751,9 @@ zählt. Der Lauf lädt die Gewinnzahlen von 2.000 Firmen bei der SEC und danach 
 mehrere Stunden. Fertige Firmen liegen in `unternehmen/sec_cache/ueberraschung_firmen/`, Kurse in
 `unternehmen/sec_cache/alpaca_tage/`: Ein abgebrochener Lauf kann einfach neu gestartet werden.
 Bericht: `unternehmen/ergebnisse/ueberraschung_<Laufkennung>.md`.
+
+**Schritt 3, Ergebnis (26.11.2026): nicht bestätigt.** Lauf S261126-034317-4c64, erster vollständiger Lauf.
+Sharpe-Unterschied nach Kosten -0,38 (Regel 0,11, IWM 0,49), p = 0,954. Keine der drei Bedingungen erfüllt. Die
+Regel brachte +0,33 % pro Jahr, IWM +8,39 %; in fünf von sieben Jahren lag sie nicht vorn oder klar hinten. 867
+Positionen aus 2.502 Signalen bei 2.000 Firmen, keine Abfragefehler. Der Holdout ab 2023 bleibt zu. Die Regel wird
+nicht angepasst. Bericht: `unternehmen/ergebnisse/ueberraschung_S261126-034317-4c64.md`.
