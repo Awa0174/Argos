@@ -726,3 +726,15 @@ aus 4419 Signalen. Nur 4 Positionen gelten als verschwunden, das ist für kleine
 Vermutlich fehlen bei Alpaca verschwundene Firmen, das Ergebnis wäre dann noch zu freundlich. Der Holdout ab 2023
 bleibt zu. Die Regel wird nicht angepasst. Bericht: `unternehmen/ergebnisse/insider_S261125-214157-babb.md`.
 
+## Richtung ab 26.11.2026: Kern und Versuche
+
+Awa hat am 26.11.2026 entschieden: Der Kern von Argos ist Marktrendite mit kleineren Einbrüchen (Trendfilter,
+Trend-Korb). Er läuft bereits jeden Abend im Schattenbetrieb mit, Auswertung mit `python schatten_auswerten.py`.
+Daneben werden weiter Nischen geprüft, jede mit Datencheck, Eintrag in `HYPOTHESEN.md` und einem Lauf.
+Echte Demo-Orders für den Kern gibt es vorerst nicht: US500 ist auf dem MetaQuotes-Demokonto gesperrt, und
+handeln dürfen nur Regeln, die ihren Test bestanden haben.
+
+**Nächster Versuch, Gewinnüberraschungen, Schritt 0:** `python -m unternehmen.ueberraschung_datencheck` zählt
+die Firmen pro Jahr (aus den Insider-Datensätzen der SEC, also auch verschwundene Firmen), prüft an einer festen
+Stichprobe von 120 Firmen, ob die SEC Quartalsgewinne und Pressetage hat, und fragt Alpaca nach Kursen. Keine
+Renditen, nichts nach dem 31.12.2022 (9 Tests). Bericht: `unternehmen/ergebnisse/ueberraschung_datencheck.md`.
