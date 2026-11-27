@@ -778,3 +778,10 @@ Messfenster Januar 2007 bis Dezember 2022, p unter 0,05. Alles ab 2023 ist Holdo
 **A, Schritt 2, Programm:** `python -m nischen.fonds_studie` (15 Tests). Der erste vollständige Lauf zählt.
 Geladene Reihen liegen in `nischen/cache/`, ein abgebrochener Lauf kann neu gestartet werden.
 Bericht: `nischen/ergebnisse/fonds_<Laufkennung>.md`.
+
+**B, Schritt 0 (Rückkaufangebote für Kleinstmengen):** `python -m nischen.rueckkauf_datencheck` zählt in den
+Quartalslisten der SEC die Rückkaufangebote (Form SC TO-I, ohne Nachträge) von 2016 bis 2022 und liest eine
+feste Zufallsstichprobe von 150 Meldungen: Wie oft steht dort ein Vorrang für Kleinstmengen (unter 100 Stück),
+und wie viele davon sind gewöhnliche Firmen statt Fonds? Keine Renditen, keine Kurse, nichts nach dem
+31.12.2022 (8 Tests). Bericht: `nischen/ergebnisse/rueckkauf_datencheck.md`. Erst mit diesem Bericht wird
+entschieden, ob daraus ein Entwurf für eine Studie wird.
