@@ -757,3 +757,14 @@ Sharpe-Unterschied nach Kosten -0,38 (Regel 0,11, IWM 0,49), p = 0,954. Keine de
 Regel brachte +0,33 % pro Jahr, IWM +8,39 %; in fünf von sieben Jahren lag sie nicht vorn oder klar hinten. 867
 Positionen aus 2.502 Signalen bei 2.000 Firmen, keine Abfragefehler. Der Holdout ab 2023 bleibt zu. Die Regel wird
 nicht angepasst. Bericht: `unternehmen/ergebnisse/ueberraschung_S261126-034317-4c64.md`.
+
+## Neue Nischen ab 26.11.2026 abends: nur noch Ideen mit einem Grund
+
+Nach fünf Studien ohne Beleg gilt für neue Versuche: nur Ideen, bei denen sich vorher sagen lässt, warum große
+Anleger den Vorteil liegen lassen. Awa hat am 26.11.2026 zwei gewählt: (A) Abschläge bei geschlossenen Fonds,
+(B) Rückkaufangebote, die Kleinstmengen bevorzugen. Bezahlte Kursdaten mit verschwundenen Firmen sind für später
+vorgemerkt und brauchen Awas ausdrückliches Ja.
+
+**A, Schritt 0:** `python -m nischen.fonds_datencheck` prüft an einer festen Liste von 146 Fonds, ob Yahoo
+Börsenkurse und Fondswerte (X + Kürzel + X) liefert und wie weit beide zurückreichen. Keine Renditen, keine
+Abschläge, nichts nach dem 31.12.2022 (6 Tests). Bericht: `nischen/ergebnisse/fonds_datencheck.md`.

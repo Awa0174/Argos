@@ -75,6 +75,7 @@ echtdaten/rohdaten/
 # Ereignisstudien: Probelaeufe mit kuenstlichen Kursen (echte Ergebnisse gehoeren ins Repo)
 ereignisse/ergebnisse/*demo*
 referenz/ergebnisse/*demo*
+nischen/ergebnisse/*demo*
 
 paper_lauf.lock
 nachrichten_archiv*.jsonl.lock
