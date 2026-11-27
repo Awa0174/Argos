@@ -25,6 +25,30 @@ Awa entscheidet, welche Idee als Nächstes geprüft wird.
   Veröffentlichung im Schnitt deutlich kleiner (McLean und Pontiff, 2016,
   Journal of Finance). Jede Karte rechnet damit.
 
+## Auswahlregeln (Awa, 27.11.2026)
+
+Ziel: Von bisher etwa 1 aus 7 geprüften Ideen sollen mehr bestehen. Darum
+bevorzugt der Ideensucher Ideen mit diesen vier Eigenschaften. Jede Karte sagt,
+welche davon zutreffen.
+
+1. **Mechanik vor Muster.** Ein Vorteil, der aus einem Vertrag oder einer
+   Regel folgt (zum Beispiel ein Rückkaufangebot zu festem Preis, eine
+   Indexregel, ein Fondswert), geht vor einem rein statistischen Muster in
+   Kursen.
+2. **Ein Verkäufer, der verkaufen muss.** Es gibt jemanden, der verkaufen
+   muss (Indexregel, Vorschrift, Fondsauflösung, Steuertermin) oder der
+   freiwillig schlecht handelt. Sein Verlust ist unser möglicher Gewinn.
+3. **Hält nach der Veröffentlichung.** Unabhängige Arbeiten fanden den Effekt
+   auch Jahre nach der ersten Studie noch, am besten in Ecken mit
+   Handelshürden (klein, wenig Umsatz, Handarbeit), in denen große Fonds nicht
+   handeln können.
+4. **Genug Fälle für einen scharfen Test.** Genug Ereignisse und ein langer
+   Zeitraum, damit ein Lauf vor dem Holdout ein klares Urteil geben kann.
+
+Wichtig: Trefferchance und Gewinngröße ziehen gegeneinander. Ein sehr
+sicherer mechanischer Vorteil ist oft klein oder selten. Jede Karte nennt
+deshalb beides grob.
+
 ## Vorlage für eine Ideenkarte
 
 ```
@@ -39,6 +63,9 @@ Awa entscheidet, welche Idee als Nächstes geprüft wird.
   Konto, gibt es den Markt beim Broker?
 - Nähe zu bisherigen Ideen: welche, und warum es trotzdem etwas Neues ist.
 - Erwartung nach Veröffentlichung: wie groß der Vorteil heute realistisch ist.
+- Auswahlregeln erfüllt: 1 Mechanik / 2 Zwangsverkäufer / 3 hält nach
+  Veröffentlichung / 4 genug Fälle (je ja, teils oder nein, mit einem Satz).
+- Trefferchance gegen Gewinngröße: grob, zum Beispiel "sicher, aber klein".
 - Stand: neu (wartet auf Awa)
 ```
 
