@@ -79,3 +79,4 @@ nischen/ergebnisse/*demo*
 
 paper_lauf.lock
 nachrichten_archiv*.jsonl.lock
+nischen/cache/
