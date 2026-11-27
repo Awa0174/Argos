@@ -122,7 +122,7 @@ def alle_laden(laden, cache: Path | None = None, melden=print, bekannt: dict | N
             kurs = reihe(laden, ticker, cache)
             nav = reihe(laden, fc.nav_symbol(ticker), cache) if len(kurs) else pd.DataFrame(columns=SPALTEN)
             hatte_kurs, hatte_nav = bekannt.get(ticker, (False, False))
-            if (hatte_kurs and not len(kurs)) or (hatte_nav and not len(nav)):
+            if (hatte_kurs and not len(kurs)) or (len(kurs) and hatte_nav and not len(nav)):
                 raise RuntimeError(f"{ticker}: Yahoo lieferte nichts, obwohl der Datencheck Daten gezählt hat")
         except ValueError:
             raise
