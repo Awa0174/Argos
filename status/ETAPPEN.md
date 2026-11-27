@@ -768,3 +768,20 @@ vorgemerkt und brauchen Awas ausdrückliches Ja.
 **A, Schritt 0:** `python -m nischen.fonds_datencheck` prüft an einer festen Liste von 146 Fonds, ob Yahoo
 Börsenkurse und Fondswerte (X + Kürzel + X) liefert und wie weit beide zurückreichen. Keine Renditen, keine
 Abschläge, nichts nach dem 31.12.2022 (6 Tests). Bericht: `nischen/ergebnisse/fonds_datencheck.md`.
+
+**A, Schritt 1, festgeschrieben (27.11.2026):** Awa hat den Entwurf gelesen, sich erklären lassen und die
+Umsetzung freigegeben. Der Eintrag steht in `HYPOTHESEN.md` unter „Studie: Abschläge bei geschlossenen Fonds“:
+Kauf, wenn der Abschlag mindestens 2 Streuungen unter seinem Mittel der letzten 252 Tage liegt, Kauf zum
+Schlusskurs des Folgetags, 63 Kurstage halten, 0,3 % Kosten je Seite, Vergleich alle Fonds der Liste halten,
+Messfenster Januar 2007 bis Dezember 2022, p unter 0,05. Alles ab 2023 ist Holdout.
+
+**A, Schritt 2, Programm:** `python -m nischen.fonds_studie` (15 Tests). Der erste vollständige Lauf zählt.
+Geladene Reihen liegen in `nischen/cache/`, ein abgebrochener Lauf kann neu gestartet werden.
+Bericht: `nischen/ergebnisse/fonds_<Laufkennung>.md`.
+
+**B, Schritt 0 (Rückkaufangebote für Kleinstmengen):** `python -m nischen.rueckkauf_datencheck` zählt in den
+Quartalslisten der SEC die Rückkaufangebote (Form SC TO-I, ohne Nachträge) von 2016 bis 2022 und liest eine
+feste Zufallsstichprobe von 150 Meldungen: Wie oft steht dort ein Vorrang für Kleinstmengen (unter 100 Stück),
+und wie viele davon sind gewöhnliche Firmen statt Fonds? Keine Renditen, keine Kurse, nichts nach dem
+31.12.2022 (8 Tests). Bericht: `nischen/ergebnisse/rueckkauf_datencheck.md`. Erst mit diesem Bericht wird
+entschieden, ob daraus ein Entwurf für eine Studie wird.
