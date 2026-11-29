@@ -793,3 +793,11 @@ nur in Absturzmonaten, und die festgelegte Depotrechnung zählt dort mitten im M
 vollem Gewicht. Je Position sind es nur +2,38 % vor Kosten in drei Monaten. Das Urteil bleibt stehen, als Beleg
 für „Markt schlagen“ reicht es so noch nicht. Der Holdout ab 2023 bleibt zu, bis Awa Ja sagt und vorher eine
 Depotrechnung mit festem Kapital festgeschrieben ist. Einzelheiten in `HYPOTHESEN.md`.
+
+**B, Ergebnis des Datenchecks (29.11.2026):** 3.142 Rückkaufangebote 2016 bis 2022 (374 bis 526 pro Jahr), die
+meisten von nicht börsengehandelten Fonds. In der Stichprobe von 150 Meldungen (alle lesbar) haben nur 6 eine
+Vorrang-Formulierung für Kleinstmengen. Die Fonds-Erkennung des Programms ist zu grob (sie hält auch White
+Mountains und Herbalife für Fonds, weil das Gesetz von 1940 im Standardtext vorkommt). Von Hand gelesen sind
+3 der 6 gewöhnliche Firmen. Hochgerechnet sind das etwa 3 bis 9 Fälle pro Jahr, also 20 bis 60 in sieben
+Jahren. Das ist zu wenig für eine Studie mit Statistik, und der Gewinn je Fall ist auf 99 Aktien begrenzt.
+B wird deshalb nicht zur Studie und ruht. Bericht: `nischen/ergebnisse/rueckkauf_datencheck.md`.
