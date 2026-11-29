@@ -801,3 +801,17 @@ Mountains und Herbalife für Fonds, weil das Gesetz von 1940 im Standardtext vor
 3 der 6 gewöhnliche Firmen. Hochgerechnet sind das etwa 3 bis 9 Fälle pro Jahr, also 20 bis 60 in sieben
 Jahren. Das ist zu wenig für eine Studie mit Statistik, und der Gewinn je Fall ist auf 99 Aktien begrenzt.
 B wird deshalb nicht zur Studie und ruht. Bericht: `nischen/ergebnisse/rueckkauf_datencheck.md`.
+
+**A, Diagnose mit festem Kapital (29.11.2026):** Auf Awas Wunsch werden die alten Zahlen realistisch
+nachgerechnet. `python -m nischen.fonds_depot` (12 Tests) führt dieselben Positionen der Studie in einem echten
+Depot: 20 Plätze, je Kauf ein Zwanzigstel des Depotwerts, kein Platz frei heißt verfallen, Bargeld ohne Zins.
+Vorab festgelegt in `HYPOTHESEN.md` unter „Diagnose: Fonds-Regel mit festem Kapital“. Die Diagnose entscheidet
+nichts und gibt kein Urteil, die Studie bleibt unverändert, der Holdout ab 2023 bleibt zu.
+Bericht: `nischen/ergebnisse/fonds_depot_<Laufkennung>.md`.
+
+**A, Ergebnis der Diagnose (30.11.2026):** Lauf S261129-232151-20b6. Die Rechnung der Studie ergibt wieder +0,60,
+mit festem Kapital sind es -0,21 (Depot 0,25, Vergleich 0,46), mit doppelten Kosten -0,31. Depot +2,38 % pro
+Jahr gegen +5,92 %. Nur 690 der 1.629 Positionen konnten gekauft werden, im Mittel waren 56 % investiert. Der
+Vorsprung der Studie kam aus der Depotrechnung, nicht aus der Regel. Das Urteil „bestätigt“ bleibt formal
+eingetragen, gilt aber nicht als Beleg. Der Holdout ab 2023 bleibt zu. Lehre: Bei Regeln, deren Signale sich in
+Abstürzen häufen, gilt künftig von Anfang an ein Depot mit festem Kapital.
