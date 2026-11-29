@@ -785,3 +785,11 @@ feste Zufallsstichprobe von 150 Meldungen: Wie oft steht dort ein Vorrang für K
 und wie viele davon sind gewöhnliche Firmen statt Fonds? Keine Renditen, keine Kurse, nichts nach dem
 31.12.2022 (8 Tests). Bericht: `nischen/ergebnisse/rueckkauf_datencheck.md`. Erst mit diesem Bericht wird
 entschieden, ob daraus ein Entwurf für eine Studie wird.
+
+**A, Ergebnis (27.11.2026):** bestätigt nach den vorab festgelegten Bedingungen. Lauf S261127-130958-505f:
+Sharpe-Unterschied nach Kosten +0,60 (Regel 1,06, Vergleich 0,46), p unter 0,0002, mit doppelten Kosten +0,46,
+größtes Jahr 2008 mit 22 %. 1.629 Positionen. Einschränkung, nach dem Lauf erkannt: Der Vorsprung entsteht fast
+nur in Absturzmonaten, und die festgelegte Depotrechnung zählt dort mitten im Monat gekaufte Positionen mit
+vollem Gewicht. Je Position sind es nur +2,38 % vor Kosten in drei Monaten. Das Urteil bleibt stehen, als Beleg
+für „Markt schlagen“ reicht es so noch nicht. Der Holdout ab 2023 bleibt zu, bis Awa Ja sagt und vorher eine
+Depotrechnung mit festem Kapital festgeschrieben ist. Einzelheiten in `HYPOTHESEN.md`.
