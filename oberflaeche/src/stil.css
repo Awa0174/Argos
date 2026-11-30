@@ -125,34 +125,58 @@ tr:last-child td { border-bottom: 0; }
 .pruefliste { list-style: none; padding: 0; margin: 0; }
 .pruefliste li { padding: 3px 0; }
 
-/* Uebersicht der 90 Bausteine */
-.legende { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-bottom: 12px; font-size: 13px; }
-.farbfeld { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -1px; }
-.kategorie { margin-top: 14px; }
-.kategorie-kopf { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 6px; }
-.baustein-raster { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
-.baustein {
-  display: flex; gap: 6px; align-items: flex-start; text-align: left; font: inherit; font-size: 12.5px;
-  border: 0; border-radius: 8px; padding: 6px 8px; cursor: pointer; line-height: 1.3; min-height: 44px;
-  color: #10141c;
-}
-.baustein .nr { font-weight: 700; min-width: 18px; }
-.baustein .bname { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.baustein.gewaehlt { outline: 2px solid var(--text); outline-offset: 1px; }
-.z-echt { background: var(--z-echt); color: #fff; }
-.z-kuenstlich { background: var(--z-kuenstlich); }
-.z-wartet_auf_awa { background: var(--z-wartet); }
-.z-teilweise { background: var(--z-teilweise); }
-.z-nicht_gebaut { background: var(--z-nicht); }
-.z-fehlt { background: var(--z-fehlt); color: var(--text-leise); }
-.marke { font-size: 12px; padding: 1px 8px; border-radius: 999px; }
-.detail {
-  border: 1px solid var(--linie); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px;
-  display: grid; gap: 4px; font-size: 13.5px;
-}
-.detail .marke { justify-self: start; }
-
 @media (max-width: 640px) {
   header, main { padding-left: 16px; padding-right: 16px; }
   .raster { grid-template-columns: 1fr; }
 }
+
+/* Startseite: Ampel */
+.ampel {
+  display: flex; gap: 16px; align-items: flex-start; border-radius: 12px; padding: 16px 18px;
+  border: 1px solid var(--linie); background: var(--flaeche);
+}
+.ampel-licht { width: 22px; height: 22px; border-radius: 50%; flex: none; margin-top: 3px; }
+.ampel-titel { font-weight: 650; font-size: 18px; margin-bottom: 2px; }
+.ampel-gruen .ampel-licht { background: var(--gut); }
+.ampel-gruen { background: var(--gut-flaeche); border-color: transparent; }
+.ampel-gelb .ampel-licht { background: var(--z-wartet); }
+.ampel-gelb { background: var(--gelb-flaeche); border-color: transparent; }
+.ampel-rot .ampel-licht { background: var(--schlecht); }
+.ampel-rot { background: var(--schlecht-flaeche); border-color: var(--schlecht); }
+:root { --gelb-flaeche: #fbf1dd; }
+@media (prefers-color-scheme: dark) { :root { --gelb-flaeche: #3a2f17; } }
+
+/* Kern: Fortschritt bis zur Aussagekraft */
+.fortschritt { height: 8px; background: var(--hintergrund); border-radius: 999px; overflow: hidden; }
+.fortschritt > div { height: 100%; background: var(--akzent); }
+.erklaerung p { margin: 6px 0; }
+details > summary { cursor: pointer; }
+
+/* Studien */
+.urteil {
+  display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 9px; border-radius: 999px;
+  background: var(--hintergrund); color: var(--text-leise); white-space: nowrap;
+}
+.urteil-widerlegt, .urteil-nicht-bestaetigt { background: var(--schlecht-flaeche); color: var(--schlecht); }
+.urteil-offen { background: var(--gelb-flaeche); color: var(--text); }
+.urteil-kein-Beleg { background: var(--gelb-flaeche); color: var(--text); }
+.urteil-bestaetigt { background: var(--gut-flaeche); color: var(--gut); }
+.urteil-legende { display: grid; gap: 4px; margin-top: 8px; font-size: 13.5px; }
+.studie { border-bottom: 1px solid var(--linie); padding: 8px 0; }
+.studie:last-child { border-bottom: 0; }
+.studie > summary { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: baseline; list-style: none; }
+.studie > summary::-webkit-details-marker { display: none; }
+.studie > summary::before { content: "▸"; color: var(--text-leise); }
+.studie[open] > summary::before { content: "▾"; }
+.studie-name { font-weight: 600; min-width: 190px; }
+.studie-haupt { font-variant-numeric: tabular-nums; margin-left: auto; }
+.studie-inhalt { padding: 6px 0 4px 18px; }
+.studie-inhalt p { margin: 4px 0; }
+.studie-lauf { margin-top: 10px; }
+.md-rahmen { border: 1px solid var(--linie); border-radius: 8px; padding: 4px 14px; margin-top: 6px; max-height: 70vh; overflow: auto; }
+
+/* Markdown */
+.md p { margin: 6px 0; }
+.md ul, .md ol { margin: 6px 0; padding-left: 22px; }
+.md-kopf { margin: 14px 0 4px; }
+.md a { color: var(--akzent); }

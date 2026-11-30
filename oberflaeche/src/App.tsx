@@ -1,27 +1,26 @@
 // Rahmen der Oberflaeche: laedt daten.json einmal und zeigt die Seiten als Reiter.
 import { useEffect, useState } from "react";
-import { Backtest } from "./seiten/Backtest";
-import { Berichte } from "./seiten/Berichte";
+import { Heute } from "./seiten/Heute";
+import { Ideen } from "./seiten/Ideen";
+import { Kern } from "./seiten/Kern";
 import { Paper } from "./seiten/Paper";
-import { Signale } from "./seiten/Signale";
-import { Uebersicht } from "./seiten/Uebersicht";
-import { Validierung } from "./seiten/Validierung";
+import { Studien } from "./seiten/Studien";
 import type { ArgosDaten } from "./typen";
 
 // Neue Seite? Hier eine Zeile ergaenzen und die Datei in src/seiten/ anlegen.
+// abschnitt = welcher Teil von daten.json zur Seite gehoert (fuer den roten Fehlerpunkt am Reiter).
 const SEITEN = [
-  { id: "uebersicht", titel: "Übersicht", Seite: Uebersicht },
-  { id: "backtest", titel: "Backtest & Risiko", Seite: Backtest },
-  { id: "signale", titel: "Gold-Signale", Seite: Signale },
-  { id: "validierung", titel: "Validierung", Seite: Validierung },
-  { id: "paper", titel: "Paper Trading", Seite: Paper },
-  { id: "berichte", titel: "Berichte", Seite: Berichte },
-];
+  { id: "heute", titel: "Heute", Seite: Heute, abschnitt: "heute" },
+  { id: "kern", titel: "Kern", Seite: Kern, abschnitt: "kern" },
+  { id: "paper", titel: "Paper & Risiko", Seite: Paper, abschnitt: "paper" },
+  { id: "studien", titel: "Studien", Seite: Studien, abschnitt: "studien" },
+  { id: "ideen", titel: "Ideen", Seite: Ideen, abschnitt: "ideen" },
+] as const;
 
 export function App() {
   const [daten, setDaten] = useState<ArgosDaten | null>(null);
   const [fehler, setFehler] = useState<string | null>(null);
-  const [seite, setSeite] = useState(() => location.hash.slice(1) || "uebersicht");
+  const [seite, setSeite] = useState(() => location.hash.slice(1) || "heute");
 
   useEffect(() => {
     fetch("daten.json", { cache: "no-store" })
@@ -32,7 +31,7 @@ export function App() {
       .then(setDaten)
       .catch((e: Error) => setFehler(e.message));
     // Zurueck-Knopf im Browser oder Link mit #seite -> Reiter wechseln
-    const beiHash = () => setSeite(location.hash.slice(1) || "uebersicht");
+    const beiHash = () => setSeite(location.hash.slice(1) || "heute");
     window.addEventListener("hashchange", beiHash);
     return () => window.removeEventListener("hashchange", beiHash);
   }, []);
@@ -50,8 +49,8 @@ export function App() {
           <span className="logo">Argos</span>
           {daten && (
             <span className="leise">
-              Stand {daten.erzeugt}
-              {daten.demo && <span className="demo-marke">KÜNSTLICHE KURSE</span>}
+              Stand {daten.lokal_aufgefrischt ?? daten.erzeugt}
+              {daten.demo && <span className="demo-marke">SEITE KERN MIT KÜNSTLICHEN KURSEN</span>}
             </span>
           )}
         </div>
@@ -59,7 +58,9 @@ export function App() {
           {SEITEN.map((s) => (
             <button key={s.id} className={s.id === aktuell.id ? "aktiv" : ""} onClick={() => wechseln(s.id)}>
               {s.titel}
-              {daten && s.id !== "uebersicht" && <Punkt daten={daten} id={s.id} />}
+              {daten && daten.abschnitte[s.abschnitt]?.ok === false && (
+                <span className="fehler-punkt" title="Hier gab es einen Fehler" />
+              )}
             </button>
           ))}
         </nav>
@@ -68,7 +69,7 @@ export function App() {
         {fehler && (
           <div className="fehlerbox">
             <strong>{fehler}</strong>
-            <p>Starte zuerst im Ordner trading_ki: <code>python oberflaeche_starten.py --demo</code></p>
+            <p>Starte zuerst im Ordner trading_ki: <code>python oberflaeche_starten.py</code></p>
           </div>
         )}
         {!daten && !fehler && <p className="hinweis">Lade daten.json …</p>}
@@ -76,14 +77,4 @@ export function App() {
       </main>
     </div>
   );
-}
-
-/** Kleiner roter Punkt am Reiter, wenn der Abschnitt einen Fehler hatte. */
-function Punkt(props: { daten: ArgosDaten; id: string }) {
-  const zuordnung: Record<string, (keyof ArgosDaten["abschnitte"])[]> = {
-    backtest: ["backtest", "risiko"], signale: ["signale"], validierung: ["validierung"],
-    paper: ["paper"], berichte: ["berichte"],
-  };
-  const kaputt = (zuordnung[props.id] ?? []).some((k) => props.daten.abschnitte[k]?.ok === false);
-  return kaputt ? <span className="fehler-punkt" title="Hier gab es einen Fehler" /> : null;
 }
