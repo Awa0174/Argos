@@ -4,144 +4,157 @@
 
 export type Zahl = number | null; // null = "kein Wert" (in Python: NaN oder None)
 
-/** Eine Zeile einer Kurve: Datum plus beliebig viele Linien, z. B. {datum, "SMA 200": 1.4} */
+/** Eine Zeile einer Kurve: Datum plus beliebig viele Linien, z. B. {datum, Equity: 10000} */
 export type KurvenPunkt = { datum: string } & Record<string, Zahl | string>;
-
-export interface Kennzahlen {
-  CAGR: Zahl;
-  Vola: Zahl;
-  Sharpe: Zahl;
-  MaxDD: Zahl;
-  Tage: Zahl;
-}
 
 /** Jeder Abschnitt ist entweder ok (mit daten) oder hat einen Fehler. */
 export type Abschnitt<T> =
   | { ok: true; daten: T; sekunden: number }
   | { ok: false; fehler: string; details: string; sekunden: number };
 
-export interface TestDatei {
-  datei: string;
-  anzahl: number;
-  fehlgeschlagen: number;
-  ok: boolean;
-  sekunden: number;
-  ausgabe: string;
+// ---- Seite Heute ----
+export interface Auffaelligkeit { stufe: string; text: string }
+export interface SymbolHeute {
+  symbol: string;
+  letzte_kerze: string | null;
+  schluss: Zahl;
+  investiert: boolean | null;
+  status: string | null;
+}
+export interface LetzterLauf {
+  lauf_id: string;
+  tag: string;
+  modus: string;
+  zeit_start: string;
+  zeit_ende: string;
+  konto: { demo: boolean | null; waehrung: string | null; equity: Zahl };
+  regeln_heute: { entschieden?: string[]; schatten?: number; stimmen?: number };
+  symbole: SymbolHeute[];
+  positionen: number;
+  kaufsperre_grund: string;
+  notaus_grund: string;
+  auffaelligkeiten: Auffaelligkeit[];
+}
+export interface RegelHeute {
+  regel: string;
+  kern: boolean;
+  freigegeben: boolean;
+  uebung: boolean;
+  investiert: boolean;
+  maerkte: number;
+  maerkte_investiert: number;
+  datenstand: string;
+}
+export interface Heute {
+  ampel: { farbe: "rot" | "gelb" | "gruen"; gruende: string[] };
+  notaus: boolean;
+  kaufsperre: boolean;
+  lauf: LetzterLauf | null;
+  verlauf: { tag: string; lauf_id: string; modus: string; achtung: number; hinweise: number; equity: Zahl }[];
+  schatten: { lauf: string; regeln: RegelHeute[] } | null;
 }
 
-// ---- status/bausteine.json (Bestandsaufnahme der 90 Bausteine) ----
-export interface Kategorie {
-  id: string;
-  name: string;
-  bereich: string;
-  ort: string;
-  tests?: { anzahl: number; ergebnis: string } | null;
+// ---- Seite Kern ----
+export interface KernRegel {
+  regel: string;
+  kern: boolean;
+  freigegeben: string | null;   // "ja", "Uebung" oder "-"
+  tage: number | null;
+  rendite: Zahl;
+  halten: Zahl;
+  sharpe: Zahl;
+  sharpe_halten: Zahl;
+  unsicherheit: Zahl;
+  maerkte: number | null;
+  von: string | null;
+  bis: string | null;
+  hinweis: string;
 }
-export interface Baustein {
-  nr: number | null;
-  id?: string;
-  kategorie: string;
-  name: string;
-  zustand: string;
-  datei?: string | null;
-  braucht?: string | null;
-  notiz?: string | null;
-}
-export interface Status {
-  stand: string;
-  zustaende: Record<string, string>;
-  kategorien: Kategorie[];
-  bausteine: Baustein[];
+export interface Kern {
+  regeln: KernRegel[];
+  hinweise: string[];
+  min_tage: number;
+  kern_namen?: string[];
 }
 
-export interface Backtest {
-  ticker: string;
-  sma_tage: number;
-  von: string;
-  bis: string;
-  holdout_ab: string | null;   // nur mit echten Kursen: Ab hier bleibt der Holdout zu
-  trades: number;
-  kennzahlen: Record<string, Kennzahlen>;
-  kurve: KurvenPunkt[];
-  kurs: KurvenPunkt[];
+// ---- Seite Paper & Risiko ----
+export interface Auftrag {
+  zeit: string;
+  lauf_id: string;
+  auftrag_id: string;
+  symbol: string;
+  aktion: string;
+  menge: Zahl;
+  kurs: Zahl;
+  stop: Zahl;
+  grund: string;
+  klasse?: string;
+  text?: string;
+  retcode?: Zahl;
+  kommentar?: string;
+  abgleich?: string;
 }
-
-export interface Risiko {
-  werte: Record<string, string>;
-  start_kapital: number;
-  von: string;
-  bis: string;
-  holdout_ab: string | null;
-  trades: number | null;
-  kennzahlen: Record<string, Kennzahlen>;
-  kurve: KurvenPunkt[];
-  drawdown: KurvenPunkt[];
-  eingriffe: { art: string; anzahl: number }[];
-  protokoll_ende: string[];
-  einstellungen: Record<string, Zahl | string>;
-}
-
-export interface SignalZeile extends Partial<Kennzahlen> {
-  signal: string;
-  parameter?: string;
-  trades?: number;
-  investiert?: Zahl;
-  fehler?: string;
-}
-export interface Signale {
-  lagebild: Record<string, string | Zahl>;
-  holdout_ab: string;
-  tabelle: SignalZeile[];
-  kurve: KurvenPunkt[];
-  gold: KurvenPunkt[];
-}
-
-export interface Validierung {
-  werte: string[];
-  entwicklung: string;
-  holdout_ab: string;
-  walk_forward: {
-    Training: string;
-    Test: string;
-    bester_Param: string;
-    Sharpe_Training: Zahl;
-    Sharpe_Test: Zahl;
-  }[];
-  effizienz: Zahl;
-  parameter_stabil: boolean;
-  kurve: KurvenPunkt[];
-  kosten_stress: { stufe: string; CAGR: Zahl; Sharpe: Zahl; MaxDD: Zahl }[];
-  monte_carlo: Record<string, Zahl>;
-  histogramm: { von: Zahl; bis: Zahl; anzahl: number }[];
-  signifikanz: { test: string; p: Zahl; signifikant: boolean; beschreibung: string }[];
-  pruefungen: { name: string; ok: boolean }[];
-}
-
 export interface Paper {
   notaus: boolean;
-  kaufsperre?: boolean;
+  kaufsperre: boolean;
   konto: KurvenPunkt[];
-  protokoll: Record<string, string | number | null>[];
+  auftraege: Auftrag[];
   zustand: Record<string, unknown> | null;
+  risiko: {
+    fassung: string | null;
+    parameter: Record<string, unknown>;
+    kaufsperre_grund: string;
+    notaus_grund: string;
+    orderfehler_in_folge: Zahl;
+    lauf_id: string;
+  } | null;
 }
 
-export interface Bericht {
-  datei: string;
-  geaendert: string;
-  text: string;
+// ---- Seite Studien ----
+export interface StudienLauf {
+  lauf_id: string;
+  zeit: string;
+  studie: string | null;
+  kennzahlen: Record<string, Zahl>;
+  haupt: string;
+  bericht_datei: string | null;
+  bericht: string | null;
+}
+export interface Studie {
+  studie: string;
+  datum: string;
+  lauf_id: string | null;
+  urteil: string;
+  kern: string;
+  notiz: string;
+  haupt?: string;   // nur wenn die Hauptzahl des zaehlenden Laufs in die Irre fuehrt (z. B. Fonds)
+  pr?: string;
+  lauf: StudienLauf | null;
+  weitere: StudienLauf[];
+}
+export interface Studien {
+  stand: string;
+  urteile: Record<string, string>;
+  studien: Studie[];
+  laufzettel_da: boolean;
+}
+
+// ---- Seite Ideen ----
+export interface Ideen {
+  da: boolean;
+  geaendert?: string;
+  abschnitte: { titel: string; text: string }[];
 }
 
 export interface ArgosDaten {
   erzeugt: string;
+  lokal_aufgefrischt?: string;
   demo: boolean;
   abschnitte: {
-    tests?: Abschnitt<{ dateien: TestDatei[] }>;
-    status?: Abschnitt<Status | null>;
-    backtest?: Abschnitt<Backtest>;
-    risiko?: Abschnitt<Risiko>;
-    signale?: Abschnitt<Signale>;
-    validierung?: Abschnitt<Validierung>;
+    heute?: Abschnitt<Heute>;
+    kern?: Abschnitt<Kern>;
     paper?: Abschnitt<Paper>;
-    berichte?: Abschnitt<Bericht[]>;
+    studien?: Abschnitt<Studien>;
+    ideen?: Abschnitt<Ideen>;
   };
 }
