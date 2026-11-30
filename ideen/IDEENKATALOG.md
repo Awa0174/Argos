@@ -87,8 +87,8 @@ unterscheiden.
 | Trendfilter allein | Branchen-Holdout 2006+ | offen (p 0,249), Holdout verbraucht | `HYPOTHESEN.md` |
 | Insider-Kaufgruppen | ≥ 3 Insider kaufen bei kleinen Firmen | offen (p 0,711) | `unternehmen/insider_studie.py`, PR #28-#30 |
 | Gewinnüberraschungen | Kauf nach positiver Überraschung | nicht bestätigt (p 0,954) | `unternehmen/ueberraschung_studie.py`, PR #31-#33 |
-| Geschlossene Fonds | Kauf bei ungewöhnlich großem Abschlag zum Fondswert | in Arbeit | `nischen/`, PR #34 |
-| Odd-Lot-Rückkäufe | Rückkaufangebote mit Vorrang für Kleinstaktionäre | geplant | noch kein Code |
+| Geschlossene Fonds | Kauf bei ungewöhnlich großem Abschlag zum Fondswert | kein Beleg (formal +0,60, mit festem Kapital -0,21) | `nischen/`, PR #34-#39 |
+| Odd-Lot-Rückkäufe | Rückkaufangebote mit Vorrang für Kleinstaktionäre | ruht (nur 3-9 Fälle pro Jahr) | PR #38 |
 | Daytrading (US500, Eröffnungsausbruch) | Intraday-Momentum | archiviert, nach Kosten negativ | `intraday/` |
 
 Zurückgestellt: bezahlte Kursdaten mit verschwundenen Firmen (Awa, 26.11.2026).
