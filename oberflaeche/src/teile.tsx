@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 import {
   CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
-import { datumKurz, prozent, zahl } from "./format";
-import type { Abschnitt, Kennzahlen, KurvenPunkt } from "./typen";
+import { datumKurz, zahl } from "./format";
+import type { Abschnitt, KurvenPunkt } from "./typen";
 
 // Feste Farben je Linie (in der Reihenfolge der Linien). In stil.css stehen dieselben Farben.
 export const FARBEN = ["#2f6fdb", "#e0863a", "#2a9d6f", "#c0457a", "#8a63d2", "#b59a1c", "#3aa6c9", "#7a7f87"];
@@ -85,34 +85,3 @@ export function ZeitDiagramm(props: {
     </ResponsiveContainer>
   );
 }
-
-/** Tabelle CAGR / Vola / Sharpe / MaxDD fuer mehrere Strategien nebeneinander. */
-export function KennzahlenTabelle(props: { kennzahlen: Record<string, Kennzahlen> }) {
-  const namen = Object.keys(props.kennzahlen);
-  return (
-    <table>
-      <thead>
-        <tr><th></th><th>CAGR</th><th>Vola</th><th>Sharpe</th><th>Max. Drawdown</th></tr>
-      </thead>
-      <tbody>
-        {namen.map((n, i) => {
-          const k = props.kennzahlen[n];
-          return (
-            <tr key={n}>
-              <td><span className="punkt" style={{ background: FARBEN[i % FARBEN.length] }} />{n}</td>
-              <td>{prozent(k.CAGR)}</td>
-              <td>{prozent(k.Vola)}</td>
-              <td>{zahl(k.Sharpe)}</td>
-              <td>{prozent(k.MaxDD)}</td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
-  );
-}
-
-export const LESEHILFE_KENNZAHLEN =
-  "CAGR = durchschnittlicher Gewinn pro Jahr. Vola = wie stark es schwankt. " +
-  "Sharpe = Gewinn pro Schwankung (ueber 0,5 ordentlich, ueber 1 sehr gut). " +
-  "Max. Drawdown = groesster Absturz vom Hoechststand.";

@@ -1,52 +1,66 @@
 """
-Datenbruecke fuer die Oberflaeche: rechnet die vorhandenen Bausteine durch und schreibt
-alles, was die Oberflaeche anzeigen soll, in EINE Datei: daten.json.
+Datenbruecke fuer die Oberflaeche: sammelt alles, was die Oberflaeche anzeigen soll, in EINE Datei: daten.json.
 
 Die Oberflaeche (Ordner oberflaeche/, TypeScript) rechnet selbst nichts. Sie liest nur
-diese Datei und malt Diagramme daraus. So bleibt die ganze Logik in Python.
+diese Datei und malt daraus fuenf Seiten:
+
+  Heute            Lief der Abendlauf? Notaus, Kaufsperre, Konto, was die Regeln heute sagen
+  Kern             Schattenbetrieb von Trend-Korb und SMA 200 gegen einfaches Halten
+  Paper & Risiko   Demokonto, Auftraege, Einstellungen der Risiko-Schicht
+  Studien          alle gezaehlten Studien mit Urteil und Bericht
+  Ideen            der Ideenkatalog (ideen/IDEENKATALOG.md)
 
 Normalerweise startest du das nicht direkt, sondern ueber oberflaeche_starten.py.
 Direkt geht auch:
-  python oberflaeche_daten.py --demo     kuenstliche Kurse, ohne Internet (schnell, zum Ausprobieren)
-  python oberflaeche_daten.py            echte Yahoo-Tagesdaten
+  python oberflaeche_daten.py --demo     kuenstliche Kurse fuer die Seite Kern (ohne Internet)
+  python oberflaeche_daten.py            echte Yahoo-Tagesdaten fuer die Seite Kern
+Der Abendlauf (taeglich.ps1) ruft es nach dem Paper Trading auf. Dann ist die Seite morgens aktuell.
 
 Jeder Abschnitt laeuft fuer sich. Geht einer schief, steht der Fehler in daten.json und
 die Oberflaeche zeigt ihn an. Die anderen Abschnitte kommen trotzdem.
 
-Sicherheit: Hier wird NICHT mit MetaTrader verbunden und nichts gehandelt. Paper Trading wird
-nur aus den Dateien gelesen, die paper_trading_mt5.py ohnehin schreibt. Kontonummern und
-Zugangsdaten kommen nicht in daten.json.
+Sicherheit: Hier wird NICHT mit MetaTrader verbunden und nichts gehandelt. Gelesen werden nur die
+Dateien, die paper_trading_mt5.py ohnehin schreibt, und davon nur ausgewaehlte Felder (Liste ERLAUBT_...).
+Kontonummern, Login, Server, Order- und Dealnummern und Schluessel (schluessel.env) kommen nie in daten.json.
 """
 from __future__ import annotations
 
 import datetime as dt
 import json
 import math
-import re
-import subprocess
 import sys
 import time
 import traceback
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
 ORDNER = Path(__file__).parent
 ZIELE = [ORDNER / "oberflaeche" / "public" / "daten.json",     # fuer "npm run dev"
          ORDNER / "oberflaeche" / "fertig" / "daten.json"]     # fuer oberflaeche_starten.py
-TESTDATEIEN = ["test_risiko", "test_validierung", "test_paper_trading", "test_signale", "test_makro"]
-BERICHTE = ["abendbericht.txt", "regeln_bericht.txt", "validierung_bericht.txt", "signale_bericht.txt", "makro_bericht.txt", "risiko_protokoll.txt",
-            "unternehmen/lieferplan_bericht.txt"]
 MAX_PUNKTE = 600            # so viele Punkte je Linie reichen fuer ein scharfes Diagramm
+MAX_TEXT = 60_000           # laengere Berichte werden am Anfang gekuerzt
+
+# Der Kern (Awa, 26.11.2026): breit halten mit Trendfilter. Diese Regeln zeigt die Seite Kern oben.
+# Alle anderen Schattenregeln stehen darunter, eingeklappt.
+KERN_REGELN = ["Trend-Korb (10 Maerkte)", "SMA 200 (SPY)"]
+
+# Abendlauf: aelter als so viele Stunden -> gelbe Ampel ("Abendlauf fehlt")
+MAX_STUNDEN_OHNE_LAUF = 36
+
+# Nur diese Felder aus paper_zustand.json und paper_auftraege.jsonl kommen in daten.json
+ERLAUBT_ZUSTAND = ["hoechststand", "letzter_kontostand", "letztes_datum", "dd_gesperrt", "orderfehler_in_folge",
+                   "tagesverlust_sperre_bis", "offen", "ausgestoppt", "gestoppt_am"]
+ERLAUBT_AUFTRAG = ["zeit", "lauf_id", "auftrag_id", "symbol", "aktion", "menge", "kurs", "stop", "grund"]
+ERLAUBT_ANTWORT = ["klasse", "text", "retcode", "kommentar"]
 
 
 # ---------------------------------------------------------------------------
-# Kleine Helfer: pandas -> einfache Listen, die JSON versteht
+# Kleine Helfer
 # ---------------------------------------------------------------------------
 def zahl(x):
     """NaN und Unendlich gibt es in JSON nicht -> None (in TypeScript: null)."""
-    if x is None:
+    if x is None or isinstance(x, bool):
         return None
     try:
         x = float(x)
@@ -77,299 +91,346 @@ def kurve(spalten: dict[str, pd.Series]) -> list[dict]:
     return zeilen
 
 
-def kennzahlen(renditen: pd.Series) -> dict:
-    import validierung as v
-    return {k: zahl(w) for k, w in v.kennzahlen(renditen).items()}
-
-
-def equity(renditen: pd.Series) -> pd.Series:
-    return (1 + renditen.fillna(0.0)).cumprod()
-
-
 def drawdown(werte: pd.Series) -> pd.Series:
     return werte / werte.cummax() - 1
 
 
-# ---------------------------------------------------------------------------
-# Abschnitte - jeder gibt ein dict zurueck
-# ---------------------------------------------------------------------------
-def abschnitt_tests() -> dict:
-    """Fuehrt jede Testdatei einzeln aus und zaehlt bestanden / fehlgeschlagen."""
-    ergebnisse = []
-    for name in TESTDATEIEN:
-        if not (ORDNER / f"{name}.py").exists():
-            continue
-        start = time.time()
-        lauf = subprocess.run([sys.executable, "-m", "unittest", name], cwd=ORDNER,
-                              capture_output=True, text=True, timeout=600)
-        text = lauf.stderr + lauf.stdout
-        anzahl = re.search(r"Ran (\d+) test", text)
-        fehler = re.search(r"failures=(\d+)", text)
-        fehler2 = re.search(r"errors=(\d+)", text)
-        n = int(anzahl.group(1)) if anzahl else 0
-        kaputt = (int(fehler.group(1)) if fehler else 0) + (int(fehler2.group(1)) if fehler2 else 0)
-        ergebnisse.append({
-            "datei": f"{name}.py", "anzahl": n, "fehlgeschlagen": kaputt,
-            "ok": lauf.returncode == 0, "sekunden": round(time.time() - start, 1),
-            "ausgabe": "" if lauf.returncode == 0 else text[-3000:],
-        })
-    return {"dateien": ergebnisse}
+def geaendert(datei: Path) -> str:
+    return dt.datetime.fromtimestamp(datei.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
 
 
-def abschnitt_status() -> dict | None:
-    """Bestandsaufnahme der 90 Bausteine, falls status/bausteine.json existiert."""
-    datei = ORDNER / "status" / "bausteine.json"
+def text_lesen(datei: Path) -> str:
+    text = datei.read_text(encoding="utf-8", errors="replace")
+    return text if len(text) <= MAX_TEXT else "[... gekuerzt ...]\n" + text[-MAX_TEXT:]
+
+
+def jsonl_lesen(datei: Path) -> list[dict]:
+    """Eine .jsonl-Datei lesen. Kaputte Zeilen (z. B. Abbruch mitten im Schreiben) werden uebersprungen."""
     if not datei.exists():
+        return []
+    zeilen = []
+    for zeile in datei.read_text(encoding="utf-8", errors="replace").splitlines():
+        if zeile.strip():
+            try:
+                wert = json.loads(zeile)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(wert, dict):
+                zeilen.append(wert)
+    return zeilen
+
+
+def auswahl(d: dict, felder: list[str]) -> dict:
+    return {k: d[k] for k in felder if k in d}
+
+
+def abendberichte() -> list[dict]:
+    """Alle echten Abendberichte (ohne kuenstliche), aelteste zuerst."""
+    return [b for b in jsonl_lesen(ORDNER / "abendberichte.jsonl") if not b.get("kuenstlich")]
+
+
+# ---------------------------------------------------------------------------
+# Seite "Heute"
+# ---------------------------------------------------------------------------
+def _schatten_heute() -> dict | None:
+    """Was hat jede Regel beim letzten Lauf gesagt? Aus regeln_stimmen.csv (nur lesen)."""
+    if not (ORDNER / "regeln_stimmen.csv").exists():
         return None
-    return json.loads(datei.read_text(encoding="utf-8"))
+    import schatten_auswerten as sa
+    stimmen = sa.stimmen_lesen()
+    if stimmen.empty or stimmen["lauf"].isna().all():
+        return None
+    letzter = stimmen["lauf"].max()
+    heute = stimmen[stimmen["lauf"] == letzter]
+    regeln = []
+    for regel, teil in heute.groupby("regel", sort=False):
+        regeln.append({"regel": regel, "kern": regel in KERN_REGELN,
+                       "freigegeben": bool(teil["freigegeben"].max()), "uebung": bool(teil["uebung"].max()),
+                       "investiert": bool((teil["gewicht"] > 0).any()),
+                       "maerkte": int(len(teil)), "maerkte_investiert": int((teil["gewicht"] > 0).sum()),
+                       "datenstand": str(teil["datum"].max().date())})
+    regeln.sort(key=lambda r: (not r["kern"], r["regel"]))
+    return {"lauf": str(letzter), "regeln": regeln}
 
 
-def abschnitt_backtest(demo: bool) -> dict:
-    """erster_backtest.py: SMA 200 gegen Kaufen und Halten (SPY).
-    Mit echten Kursen nur auf den Entwicklungsdaten: Der Holdout (letzte 20 %) bleibt zu, denn dieselbe
-    Regel steht als "SMA 200 (SPY)" in der Regel-Zentrale und hat dort eine Schlusspruefung."""
-    import erster_backtest as eb
-    holdout_ab = None
-    if demo:
-        from backtest_mit_risiko import demo_daten
-        kurs = demo_daten(["SPY"], "2005-01-03", tage=5200, seed=7)["SPY"]["Close"]
+def ampel(bericht: dict | None, notaus: bool, kaufsperre: bool, jetzt: dt.datetime | None = None) -> dict:
+    """Rot / Gelb / Gruen fuer die Startseite, mit den Gruenden in einfachen Worten."""
+    rot, gelb = [], []
+    if notaus:
+        rot.append("NOTAUS.txt liegt im Ordner: Paper Trading sendet nichts mehr an den Broker.")
+    if bericht is None:
+        rot.append("Es gibt noch keinen Abendbericht (abendberichte.jsonl fehlt oder ist leer).")
     else:
-        kurs, holdout_start = eb.ohne_holdout(eb.lade_kurse(eb.TICKER, eb.START))
-        holdout_ab = str(holdout_start.date())
-    df = eb.backtest(kurs, eb.SMA_TAGE, eb.KOSTEN)
-    return {
-        "ticker": eb.TICKER, "sma_tage": eb.SMA_TAGE,
-        "von": str(df.index[0].date()), "bis": str(df.index[-1].date()), "holdout_ab": holdout_ab,
-        "trades": int(df["position"].diff().abs().sum()),
-        "kennzahlen": {f"SMA {eb.SMA_TAGE}": kennzahlen(df["strategie"]),
-                       "Kaufen und Halten": kennzahlen(df["rendite"])},
-        "kurve": kurve({f"SMA {eb.SMA_TAGE}": df["equity_strategie"],
-                        "Kaufen und Halten": df["equity_halten"]}),
-        "kurs": kurve({"Kurs": df["kurs"], "SMA": df["sma"]}),
-    }
-
-
-def abschnitt_risiko(demo: bool) -> dict:
-    """backtest_mit_risiko.py: dieselbe Regel, aber jede Order durch risiko.py.
-    Mit echten Kursen nur auf den Entwicklungsdaten, der Holdout (letzte 20 %) bleibt zu (wie oben)."""
-    import backtest_mit_risiko as b
-    import validierung as v
-    from risiko import RisikoEinstellungen, RisikoManager, lade_termine
-    werte = list(b.WERTE)
-    holdout_ab = None
-    if demo:
-        daten = b.demo_daten(werte, "2015-01-01")
-    else:
-        daten, holdout_start = v.teile_holdout(b.lade_ohlc(werte, b.START), 0.2)
-        holdout_ab = str(holdout_start.date())
-    termine = ORDNER / "termine.csv"
-    risiko = RisikoManager(RisikoEinstellungen(), termine=lade_termine(termine) if termine.exists() else [])
-    df = b.backtest(daten, risiko).iloc[b.SMA_TAGE:]
-    halten = pd.DataFrame({t: d["Close"] for t, d in daten.items()}).loc[df.index[0]:].pct_change().mean(axis=1)
-    konto = df["konto"]
-    halten_konto = b.START_KAPITAL * equity(halten)
-
-    stichworte = ["Exposure-Budget", "Gesamtrisiko", "Klumpenrisiko", "halbe Groesse", "Event-Sperre",
-                  "Tagesverlust", "neue Trades gesperrt", "Spread", "Slippage-Schutz", "Stop bei",
-                  "NOTAUS", "KAUFSPERRE", "Technischer Fehler"]
-    zaehler = {w: sum(w in z for z in risiko.protokoll) for w in stichworte}
-    e = risiko.e
-    einstellungen = {k: (zahl(w) if isinstance(w, (int, float)) and not isinstance(w, bool) else str(w))
-                     for k, w in vars(e).items() if not k.startswith("_")}
-    return {
-        "werte": b.WERTE, "start_kapital": b.START_KAPITAL,
-        "von": str(df.index[0].date()), "bis": str(df.index[-1].date()), "holdout_ab": holdout_ab,
-        "trades": df.attrs.get("trades"),
-        "kennzahlen": {"SMA200 mit Risiko": kennzahlen(konto.pct_change()),
-                       "Gleichgewichtet halten": kennzahlen(halten)},
-        "kurve": kurve({"SMA200 mit Risiko": konto, "Gleichgewichtet halten": halten_konto}),
-        "drawdown": kurve({"SMA200 mit Risiko": drawdown(konto), "Gleichgewichtet halten": drawdown(halten_konto)}),
-        "eingriffe": [{"art": k, "anzahl": n} for k, n in zaehler.items()],
-        "protokoll_ende": risiko.protokoll[-30:],
-        "einstellungen": einstellungen,
-    }
-
-
-def abschnitt_signale(demo: bool) -> dict:
-    """Gold-Signale (21-30): Lagebild heute + Verlauf jedes Signals mit Standard-Parametern.
-    Die Ergebnisse (Kurven, Tabelle) nur auf den Entwicklungsdaten - der Holdout (letzte 20 %) bleibt zu,
-    wie in signale_validieren.py. Das Lagebild liest dagegen alle Daten bis heute: Es zeigt, was die Signale
-    gerade melden, und nicht, wie gut sie im Holdout gewesen waeren."""
-    import signale as s
-    import validierung as v
-    daten = s.demo_daten() if demo else s.lade_daten()
-    lage = {k: (w if isinstance(w, str) else zahl(w) if not isinstance(w, bool) else str(w))
-            for k, w in s.lagebild(daten).items()}
-    entw, holdout_start = v.teile_holdout(daten, 0.2)
-    kosten = v.KostenModell()
-    gold = {s.GOLD: entw[s.GOLD]}
-    halten = v.simuliere(entw, v.halten_strategie(gold), kosten).renditen
-    linien = {"Gold halten": halten}
-    tabelle = []
-    for name, (strategie, _gitter, standard, _ohne) in s.katalog().items():
+        achtung = [f["text"] for f in bericht.get("auffaelligkeiten", []) if f.get("stufe") == "ACHTUNG"]
+        rot += [f"Letzter Lauf meldet: {t}" for t in achtung]
+        if (bericht.get("endzustand") or {}).get("abgebrochen"):
+            rot.append(f"Letzter Lauf wurde abgebrochen: {bericht['endzustand']['abgebrochen']}")
         try:
-            sim = v.simuliere(entw, strategie(entw, standard), kosten)
-            linien[name] = sim.renditen
-            zeile = {"signal": name, "parameter": json.dumps(standard), "trades": sim.trades,
-                     "investiert": zahl((sim.gewichte.abs().sum(axis=1) > 0).mean())}
-            zeile.update(kennzahlen(sim.renditen.iloc[260:]))
-        except ValueError as fehler:
-            zeile = {"signal": name, "fehler": str(fehler)}
-        tabelle.append(zeile)
-    start = halten.index[260]
-    return {
-        "lagebild": lage,
-        "holdout_ab": str(holdout_start.date()),
-        "tabelle": tabelle,
-        "kurve": kurve({n: equity(r.loc[start:]) for n, r in linien.items()}),
-        "gold": kurve({"GLD": daten[s.GOLD]["Close"]}),
-    }
+            ende = dt.datetime.fromisoformat(bericht["zeit_ende"])
+            jetzt = jetzt or dt.datetime.now(ende.tzinfo)
+            stunden = (jetzt - ende).total_seconds() / 3600
+            if stunden > MAX_STUNDEN_OHNE_LAUF:
+                gelb.append(f"Der letzte Abendlauf ist {stunden / 24:.1f} Tage her. War der Laptop aus?")
+        except (KeyError, TypeError, ValueError):
+            gelb.append("Beim letzten Abendbericht fehlt die Endzeit.")
+    if kaufsperre:
+        gelb.append("KAUFSPERRE.txt liegt im Ordner: Es wird nichts Neues gekauft. Schliessen und Stops gehen weiter.")
+    farbe = "rot" if rot else "gelb" if gelb else "gruen"
+    return {"farbe": farbe, "gruende": rot + gelb}
 
 
-def abschnitt_validierung(demo: bool) -> dict:
-    """Kern von validierung_starten.py: Walk-Forward, Benchmarks, Monte-Carlo, Signifikanz."""
-    import validierung as v
-    import validierung_starten as vs
-    daten = vs.lade(demo)
-    fehler = v.pruefe_lookahead(v.sma_strategie, daten, {"sma": 200})
-    entw, holdout_start = v.teile_holdout(daten, vs.HOLDOUT_ANTEIL)
-    entw_index = next(iter(entw.values())).index
+def abschnitt_heute() -> dict:
+    notaus = (ORDNER / "NOTAUS.txt").exists()
+    kaufsperre = (ORDNER / "KAUFSPERRE.txt").exists()
+    berichte = abendberichte()
+    letzter = berichte[-1] if berichte else None
+    lauf = None
+    if letzter:
+        ende = letzter.get("endzustand") or {}
+        konto = letzter.get("konto") or {}
+        lauf = {
+            "lauf_id": letzter.get("lauf_id"), "tag": letzter.get("tag"), "modus": letzter.get("modus"),
+            "zeit_start": letzter.get("zeit_start"), "zeit_ende": letzter.get("zeit_ende"),
+            "konto": {"demo": konto.get("demo"), "waehrung": konto.get("waehrung"),
+                      "equity": zahl(konto.get("equity_ende", konto.get("equity")))},
+            "regeln_heute": letzter.get("regeln_heute") or {},
+            "symbole": [{"symbol": s.get("symbol"), "letzte_kerze": s.get("letzte_kerze"), "schluss": zahl(s.get("schluss")),
+                         "investiert": s.get("investiert"), "status": s.get("status")}
+                        for s in letzter.get("symbole", [])],
+            "positionen": len(ende.get("positionen") or {}),
+            "kaufsperre_grund": ende.get("kaufsperre_grund") or "", "notaus_grund": ende.get("notaus_grund") or "",
+            "auffaelligkeiten": [auswahl(f, ["stufe", "text"]) for f in letzter.get("auffaelligkeiten", [])],
+        }
+    verlauf = [{"tag": b.get("tag"), "lauf_id": b.get("lauf_id"), "modus": b.get("modus"),
+                "achtung": sum(f.get("stufe") == "ACHTUNG" for f in b.get("auffaelligkeiten", [])),
+                "hinweise": sum(f.get("stufe") != "ACHTUNG" for f in b.get("auffaelligkeiten", [])),
+                "equity": zahl((b.get("konto") or {}).get("equity_ende"))} for b in berichte[-10:]][::-1]
+    return {"ampel": ampel(letzter, notaus, kaufsperre), "notaus": notaus, "kaufsperre": kaufsperre,
+            "lauf": lauf, "verlauf": verlauf, "schatten": _schatten_heute()}
 
-    def bewerte(params):
-        return v.simuliere(entw, v.sma_strategie(entw, params), vs.KOSTEN).renditen
 
-    wf = v.walk_forward(bewerte, vs.GITTER, entw_index, training_jahre=4, test_jahre=1,
-                        vorlauf_tage=vs.VORLAUF)
-    oos = wf.oos_renditen
-    von, bis = oos.index[0], oos.index[-1]
-    halten = v.simuliere(entw, v.halten_strategie(entw), vs.KOSTEN).renditen.loc[von:bis]
-    sma200 = bewerte({"sma": 200}).loc[von:bis]
-    stress = v.kosten_stresstest(v.sma_strategie, entw, {"sma": 200}, vs.KOSTEN)
-    mc = v.monte_carlo(oos, durchlaeufe=2000, jahre=10)
-    mcb = v.monte_carlo_bericht(mc, dd_grenze=0.20)
-    alle_sharpes = [v.sharpe(r.loc[entw_index[vs.VORLAUF]:]) for r in wf.renditen_je_param.values()]
-    psr, dsr = v.sharpe_test(oos), v.deflated_sharpe(oos, alle_sharpes)
-    zufall = v.zufallstest(entw, v.sma_strategie(entw, {"sma": 200}), vs.KOSTEN, durchlaeufe=300)
+# ---------------------------------------------------------------------------
+# Seite "Kern" (Schattenbetrieb)
+# ---------------------------------------------------------------------------
+def abschnitt_kern(demo: bool) -> dict:
+    """Wie waeren die Regeln seit Beginn des Mitschreibens gelaufen? Rechnet mit schatten_auswerten.py.
+    Mit echten Kursen braucht das Internet (Yahoo). Ein Fehler hier betrifft nur diese Seite."""
+    import schatten_auswerten as sa
+    if demo:
+        stimmen, kurse = sa.demo()
+    else:
+        if not sa.STIMMEN_DATEI.exists():
+            return {"regeln": [], "hinweise": [f"{sa.STIMMEN_DATEI.name} gibt es noch nicht. Sie entsteht beim "
+                                               "ersten Abendlauf."], "min_tage": sa.MIN_TAGE_FUER_AUSSAGE}
+        stimmen = sa.stimmen_lesen()
+        if stimmen.empty:
+            return {"regeln": [], "hinweise": ["Noch keine verwertbaren Stimmen."], "min_tage": sa.MIN_TAGE_FUER_AUSSAGE}
+        from alternativ.basis import lade_kurse
+        start = (stimmen["datum"].min() - pd.Timedelta(days=7)).strftime("%Y-%m-%d")
+        kurse = lade_kurse(sorted(stimmen["ziel"].unique()), start=start)
+    tabelle = sa.auswerten(stimmen, kurse)
+    regeln = []
+    for _, z in tabelle.iterrows():
+        def wert(name):
+            return z[name] if name in z and not (isinstance(z[name], float) and math.isnan(z[name])) else None
+        von, bis = wert("von"), wert("bis")
+        regeln.append({
+            "regel": z["Regel"], "kern": z["Regel"] in KERN_REGELN, "freigegeben": wert("freigegeben"),
+            "tage": int(z["Tage"]) if wert("Tage") is not None else None,
+            "rendite": zahl(wert("Rendite")), "halten": zahl(wert("Halten")),
+            "sharpe": zahl(wert("Sharpe")), "sharpe_halten": zahl(wert("Sharpe Halten")),
+            "unsicherheit": zahl(wert("Unsicherheit")), "maerkte": int(z["Maerkte"]) if wert("Maerkte") else None,
+            "von": str(pd.Timestamp(von).date()) if von is not None else None,
+            "bis": str(pd.Timestamp(bis).date()) if bis is not None else None,
+            "hinweis": wert("Hinweis") or ""})
+    regeln.sort(key=lambda r: (not r["kern"], r["regel"]))
+    return {"regeln": regeln, "hinweise": list(stimmen.attrs.get("hinweise", [])),
+            "min_tage": sa.MIN_TAGE_FUER_AUSSAGE, "kern_namen": KERN_REGELN}
 
-    # Histogramm der Monte-Carlo-Endwerte (wie viele von 2000 Verlaeufen enden wo?)
-    zaehlung, kanten = np.histogram(mc["Endwert"], bins=30)
-    histogramm = [{"von": zahl(kanten[i]), "bis": zahl(kanten[i + 1]), "anzahl": int(zaehlung[i])}
-                  for i in range(len(zaehlung))]
-    pruefungen = [
-        ("Kein Blick in die Zukunft (11)", not fehler),
-        ("Walk-Forward-Effizienz >= 0,5 (12)", wf.effizienz >= 0.5),
-        ("Monte-Carlo: Verlust-Wahrscheinlichkeit < 10 % (13)", mcb["Wahrscheinlichkeit Verlust"] < 0.10),
-        ("Ueberlebt doppelte Kosten (Sharpe > 0) (14)", stress.loc["Kosten x2", "Sharpe"] > 0),
-        ("Besser als Halten (Sharpe) (15)", v.sharpe(oos) > v.sharpe(halten)),
-        ("Deflated Sharpe signifikant (19)", dsr.signifikant),
-        ("Timing besser als Zufall (19)", zufall.signifikant),
-    ]
-    return {
-        "werte": vs.WERTE,
-        "entwicklung": f"{entw_index[0].date()} bis {entw_index[-1].date()}",
-        "holdout_ab": str(holdout_start.date()),
-        "walk_forward": [{k: (zahl(w) if isinstance(w, float) else w) for k, w in z.items()}
-                         for z in wf.tabelle.to_dict("records")],
-        "effizienz": zahl(wf.effizienz), "parameter_stabil": bool(wf.parameter_stabil),
-        "kurve": kurve({"Walk-Forward SMA": equity(oos), "Einfache Regel SMA 200": equity(sma200),
-                        "Gleichgewichtet halten": equity(halten)}),
-        "kosten_stress": [{"stufe": i, **{k: zahl(stress.loc[i, k]) for k in ["CAGR", "Sharpe", "MaxDD"]}}
-                          for i in stress.index],
-        "monte_carlo": {k: zahl(w) for k, w in mcb.items()},
-        "histogramm": histogramm,
-        "signifikanz": [{"test": n, "p": zahl(x.p_wert), "signifikant": bool(x.signifikant),
-                         "beschreibung": x.beschreibung}
-                        for n, x in [("Sharpe > 0?", psr), ("Nach Abzug der Versuche (Deflated)", dsr),
-                                     ("Timing besser als Zufall?", zufall)]],
-        "pruefungen": [{"name": n, "ok": bool(ok)} for n, ok in pruefungen],
-    }
+
+# ---------------------------------------------------------------------------
+# Seite "Paper & Risiko"
+# ---------------------------------------------------------------------------
+def _auftraege(eintraege: list[dict], anzahl: int = 30) -> list[dict]:
+    """Absicht + Antwort des Brokers je Auftrag, neueste zuerst. Ohne Order-/Dealnummern."""
+    auftraege: dict[str, dict] = {}
+    for e in eintraege:
+        kennung = e.get("auftrag_id")
+        if not kennung:
+            continue
+        if e.get("art") == "ABSICHT":
+            auftraege[kennung] = auswahl(e, ERLAUBT_AUFTRAG)
+        elif e.get("art") == "ANTWORT" and kennung in auftraege:
+            auftraege[kennung].update(auswahl(e, ERLAUBT_ANTWORT))
+        elif e.get("art") == "ABGLEICH" and kennung in auftraege:
+            auftraege[kennung]["abgleich"] = e.get("ergebnis")
+    return list(auftraege.values())[::-1][:anzahl]
 
 
 def abschnitt_paper() -> dict:
     """Paper Trading: liest nur die Dateien, die paper_trading_mt5.py schreibt. Verbindet NICHT mit MT5."""
     ergebnis = {"notaus": (ORDNER / "NOTAUS.txt").exists(), "kaufsperre": (ORDNER / "KAUFSPERRE.txt").exists(),
-                "konto": [], "protokoll": [], "zustand": None}
+                "konto": [], "auftraege": [], "zustand": None, "risiko": None}
     konto = ORDNER / "paper_konto.csv"
     if konto.exists():
         from paper_trading_mt5 import konto_lesen    # feste Datumsformate, vertraegt eine in Excel gespeicherte Datei
         df = konto_lesen(konto)
         if len(df):
             ergebnis["konto"] = kurve({"Equity": df, "Drawdown": drawdown(df)})
-    protokoll = ORDNER / "paper_protokoll.csv"
-    if protokoll.exists():
-        import regeln as rg
-        kopf, zeilen, _ = rg.protokoll_zeilen(protokoll)         # halbe Zeilen (Abbruch) werden uebersprungen
-        ergebnis["protokoll"] = [dict(zip(kopf, z)) for z in zeilen[-100:]]
+    datei = ORDNER / "paper_auftraege.jsonl"
+    if datei.exists():
+        import auftragsbuch as ab
+        ergebnis["auftraege"] = _auftraege(ab.lese(datei)[0])
     zustand = ORDNER / "paper_zustand.json"
     if zustand.exists():
-        ergebnis["zustand"] = json.loads(zustand.read_text(encoding="utf-8"))
+        ergebnis["zustand"] = auswahl(json.loads(zustand.read_text(encoding="utf-8")), ERLAUBT_ZUSTAND)
+    berichte = abendberichte()
+    if berichte:
+        fassungen = berichte[-1].get("fassungen") or {}
+        ende = berichte[-1].get("endzustand") or {}
+        ergebnis["risiko"] = {"fassung": fassungen.get("risiko_fassung"),
+                              "parameter": fassungen.get("risiko_parameter") or {},
+                              "kaufsperre_grund": ende.get("kaufsperre_grund") or "",
+                              "notaus_grund": ende.get("notaus_grund") or "",
+                              "orderfehler_in_folge": ende.get("orderfehler_in_folge"),
+                              "lauf_id": berichte[-1].get("lauf_id")}
     return ergebnis
 
 
-def abschnitt_berichte() -> list[dict]:
-    """Die Text-Berichte der Startskripte, so wie sie sind (falls schon einmal erzeugt)."""
-    liste = []
-    studien = sorted((p for ordner in ("referenz", "ereignisse")
-                      for p in (ORDNER / ordner / "ergebnisse").glob("*.md") if "demo" not in p.stem),
-                     key=lambda p: p.stat().st_mtime, reverse=True)
-    for name in [*BERICHTE, *(str(p.relative_to(ORDNER)) for p in studien)]:
-        datei = ORDNER / name
-        if datei.exists():
-            liste.append({"datei": name, "geaendert": dt.datetime.fromtimestamp(datei.stat().st_mtime)
-                          .strftime("%Y-%m-%d %H:%M"), "text": datei.read_text(encoding="utf-8")[-60_000:]})
-    pilot = ORDNER / "unternehmen" / "zulieferer_pilot.json"
-    if pilot.exists():
-        daten = json.loads(pilot.read_text(encoding="utf-8"))
-        text = ["Umsatzwachstum zum Vorjahr im ersten vollen Zuliefererquartal nach der Kundenmeldung.",
-                "Eine Kürzung bedeutet mindestens 10 % weniger Kundeninvestitionen als im Vorjahresquartal.",
-                "Explorativer Vergleich vor Juli 2022 mit einem Firmenpaar je Branche."]
-        for branche, paar in daten.items():
-            text.append(f"\n{branche}: {paar['kunde']} / {paar['zulieferer']}")
-            for gruppe, werte in paar.get("gruppen", {}).items():
-                if werte["anzahl"]:
-                    bezeichnung = {"kuerzung": "Mit Kürzung", "vergleich": "Vergleichsquartale"}[gruppe]
-                    median = f"{werte['median'] * 100:+.1f}".replace(".", ",")
-                    text.append(f"{bezeichnung} · {werte['anzahl']} Quartale · Median {median} %")
-        liste.append({"datei": "Zuliefererstudie", "geaendert": dt.datetime.fromtimestamp(pilot.stat().st_mtime)
-                      .strftime("%Y-%m-%d %H:%M"), "text": "\n".join(text)})
-    return liste
+# ---------------------------------------------------------------------------
+# Seite "Studien"
+# ---------------------------------------------------------------------------
+def _relativ(pfad: str | None) -> Path | None:
+    """Der Laufzettel speichert den Bericht mit vollem Windows-Pfad. Hier: Pfad im Ordner trading_ki."""
+    if not pfad:
+        return None
+    teile = str(pfad).replace("\\", "/").split("/")
+    for ordner in ("ereignisse", "referenz", "unternehmen", "nischen"):
+        if ordner in teile:
+            return ORDNER.joinpath(*teile[teile.index(ordner):])
+    return None
+
+
+def _kennzahlen(ende: dict) -> dict:
+    """Die Hauptzahlen eines Ergebnisses: Sharpe-Unterschied, p usw. (je Studie etwas anders benannt)."""
+    zahlen = {}
+    for quelle in (ende.get("urteil"), ende.get("haupt")):
+        if isinstance(quelle, dict):
+            zahlen.update({k: zahl(w) for k, w in quelle.items() if zahl(w) is not None})
+    return zahlen
+
+
+def _de(x: float, stellen: int = 2, plus: bool = True) -> str:
+    return (f"{x:+.{stellen}f}" if plus else f"{x:.{stellen}f}").replace(".", ",")
+
+
+def haupt_text(k: dict) -> str:
+    """Die Hauptzahl einer Studie in einem Satz, z. B. "Sharpe-Unterschied +0,13, p 0,219"."""
+    teile = []
+    if k.get("unterschied") is not None:
+        teile.append(f"Sharpe-Unterschied {_de(k['unterschied'])}")
+    elif k.get("netto_mittel") is not None:
+        teile.append(f"netto {_de(k['netto_mittel'] * 100)} % je Ereignis")
+    if k.get("p") is not None:
+        teile.append(f"p {_de(k['p'], 3, plus=False)}")
+    return ", ".join(teile)
+
+
+def _lauf(laeufe: dict, kennung: str | None) -> dict | None:
+    if not kennung or kennung not in laeufe or not laeufe[kennung]["ende"]:
+        return None
+    start, ende = laeufe[kennung]["start"], laeufe[kennung]["ende"]
+    if start.get("kuenstlich"):
+        return None
+    bericht = _relativ(ende.get("bericht"))
+    kennzahlen = _kennzahlen(ende)
+    return {"lauf_id": kennung, "zeit": ende.get("zeit"), "studie": start.get("studie"),
+            "kennzahlen": kennzahlen, "haupt": haupt_text(kennzahlen),
+            "bericht_datei": str(bericht.relative_to(ORDNER)).replace("\\", "/") if bericht else None,
+            "bericht": text_lesen(bericht) if bericht and bericht.exists() else None}
+
+
+def abschnitt_studien() -> dict:
+    """status/studien.json (von Hand gepflegt: welcher Lauf zaehlt, Urteil, Notiz) + Zahlen und Bericht aus dem
+    Laufzettel laufzettel_studien.jsonl. Fehlt ein Lauf auf diesem Rechner, steht die Studie trotzdem da."""
+    liste = json.loads((ORDNER / "status" / "studien.json").read_text(encoding="utf-8"))
+    laeufe = {}
+    zettel = ORDNER / "laufzettel_studien.jsonl"
+    if zettel.exists():
+        import laufzettel as lz
+        laeufe = lz.lese(zettel)
+    studien = []
+    for s in liste["studien"]:
+        eintrag = dict(s)
+        eintrag["lauf"] = _lauf(laeufe, s.get("lauf_id"))
+        eintrag["weitere"] = [l for l in (_lauf(laeufe, k) for k in s.get("weitere_laeufe", [])) if l]
+        studien.append(eintrag)
+    return {"stand": liste.get("stand"), "urteile": liste.get("urteile", {}), "studien": studien,
+            "laufzettel_da": zettel.exists()}
+
+
+# ---------------------------------------------------------------------------
+# Seite "Ideen"
+# ---------------------------------------------------------------------------
+def abschnitt_ideen() -> dict:
+    """ideen/IDEENKATALOG.md in Abschnitte (## ...) zerlegen. Die Seite zeigt den Text, sie aendert nichts."""
+    datei = ORDNER / "ideen" / "IDEENKATALOG.md"
+    if not datei.exists():
+        return {"da": False, "abschnitte": []}
+    abschnitte, titel, zeilen = [], None, []
+    for zeile in datei.read_text(encoding="utf-8").splitlines():
+        if zeile.startswith("## "):
+            if titel is not None:
+                abschnitte.append({"titel": titel, "text": "\n".join(zeilen).strip()})
+            titel, zeilen = zeile[3:].strip(), []
+        elif titel is not None:
+            zeilen.append(zeile)
+    if titel is not None:
+        abschnitte.append({"titel": titel, "text": "\n".join(zeilen).strip()})
+    return {"da": True, "geaendert": geaendert(datei), "abschnitte": abschnitte}
 
 
 # ---------------------------------------------------------------------------
 # Alles zusammen
 # ---------------------------------------------------------------------------
-def erzeugen(demo: bool, mit_tests: bool = True) -> dict:
+# Abschnitte, die nur lokale Dateien lesen (schnell, ohne Internet). oberflaeche_starten.py frischt sie
+# bei jedem Start auf. "kern" braucht Yahoo und wird nur mit --neu, --demo oder im Abendlauf neu gerechnet.
+LOKAL = {"heute": abschnitt_heute, "paper": abschnitt_paper, "studien": abschnitt_studien, "ideen": abschnitt_ideen}
+
+
+def ein_abschnitt(name: str, funktion) -> dict:
+    start = time.time()
+    print(f"  {name:<12}", end=" ", flush=True)
+    try:
+        inhalt = {"ok": True, "daten": funktion()}
+        print(f"ok ({time.time() - start:.1f} s)")
+    except BaseException as fehler:          # auch SystemExit (z. B. "Keine Daten erhalten")
+        if isinstance(fehler, KeyboardInterrupt):
+            raise
+        inhalt = {"ok": False, "fehler": f"{type(fehler).__name__}: {fehler}",
+                  "details": traceback.format_exc()[-3000:]}
+        print(f"FEHLER: {fehler}")
+    inhalt["sekunden"] = round(time.time() - start, 1)
+    return inhalt
+
+
+def erzeugen(demo: bool) -> dict:
     ergebnis = {"erzeugt": dt.datetime.now().strftime("%Y-%m-%d %H:%M"), "demo": demo, "abschnitte": {}}
-    schritte = [
-        ("status", abschnitt_status),
-        ("backtest", lambda: abschnitt_backtest(demo)),
-        ("risiko", lambda: abschnitt_risiko(demo)),
-        ("signale", lambda: abschnitt_signale(demo)),
-        ("validierung", lambda: abschnitt_validierung(demo)),
-        ("paper", abschnitt_paper),
-        ("berichte", abschnitt_berichte),
-    ]
-    if mit_tests:
-        schritte.insert(0, ("tests", abschnitt_tests))
-    for name, funktion in schritte:
-        start = time.time()
-        print(f"  {name:<12}", end=" ", flush=True)
-        try:
-            inhalt = {"ok": True, "daten": funktion()}
-            print(f"ok ({time.time() - start:.1f} s)")
-        except BaseException as fehler:          # auch SystemExit (z. B. "Keine Daten erhalten")
-            if isinstance(fehler, KeyboardInterrupt):
-                raise
-            inhalt = {"ok": False, "fehler": f"{type(fehler).__name__}: {fehler}",
-                      "details": traceback.format_exc()[-3000:]}
-            print(f"FEHLER: {fehler}")
-        inhalt["sekunden"] = round(time.time() - start, 1)
-        ergebnis["abschnitte"][name] = inhalt
+    for name, funktion in [*LOKAL.items(), ("kern", lambda: abschnitt_kern(demo))]:
+        ergebnis["abschnitte"][name] = ein_abschnitt(name, funktion)
+    return ergebnis
+
+
+def lokal_auffrischen(ergebnis: dict) -> dict:
+    """Nur die schnellen, lokalen Abschnitte neu lesen. "kern" bleibt wie in der gespeicherten daten.json."""
+    for name, funktion in LOKAL.items():
+        ergebnis.setdefault("abschnitte", {})[name] = ein_abschnitt(name, funktion)
+    ergebnis["lokal_aufgefrischt"] = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
     return ergebnis
 
 
 def schreiben(ergebnis: dict) -> list[Path]:
-    text = json.dumps(ergebnis, ensure_ascii=False, allow_nan=False)
+    text = json.dumps(ergebnis, ensure_ascii=False, allow_nan=False, default=str)
     geschrieben = []
     for ziel in ZIELE:
         if ziel.parent.exists():
@@ -382,6 +443,6 @@ def schreiben(ergebnis: dict) -> list[Path]:
 if __name__ == "__main__":
     demo = "--demo" in sys.argv
     print(f"Rechne Daten fuer die Oberflaeche ({'KUENSTLICHE Kurse' if demo else 'echte Yahoo-Daten'}) ...")
-    pfade = schreiben(erzeugen(demo, mit_tests="--ohne-tests" not in sys.argv))
+    pfade = schreiben(erzeugen(demo))
     for p in pfade:
         print(f"geschrieben: {p.relative_to(ORDNER)}")

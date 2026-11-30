@@ -22,3 +22,18 @@ export function geld(x: Zahl | undefined): string {
 export function datumKurz(d: string): string {
   return `${d.slice(5, 7)}/${d.slice(2, 4)}`;
 }
+
+/** "2026-11-29T23:17:49+00:00" -> "30.11.2026, 00:17" (in der Zeit dieses Rechners) */
+export function zeitpunkt(iso: string | null | undefined): string {
+  if (!iso) return "–";
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return iso;
+  return d.toLocaleString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+/** "2026-11-27" -> "27.11.2026" */
+export function tag(d: string | null | undefined): string {
+  if (!d) return "–";
+  const [j, m, t] = d.slice(0, 10).split("-");
+  return t && m && j ? `${t}.${m}.${j}` : d;
+}

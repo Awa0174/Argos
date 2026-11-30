@@ -1,0 +1,32 @@
+{
+  "stand": "2026-11-30",
+  "hinweis": "Von Hand gepflegt. Je Studie steht hier, welcher Lauf zaehlt, das Urteil und eine kurze Notiz. Zahlen und Bericht holt die Oberflaeche aus laufzettel_studien.jsonl. Neue Studie: einen Eintrag ergaenzen.",
+  "urteile": {
+    "widerlegt": "Die Regel hat ihren vorab festgelegten Test nicht bestanden.",
+    "offen": "Kein Beleg in die eine oder andere Richtung (p zu groß).",
+    "nicht bestätigt": "Klar kein Vorteil, eher schlechter als der Vergleich.",
+    "kein Beleg": "Formal bestanden, aber eine Nachprüfung zeigt, dass der Vorsprung aus der Rechnung kam.",
+    "ruht": "Vor dem Test angehalten, meist weil es zu wenige Fälle gibt."
+  },
+  "studien": [
+    {"studie": "Öl-Angebotsschocks", "datum": "2026-11-22", "lauf_id": "S261122-150456-e221", "urteil": "widerlegt",
+     "kern": "Energie-ETF fünf Tage nach OPEC-Kürzungen", "notiz": "Netto -1,26 % je Ereignis, 17 Ereignisse, p 0,343.", "pr": "#15, #16"},
+    {"studie": "Trend-Korb", "datum": "2026-11-23", "lauf_id": "S261123-013346-cd9d", "urteil": "widerlegt",
+     "kern": "10 Märkte, 200-Tage-Schnitt, gegen den gehaltenen Korb", "notiz": "Sharpe +0,13 besser, aber p 0,22. Kleinere Einbrüche (-11,8 % statt -35,9 %). Läuft weiter im Schattenbetrieb als Kern.", "pr": "#18, #19"},
+    {"studie": "Branchen-Kombination", "datum": "2026-11-25", "lauf_id": "S261125-152446-6ac1", "urteil": "widerlegt",
+     "kern": "Momentum 12-1 und Trendfilter auf 12 Branchen seit 1926", "notiz": "Sharpe +0,17, p 0,021, Grenze war 0,01.", "pr": "#20 bis #22"},
+    {"studie": "Länder-Wiederholung", "datum": "2026-11-25", "lauf_id": "S261125-161757-ccc7", "urteil": "offen",
+     "kern": "Gleiche Regel auf 14 Länderindizes", "notiz": "Sharpe +0,09, p 0,287."},
+    {"studie": "Trendfilter allein", "datum": "2026-11-25", "lauf_id": "S261125-163954-0eeb", "urteil": "offen",
+     "kern": "Trendfilter auf dem Branchen-Holdout ab 2006", "notiz": "Sharpe +0,12, p 0,249. Der Holdout ist damit verbraucht."},
+    {"studie": "Insider-Kaufgruppen", "datum": "2026-11-25", "lauf_id": "S261125-214157-babb", "urteil": "offen",
+     "kern": "Mindestens 3 Insider kaufen bei kleinen Firmen", "notiz": "Sharpe +0,10, p 0,711.", "pr": "#28 bis #30"},
+    {"studie": "Gewinnüberraschungen", "datum": "2026-11-26", "lauf_id": "S261126-034317-4c64", "urteil": "nicht bestätigt",
+     "kern": "Kauf kleiner Firmen nach positiver Gewinnüberraschung", "notiz": "Sharpe -0,38, p 0,954. Klar schlechter als IWM.", "pr": "#31 bis #33"},
+    {"studie": "Geschlossene Fonds", "datum": "2026-11-27", "lauf_id": "S261127-130958-505f", "urteil": "kein Beleg", "haupt": "nach Nachprüfung Sharpe-Unterschied -0,21, p 0,932",
+     "kern": "Kauf bei ungewöhnlich großem Abschlag zum Fondswert", "notiz": "Der Lauf war formal bestätigt (+0,60). Die Nachprüfung mit festem Kapital ergab -0,21: Der Vorsprung kam aus der Depotrechnung. Holdout ab 2023 bleibt zu.",
+     "weitere_laeufe": ["S261129-232151-20b6"], "pr": "#34 bis #39"},
+    {"studie": "Odd-Lot-Rückkäufe", "datum": "2026-11-29", "lauf_id": null, "urteil": "ruht",
+     "kern": "Rückkaufangebote mit Vorrang für Kleinstaktionäre", "notiz": "Nur 3 bis 9 brauchbare Fälle pro Jahr, darum kein Test.", "pr": "#38"}
+  ]
+}
