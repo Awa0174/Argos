@@ -114,10 +114,11 @@ export function Icon(props: { name: IconName }) {
 }
 
 /** Ueberschrift einer Seite: Titel und ein Satz, worum es geht. */
-export function Seitenkopf(props: { icon: IconName; titel: string; children: ReactNode }) {
+export function Seitenkopf(props: { icon: IconName; titel: string; kicker?: string; children: ReactNode }) {
   return (
     <div className="seitenkopf breit">
-      <h1><Icon name={props.icon} />{props.titel}</h1>
+      {props.kicker && <div className="mono">{props.kicker}</div>}
+      <h1><mark className="hl">{props.titel}</mark></h1>
       <p>{props.children}</p>
     </div>
   );
