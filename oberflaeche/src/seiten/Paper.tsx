@@ -1,7 +1,7 @@
 // Seite "Paper & Risiko": Demokonto, Auftraege und Risiko-Schicht.
 // Liest nur die Dateien von paper_trading_mt5.py (verbindet NICHT mit MT5). Order- und Kontonummern kommen nicht vor.
 import { prozent, zahl, zeitpunkt } from "../format";
-import { Kachel, Karte, MitDaten, ZeitDiagramm } from "../teile";
+import { Begriff, Kachel, Karte, Lesehilfe, MitDaten, Seitenkopf, ZeitDiagramm } from "../teile";
 import type { ArgosDaten } from "../typen";
 
 // Einstellungen der Risiko-Schicht in Worten. Unbekannte Namen erscheinen so, wie sie heissen.
@@ -37,6 +37,10 @@ function wert(x: unknown): string {
 export function Paper(props: { daten: ArgosDaten }) {
   return (
     <div className="raster">
+      <Seitenkopf icon="paper" titel="Paper & Risiko">
+        Das Übungskonto mit Spielgeld: wie es sich entwickelt, welche Aufträge an den Broker gingen und welche
+        Sicherungen eingestellt sind.
+      </Seitenkopf>
       <MitDaten abschnitt={props.daten.abschnitte.paper}>
         {(p) => {
           const letzter = p.konto[p.konto.length - 1];
@@ -44,12 +48,12 @@ export function Paper(props: { daten: ArgosDaten }) {
           return (
             <>
               {p.notaus && (
-                <div className="fehlerbox breit"><strong>NOTAUS.txt liegt im Ordner:</strong> Paper Trading sendet nichts mehr an den Broker, auch kein Schließen und keinen Stop. {p.risiko?.notaus_grund}</div>
+                <div className="fehlerbox breit"><strong>Die Notbremse ist an (NOTAUS.txt):</strong> Argos sendet nichts mehr an den Broker, auch kein Verkaufen und keinen Stop. {p.risiko?.notaus_grund}</div>
               )}
               {p.kaufsperre && (
-                <div className="fehlerbox breit"><strong>KAUFSPERRE.txt liegt im Ordner:</strong> Paper Trading kauft nichts Neues. Schließen und Stops gehen weiter. {p.risiko?.kaufsperre_grund}</div>
+                <div className="fehlerbox breit"><strong>Die Kaufsperre ist an (KAUFSPERRE.txt):</strong> Argos kauft nichts Neues. Verkaufen und Stops gehen weiter. {p.risiko?.kaufsperre_grund}</div>
               )}
-              <Karte titel="Demokonto über die Zeit" breit hinweis="Ein Punkt pro Abendlauf (paper_konto.csv). Spielgeld auf dem MetaQuotes-Demokonto.">
+              <Karte titel="Demokonto über die Zeit" icon="konto" breit hinweis="Ein Punkt pro Abendlauf. Spielgeld auf dem MetaQuotes-Demokonto, kein echtes Geld.">
                 {p.konto.length === 0 ? (
                   <p>Noch keine Daten. Die Kurve entsteht, sobald der Abendlauf ein paar Tage gelaufen ist.</p>
                 ) : (
@@ -58,67 +62,88 @@ export function Paper(props: { daten: ArgosDaten }) {
                       <Kachel name="Konto heute" wert={zahl(letzter.Equity as number)} />
                       <Kachel name="seit Start" wert={prozent(((letzter.Equity as number) / (erster.Equity as number)) - 1, 2)} />
                       <Kachel name="Rückgang vom Höchststand" wert={prozent(letzter.Drawdown as number, 2)} />
-                      <Kachel name="Tage" wert={String(p.konto.length)} />
+                      <Kachel name="Abendläufe" wert={String(p.konto.length)} />
                     </div>
-                    <ZeitDiagramm daten={p.konto} linien={["Equity"]} format={(x) => zahl(x)} hoehe={260} />
+                    <ZeitDiagramm daten={p.konto} linien={["Equity"]} format={(x) => zahl(x)} hoehe={240} />
                   </>
                 )}
               </Karte>
 
-              <Karte titel="Risiko-Schicht" hinweis={p.risiko ? `Einstellungen im letzten Abendlauf (${p.risiko.lauf_id}).` : undefined}>
+              <Karte titel="Sicherungen (Risiko-Schicht)" icon="schild"
+                     hinweis={p.risiko ? `So war die Risiko-Schicht im letzten Abendlauf eingestellt.` : undefined}>
                 {!p.risiko ? <p>Noch kein Abendbericht.</p> : (
                   <table>
                     <tbody>
-                      <tr><td>Fassung</td><td><strong>{p.risiko.fassung ?? "–"}</strong></td></tr>
+                      <tr><td>Fassung</td><td><span className="marke akzent">{p.risiko.fassung ?? "–"}</span></td></tr>
                       {Object.entries(p.risiko.parameter).map(([k, v]) => (
                         <tr key={k}><td>{PARAMETER[k] ?? k}</td><td>{wert(v)}</td></tr>
                       ))}
                       <tr><td>Orderfehler in Folge</td><td>{wert(p.risiko.orderfehler_in_folge)}</td></tr>
-                      <tr><td>Notbremse (NOTAUS.txt)</td><td className={p.notaus ? "schlecht-text" : ""}>{p.notaus ? "AN" : "aus"}</td></tr>
-                      <tr><td>Kaufsperre (KAUFSPERRE.txt)</td><td className={p.kaufsperre ? "schlecht-text" : ""}>{p.kaufsperre ? "AN" : "aus"}</td></tr>
+                      <tr><td><Begriff wort="notaus">Notbremse</Begriff></td><td><span className={`marke ${p.notaus ? "schlecht" : "gut"}`}>{p.notaus ? "AN" : "aus"}</span></td></tr>
+                      <tr><td><Begriff wort="kaufsperre">Kaufsperre</Begriff></td><td><span className={`marke ${p.kaufsperre ? "schlecht" : "gut"}`}>{p.kaufsperre ? "AN" : "aus"}</span></td></tr>
                     </tbody>
                   </table>
                 )}
               </Karte>
 
-              <Karte titel="Zustand zwischen den Tagen" hinweis="Aus paper_zustand.json. Das merkt sich Paper Trading von einem Abend zum nächsten.">
-                {!p.zustand ? <p>Noch kein Zustand gespeichert.</p> : (
-                  <table>
-                    <tbody>
-                      {Object.entries(p.zustand).map(([k, v]) => (
-                        <tr key={k}><td>{ZUSTAND[k] ?? k}</td><td>{wert(v)}</td></tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </Karte>
-
-              <Karte titel="Aufträge an den Broker" breit hinweis="Aus paper_auftraege.jsonl, neueste oben. Abgleich = hat Argos danach nachgesehen, ob es wirklich so beim Broker steht.">
+              <Karte titel="Aufträge an den Broker" icon="paper" hinweis="Neueste oben. Bisher waren es nur Probeaufträge, um die Technik zu testen.">
                 {p.auftraege.length === 0 ? <p>Noch keine Aufträge.</p> : (
-                  <div className="scroll">
+                  <ul className="regel-liste">
+                    {p.auftraege.map((a) => (
+                      <li key={a.auftrag_id} title={a.grund}>
+                        <span className="regel-name">
+                          {a.aktion} {a.symbol}
+                          <div className="leise">{zeitpunkt(a.zeit)} · Menge {wert(a.menge)}{a.kurs ? ` · Kurs ${wert(a.kurs)}` : ""}</div>
+                        </span>
+                        <span className={`marke ${a.klasse === "ausgefuehrt" ? "gut" : "schlecht"}`}
+                              title={a.text || a.kommentar || ""}>
+                          {a.klasse === "ausgefuehrt" ? "ausgeführt" : a.klasse ?? "keine Antwort"}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Karte>
+
+              <section className="karte breit">
+                <details>
+                  <summary><strong>Technische Details</strong> <span className="leise">(was sich Argos zwischen den Abenden merkt, alle Auftragsfelder)</span></summary>
+                  {p.zustand && (
                     <table>
-                      <thead><tr><th>Zeit</th><th>Markt</th><th>Aktion</th><th>Menge</th><th>Kurs</th><th>Stop</th><th>Grund</th><th>Broker</th><th>Abgleich</th></tr></thead>
                       <tbody>
-                        {p.auftraege.map((a) => (
-                          <tr key={a.auftrag_id}>
-                            <td>{zeitpunkt(a.zeit)}</td>
-                            <td>{a.symbol}</td>
-                            <td>{a.aktion}</td>
-                            <td>{wert(a.menge)}</td>
-                            <td>{wert(a.kurs)}</td>
-                            <td>{wert(a.stop)}</td>
-                            <td className="leise">{a.grund}</td>
-                            <td className={a.klasse === "ausgefuehrt" ? "gut-text" : "schlecht-text"}>
-                              {a.klasse ?? "keine Antwort"}{a.text ? `: ${a.text}` : ""}
-                            </td>
-                            <td>{a.abgleich ?? "–"}</td>
-                          </tr>
+                        {Object.entries(p.zustand).map(([k, v]) => (
+                          <tr key={k}><td>{ZUSTAND[k] ?? k}</td><td>{wert(v)}</td></tr>
                         ))}
                       </tbody>
                     </table>
-                  </div>
-                )}
-              </Karte>
+                  )}
+                  {p.auftraege.length > 0 && (
+                    <div className="scroll abstand">
+                      <table>
+                        <thead><tr><th>Zeit</th><th>Markt</th><th>Aktion</th><th>Menge</th><th>Kurs</th><th><Begriff wort="stop">Stop</Begriff></th><th>Grund</th><th>Broker</th><th><Begriff wort="abgleich">Abgleich</Begriff></th></tr></thead>
+                        <tbody>
+                          {p.auftraege.map((a) => (
+                            <tr key={a.auftrag_id}>
+                              <td>{zeitpunkt(a.zeit)}</td><td>{a.symbol}</td><td>{a.aktion}</td><td>{wert(a.menge)}</td>
+                              <td>{wert(a.kurs)}</td><td>{wert(a.stop)}</td><td className="leise">{a.grund}</td>
+                              <td>{a.klasse ?? "–"}{a.text ? `: ${a.text}` : ""}</td><td>{a.abgleich ?? "–"}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </details>
+              </section>
+
+              <Lesehilfe>
+                <ul>
+                  <li>Das Konto ist ein <strong>Demokonto</strong> mit Spielgeld. Es geht kein echtes Geld verloren.</li>
+                  <li>Argos handelt nur mit Regeln, die ihren Test bestanden haben. Bisher hat keine bestanden, darum bewegt sich das Konto kaum.</li>
+                  <li>Die <strong>Sicherungen</strong> begrenzen Verluste: Jeder Kauf bekommt einen <Begriff wort="stop">Stop</Begriff>, und nach einem Stop macht der Markt eine Pause.</li>
+                  <li>Notbremse und Kaufsperre schaltest nur du ab, indem du die Datei im Ordner löschst. Die Seite hat dafür absichtlich keinen Knopf.</li>
+                </ul>
+              </Lesehilfe>
             </>
           );
         }}
