@@ -37,7 +37,7 @@ function wert(x: unknown): string {
 export function Paper(props: { daten: ArgosDaten }) {
   return (
     <div className="raster">
-      <Seitenkopf icon="paper" titel="Paper & Risiko">
+      <Seitenkopf icon="paper" titel="Paper & Risiko" kicker="Demokonto · Aufträge · Sicherungen">
         Das Übungskonto mit Spielgeld: wie es sich entwickelt, welche Aufträge an den Broker gingen und welche
         Sicherungen eingestellt sind.
       </Seitenkopf>

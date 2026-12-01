@@ -48,7 +48,7 @@ function Verlauf(props: { h: HeuteDaten }) {
 export function Heute(props: { daten: ArgosDaten }) {
   return (
     <div className="raster">
-      <Seitenkopf icon="heute" titel="Heute">
+      <Seitenkopf icon="heute" titel="Heute" kicker="Abendlauf · Sicherheit · Regeln">
         Alles Wichtige auf einen Blick: Lief der Abendlauf? Ist etwas gesperrt? Was sagen die Regeln?
       </Seitenkopf>
       <MitDaten abschnitt={props.daten.abschnitte.heute}>

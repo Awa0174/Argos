@@ -9,7 +9,7 @@ import type { ArgosDaten, StudienLauf } from "../typen";
 // Farbe je Urteil (Name der CSS-Variable). Unbekanntes Urteil: grau.
 const FARBE: Record<string, string> = {
   "bestätigt": "--gut", widerlegt: "--schlecht", "nicht bestätigt": "--schlecht",
-  offen: "--gelb", "kein Beleg": "--gelb", ruht: "--linie",
+  offen: "--gelb", "kein Beleg": "--gelb", ruht: "--text-leise",
 };
 const TON: Record<string, string> = {
   "bestätigt": "gut", widerlegt: "schlecht", "nicht bestätigt": "schlecht", offen: "gelb", "kein Beleg": "gelb", ruht: "",
@@ -35,7 +35,7 @@ function Lauf(props: { lauf: StudienLauf; titel: string }) {
 export function Studien(props: { daten: ArgosDaten }) {
   return (
     <div className="raster">
-      <Seitenkopf icon="studien" titel="Studien">
+      <Seitenkopf icon="studien" titel="Studien" kicker="Geprüfte Ideen · Urteile · Berichte">
         Jede Idee, die Argos geprüft hat, mit dem Ergebnis. Tipp eine Studie an, um den ganzen Bericht zu lesen.
       </Seitenkopf>
       <MitDaten abschnitt={props.daten.abschnitte.studien}>

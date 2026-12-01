@@ -68,7 +68,7 @@ export function App() {
           <div className="marke-kopf">
             <span className="logo">
               <span className="logo-zeichen"><Icon name="auge" /></span>
-              Argos <small>dein Trading-Labor</small>
+              <span>Argos<span className="punkt-gruen">.</span></span> <small className="mono">dein Trading-Labor</small>
             </span>
             <div className="kopf-rechts">
               {daten && <span title="Wann die Daten zuletzt gelesen wurden">Stand {daten.lokal_aufgefrischt ?? daten.erzeugt}</span>}

@@ -39,7 +39,7 @@ function RegelKarte(props: { r: KernRegel; minTage: number }) {
 export function Kern(props: { daten: ArgosDaten }) {
   return (
     <div className="raster">
-      <Seitenkopf icon="kern" titel="Kern">
+      <Seitenkopf icon="kern" titel="Kern" kicker="Trendfilter · Schattenbetrieb">
         Deine Hauptstrategie: breit im Markt bleiben und bei Abwärtstrends aussteigen. Hier siehst du, wie sie sich seit
         dem Start im echten Leben schlägt.
       </Seitenkopf>

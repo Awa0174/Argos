@@ -11,7 +11,7 @@ const NIE = ["Vorlage für eine Ideenkarte"];
 export function Ideen(props: { daten: ArgosDaten }) {
   return (
     <div className="raster">
-      <Seitenkopf icon="ideen" titel="Ideen">
+      <Seitenkopf icon="ideen" titel="Ideen" kicker="Ideensucher · jeden Sonntag">
         Neue Ansätze, die der Ideensucher jeden Sonntag sammelt. Er testet nie selbst. Du entscheidest, welche Idee als
         Nächstes geprüft wird.
       </Seitenkopf>
