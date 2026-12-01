@@ -1,7 +1,7 @@
 // Seite "Ideen": der Ideenkatalog (ideen/IDEENKATALOG.md) zum Lesen.
 // Der Ideensucher sucht jeden Sonntag neue Ideen. Er testet nie. Awa entscheidet, was geprueft wird.
 import { Markdown } from "../markdown";
-import { MitDaten } from "../teile";
+import { Icon, MitDaten, Seitenkopf } from "../teile";
 import type { ArgosDaten } from "../typen";
 
 // Diese Abschnitte stehen offen oben, alle anderen eingeklappt darunter.
@@ -11,6 +11,10 @@ const NIE = ["Vorlage für eine Ideenkarte"];
 export function Ideen(props: { daten: ArgosDaten }) {
   return (
     <div className="raster">
+      <Seitenkopf icon="ideen" titel="Ideen">
+        Neue Ansätze, die der Ideensucher jeden Sonntag sammelt. Er testet nie selbst. Du entscheidest, welche Idee als
+        Nächstes geprüft wird.
+      </Seitenkopf>
       <MitDaten abschnitt={props.daten.abschnitte.ideen}>
         {(d) => {
           if (!d.da) {
@@ -25,16 +29,10 @@ export function Ideen(props: { daten: ArgosDaten }) {
           const rest = d.abschnitte.filter((a) => !OBEN.includes(a.titel) && !NIE.includes(a.titel));
           return (
             <>
-              <section className="karte breit erklaerung">
-                <h3>Ideenkatalog</h3>
-                <p className="leise">
-                  Stand der Datei: {d.geaendert}. Der Ideensucher trägt jeden Sonntag höchstens drei neue Ideen ein.
-                  Er testet nie. Du entscheidest, welche Idee als Nächstes geprüft wird.
-                </p>
-              </section>
+              <p className="leise breit" style={{ margin: 0 }}>Stand des Katalogs: {d.geaendert}</p>
               {oben.map((a) => (
                 <section key={a.titel} className="karte breit">
-                  <h3>{a.titel}</h3>
+                  <h3><Icon name={a.titel === "Neue Ideen" ? "ideen" : a.titel === "Verworfen" ? "stopp" : "studien"} />{a.titel}</h3>
                   <Markdown text={a.text} />
                 </section>
               ))}
