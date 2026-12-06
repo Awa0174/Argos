@@ -18,10 +18,14 @@ Der Argos-Einstieg `python regeln_pruefen.py --demo --mnemosyne` führt denselbe
 
 ## Import, Reproduktion und Sicherung
 
+`aegis-mirror` übernimmt die versiegelten Belege aus dem Aegis-Register (Protokolle, Entwicklungsprüfungen, Holdout, Beobachtung, Freigaben) in dieses Register. Aegis entscheidet weiter allein aus seinem eigenen Register, der Spiegel macht die Belege nur neben Läufen und Befunden sichtbar. Ergebnisse aus geschützten Daten liegen im Prüfer-Bereich C. `--db <datei>` wählt ein anderes Aegis-Register, `--status` zählt nur, was fehlt.
+
 ```powershell
 & $mnPython -m Mnemosyne import-history
 & $mnPython -m Mnemosyne import-history --apply
 & $mnPython -m Mnemosyne --forschung doctor
+& $mnPython -m Mnemosyne aegis-mirror --status
+& $mnPython -m Mnemosyne aegis-mirror
 $mnRunId = "LAUF-ID-AUS-DEM-DEMO"
 & $mnPython -m Mnemosyne replay $mnRunId
 & $mnPython -m Mnemosyne doctor

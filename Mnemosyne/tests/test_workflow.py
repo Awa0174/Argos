@@ -328,5 +328,43 @@ class SharedHomeTests(unittest.TestCase):
             self.assertEqual(profile_of(parser().parse_args(arguments)), profile, arguments)
 
 
+class AegisMirrorTests(unittest.TestCase):
+    def test_aegis_records_are_mirrored_once_and_protected_results_stay_in_zone_c(self):
+        from Aegis import lab
+        from Aegis.registry import Registry as AegisRegistry
+        from Mnemosyne.aegis_mirror import mirror, status
+
+        scratch = TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        root = Path(scratch.name)
+        with self.assertRaises(ResearchError):
+            mirror(root / "fehlt.sqlite3", root / "register")
+        self.assertEqual(status(root / "fehlt.sqlite3", root / "register")["aegis_register"], "fehlt")
+        lab.demo(root / "aegis")
+        aegis = AegisRegistry(root / "aegis" / "fixture.sqlite3")
+        before = aegis.path.read_bytes()
+        self.assertEqual(status(aegis, root / "register")["mnemosyne_register"], "fehlt")
+        first = mirror(aegis, root / "register")
+        self.assertGreaterEqual(first["added"], 6)
+        self.assertEqual(first["already_mirrored"], 0)
+        again = mirror(aegis, root / "register")
+        self.assertEqual((again["added"], again["already_mirrored"]), (0, first["records"]))
+        self.assertEqual(status(aegis, root / "register")["missing"], 0)
+        self.assertEqual(aegis.path.read_bytes(), before)
+
+        operator = Registry(root / "register", Actor("test.operator", "operator"))
+        rows = operator.search(first["project"], kind="module_record", limit=100)
+        self.assertEqual(len(rows), first["records"])
+        zones = {row["body"]["record"]["record_type"]: row["zone"] for row in rows}
+        self.assertEqual((zones["protocol"], zones["development"], zones["holdout"]), ("B", "B", "C"))
+        holdout = next(row for row in rows if row["body"]["record"]["record_type"] == "holdout")
+        self.assertEqual(holdout["body"]["source_sha256"], aegis.require("holdout", "synthetic-chain")["sha256"])
+        researcher = Registry(root / "register", Actor("test.researcher", "researcher", frozenset({first["project"]})))
+        visible = {row["body"]["record"]["record_type"] for row in researcher.search(kind="module_record", limit=100)}
+        self.assertIn("development", visible)
+        self.assertFalse(visible & {"holdout", "prospective", "monitor"})
+        self.assertTrue(verify(operator)["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

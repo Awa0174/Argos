@@ -119,6 +119,9 @@ def parser():
     recover.add_argument("file", type=Path)
     recover.add_argument("target", type=Path)
     recover.add_argument("--expected-head")
+    mirror = sub.add_parser("aegis-mirror", help="Versiegelte Aegis-Belege in dieses Register spiegeln")
+    mirror.add_argument("--db", type=Path, help="Aegis-Register (sonst AEGIS_REGISTRY, sonst Aegis/state/mnemosyne.sqlite3)")
+    mirror.add_argument("--status", action="store_true", help="Nur zählen, was fehlt. Schreibt nichts.")
     web = sub.add_parser("serve", help="Lokales Forschungsdashboard öffnen")
     web.add_argument("--port", type=int, default=8770)
     web.add_argument("--project", action="append", help="Dashboard-Zugriff auf Projekt-ID begrenzen")
@@ -144,6 +147,12 @@ def run(args):
         return migrate(registry, args.source, dry_run=not args.apply)
     if args.action == "call":
         return dispatch(registry, args.name, json.loads(args.file.read_text(encoding="utf-8-sig")))
+    if args.action == "aegis-mirror":
+        from Aegis.registry import registry_path
+
+        from .aegis_mirror import mirror, status
+        action = status if args.status else mirror
+        return action(args.db or registry_path(), registry.store.root, profile=profile_of(args))
     if args.action == "backup":
         return backup(registry, args.file)
     if args.action == "restore":
