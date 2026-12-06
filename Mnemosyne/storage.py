@@ -13,11 +13,19 @@ from .core import Actor, canonical, digest, identifier, new_id, now, require, sh
 SCHEMA_VERSION = 1
 DB_NAME = "research.sqlite"
 RUNTIME = Path(__file__).parent / "daten"
+# Ein Register je Betriebsprofil, das alle Module teilen: Uebungsdaten in "pilot", echte Forschung in "archiv".
+HOMES = {"fixture": "pilot", "research": "archiv"}
 IMMUTABLE = ("settings", "objects", "versions", "links", "commands", "events", "aliases",
              "attempts", "terminals", "holdout_reservations")
 SELECT = """SELECT o.id, o.kind, o.project, o.zone, o.owner, v.version, v.title, v.body,
                    v.sha256, v.author, v.recorded_at
             FROM objects o JOIN versions v ON v.id=o.id"""
+
+
+def home(profile: str = "fixture", explicit=None) -> Path:
+    """Der Registerordner fuer dieses Profil. Reihenfolge: ausdruecklicher Pfad, MNEMOSYNE_HOME, Standardordner."""
+    require(profile in HOMES, "Unbekanntes Betriebsprofil.")
+    return Path(explicit or os.getenv("MNEMOSYNE_HOME") or RUNTIME / HOMES[profile])
 
 
 def unpack(row):

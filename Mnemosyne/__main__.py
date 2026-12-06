@@ -18,15 +18,25 @@ from .operations import backup, restore, verify
 from .pilot import pilot, replay
 from .registry import Registry
 from .server import build_server, read_session_policy
-from .storage import RUNTIME, reference
+from .storage import home as register_home, reference
 
 
-def home_path(home=None):
-    return Path(home or os.getenv("MNEMOSYNE_HOME") or RUNTIME / "pilot")
+def home_path(home=None, profile="fixture"):
+    return register_home(profile, home)
 
 
-def local_registry(home=None):
-    return Registry(home_path(home), Actor("local.operator", "operator"))
+def local_registry(home=None, profile="fixture"):
+    return Registry(home_path(home, profile), Actor("local.operator", "operator"))
+
+
+def profile_of(args) -> str:
+    """Welches Register ein Befehl ohne --home meint: Altimport und "init --profile research" das
+    Forschungsregister, alles andere das Uebungsregister, ausser --forschung ist gesetzt."""
+    if args.action == "init":
+        return args.profile
+    if args.action == "demo":
+        return "fixture"
+    return "research" if args.forschung or args.action == "import-history" else "fixture"
 
 
 def summary(run):
@@ -84,6 +94,8 @@ def demo_story(registry, original, key):
 def parser():
     commands = argparse.ArgumentParser(prog="python -m Mnemosyne", description="Argos-Forschungsregister")
     commands.add_argument("--home", type=Path, help="Registerordner, optional MNEMOSYNE_HOME")
+    commands.add_argument("--forschung", action="store_true",
+                          help="Forschungsregister (Mnemosyne/daten/archiv) statt Uebungsregister (Mnemosyne/daten/pilot)")
     sub = commands.add_subparsers(dest="action", required=True)
     init = sub.add_parser("init", help="Datenbank initialisieren")
     init.add_argument("--profile", default="research", choices=("fixture", "research"))
@@ -115,7 +127,7 @@ def parser():
 
 
 def run(args):
-    registry = local_registry(args.home)
+    registry = local_registry(args.home, profile_of(args))
     if args.action == "init":
         registry.initialize(args.profile)
         return {"initialized": True, "profile": args.profile, "path": str(registry.store.root)}

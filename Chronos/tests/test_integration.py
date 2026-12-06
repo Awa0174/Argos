@@ -108,5 +108,30 @@ class ChronosIntegrationTests(unittest.TestCase):
         self.assertEqual(statuses["paired_net_recalculation"], "fail")
 
 
+class SharedRegistryTests(unittest.TestCase):
+    def test_demo_registers_in_the_shared_mnemosyne_home_and_reproduces_from_it(self):
+        import contextlib
+        import io
+        import os
+
+        from Chronos.__main__ import main
+        from Mnemosyne.__main__ import demo as sma_pilot
+        from Mnemosyne.operations import verify
+
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        home, output = Path(scratch.name) / "register", Path(scratch.name) / "export"
+        with patch.dict(os.environ, {"MNEMOSYNE_HOME": str(home)}), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["demo", "--output", str(output)]), 0)
+            self.assertEqual(main(["reproduce", "--study", str(output / "studie.json")]), 0)
+        self.assertTrue((home / "research.sqlite").is_file())
+        self.assertFalse((output / "registry").exists())
+        # Der SMA-Pilot von Mnemosyne landet im selben Register, und das Register bleibt in sich stimmig.
+        self.assertEqual(sma_pilot(home)["body"]["status"], "completed")
+        operator = Registry(home, Actor("test.operator", "operator"))
+        self.assertEqual(len(operator.search(kind="project")), 2)
+        self.assertTrue(verify(operator)["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

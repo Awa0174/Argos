@@ -304,5 +304,29 @@ class SourceFingerprintTests(unittest.TestCase):
             self.assertEqual(sha256(source_bytes(unix)), sha256(source_bytes(windows)))
 
 
+class SharedHomeTests(unittest.TestCase):
+    def test_one_home_per_profile_with_explicit_and_environment_override(self):
+        from unittest.mock import patch
+
+        from Mnemosyne.__main__ import parser, profile_of
+        from Mnemosyne.storage import RUNTIME, home
+
+        with patch.dict(os.environ, clear=False) as environment:
+            environment.pop("MNEMOSYNE_HOME", None)
+            self.assertEqual(home("fixture"), RUNTIME / "pilot")
+            self.assertEqual(home("research"), RUNTIME / "archiv")
+            self.assertEqual(home("research", "anderswo"), Path("anderswo"))
+            environment["MNEMOSYNE_HOME"] = "aus-umgebung"
+            self.assertEqual(home("research"), Path("aus-umgebung"))
+            self.assertEqual(home("fixture", "anderswo"), Path("anderswo"))
+        with self.assertRaises(ResearchError):
+            home("unbekannt")
+        expected = {("doctor",): "fixture", ("--forschung", "doctor"): "research", ("import-history",): "research",
+                    ("init",): "research", ("init", "--profile", "fixture"): "fixture",
+                    ("--forschung", "demo"): "fixture"}
+        for arguments, profile in expected.items():
+            self.assertEqual(profile_of(parser().parse_args(arguments)), profile, arguments)
+
+
 if __name__ == "__main__":
     unittest.main()

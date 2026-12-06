@@ -14,13 +14,14 @@ $mnPython = ".\.venv\Scripts\python.exe"
 
 Beim Serverstart legst du ein Dashboard-Passwort mit mindestens zwölf Zeichen fest. Melde dich auf der ausgegebenen Adresse mit dem Benutzer `mnemosyne` und diesem Passwort an. Standardmäßig ist das Dashboard unter `http://127.0.0.1:8770` erreichbar. Der Demo-Befehl speichert einen registrierten SMA-200-Backtest, seinen Replay, einen Finding-Beleg, einen Claim mit Review, eine synthetische Aegis-Validierung und einen synthetischen Meta-Research-Vergleich. Wiederholungen mit derselben Befehls-ID erhalten den bestehenden Lauf oder die bestehende Quittung.
 
-Der Argos-Einstieg `python regeln_pruefen.py --demo --mnemosyne` führt denselben Pilotadapter aus. Bei einem neuen Pilotparameter nutze einen neuen `--key`. Für getrennte Register kann die CLI `--home` vor dem Unterbefehl oder `MNEMOSYNE_HOME` verwenden. Der Pilot liegt standardmäßig unter `Mnemosyne/daten/pilot`.
+Der Argos-Einstieg `python regeln_pruefen.py --demo --mnemosyne` führt denselben Pilotadapter aus. Bei einem neuen Pilotparameter nutze einen neuen `--key`. Es gibt zwei Register, die alle Module teilen: das Übungsregister `Mnemosyne/daten/pilot` (synthetische Daten, auch die Chronos-Demo schreibt dorthin) und das Forschungsregister `Mnemosyne/daten/archiv` (Altimport und echte Entwicklungsdaten). Ohne weitere Angabe meint ein Befehl das Übungsregister. `--forschung` vor dem Unterbefehl wählt das Forschungsregister, `import-history` und `init --profile research` nehmen es von selbst. Für ein anderes Register kann die CLI `--home` vor dem Unterbefehl oder `MNEMOSYNE_HOME` verwenden.
 
 ## Import, Reproduktion und Sicherung
 
 ```powershell
-& $mnPython -m Mnemosyne --home Mnemosyne/daten/archiv import-history
-& $mnPython -m Mnemosyne --home Mnemosyne/daten/archiv import-history --apply
+& $mnPython -m Mnemosyne import-history
+& $mnPython -m Mnemosyne import-history --apply
+& $mnPython -m Mnemosyne --forschung doctor
 $mnRunId = "LAUF-ID-AUS-DEM-DEMO"
 & $mnPython -m Mnemosyne replay $mnRunId
 & $mnPython -m Mnemosyne doctor

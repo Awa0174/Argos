@@ -6,6 +6,7 @@ import json
 import sys
 
 from Mnemosyne.core import ResearchError
+from Mnemosyne.storage import home as register_home
 from lauf_sperre import exklusiver_lauf
 from validierung import schreibe_sicher
 
@@ -32,6 +33,14 @@ def _write_json(path, value):
     schreibe_sicher(path, json.dumps(wire(value), sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
 
 
+OUTPUT = Path(__file__).resolve().parent / "output"
+
+
+def _home(args, partition):
+    """Das gemeinsame Mnemosyne-Register: Uebungsdaten ins Uebungsregister, Entwicklungsdaten ins Forschungsregister."""
+    return register_home("fixture" if partition == "fixture" else "research", args.home)
+
+
 def _registered(args, *, demo):
     from .integration import run_registered_study
     from .laboratory import generate
@@ -46,7 +55,8 @@ def _registered(args, *, demo):
         request = args.request_id
     args.output.mkdir(parents=True, exist_ok=True)
     with exklusiver_lauf(args.output / ".chronos-export.lock"):
-        result = run_registered_study(args.output / "registry", dataset, config, request_id=request)
+        home = _home(args, "fixture" if demo else "development")
+        result = run_registered_study(home, dataset, config, request_id=request)
         if not demo and not args.publish:
             return {key: result[key] for key in ("run_ref", "status", "outcome", "report_ref")}
         summary = args.output / "studie.json"
@@ -91,9 +101,12 @@ def _reproduce(args):
     projection = json.loads(args.study.read_text(encoding="utf-8-sig"))
     if not isinstance(projection, dict) or not {"project_ref", "run_ref"} <= projection.keys():
         raise ValueError("Für die Reproduktion ist eine veröffentlichte Studienprojektion erforderlich.")
+    # Aeltere Exporte fuehrten ein eigenes Register neben der Studie. Neue liegen im gemeinsamen Register.
     home = args.study.parent / "registry"
+    if args.home or not (home / "research.sqlite").is_file():
+        home = _home(args, projection.get("partition", "fixture"))
     if not (home / "research.sqlite").is_file():
-        raise ValueError("Das lokale Register zum Studienexport fehlt.")
+        raise ValueError("Das Register zum Studienexport fehlt.")
     return verify_reproduction(home, projection)
 
 
@@ -103,7 +116,7 @@ def main(argv=None):
     subcommands = parser.add_subparsers(dest="command", required=True)
     demo = subcommands.add_parser("demo", help="Synthetische CHR-001-Studie mit Mnemosyne, Aegis und Dashboard")
     demo.add_argument("--seed", type=int, default=20261201)
-    demo.add_argument("--output", type=Path, default=Path("Chronos/output/chr-001"))
+    demo.add_argument("--output", type=Path, default=OUTPUT / "chr-001")
     study = subcommands.add_parser("study", help="Registrierte explorative Forschung mit PIT-Entwicklungsdaten")
     study.add_argument("--dataset", type=Path, required=True)
     study.add_argument("--request-id", required=True)
@@ -125,6 +138,9 @@ def main(argv=None):
     inspector.add_argument("--limit", type=int, default=30)
     reproduction = subcommands.add_parser("reproduce", help="Registrierte Studie unverändert neu rechnen")
     reproduction.add_argument("--study", type=Path, required=True)
+    for subparser in (demo, study, reproduction):
+        subparser.add_argument("--home", type=Path,
+                               help="Mnemosyne-Registerordner (sonst MNEMOSYNE_HOME, sonst das gemeinsame Register)")
     for subparser in (labs, later, replayer, inspector, reproduction):
         subparser.add_argument("--output", type=Path, help="Ergebnis in diese JSON-Datei schreiben")
     args = parser.parse_args(argv)
