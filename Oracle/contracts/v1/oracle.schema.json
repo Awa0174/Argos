@@ -1,0 +1,295 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Oracle / Argos contract v1",
+  "oneOf": [
+    { "$ref": "#/$defs/source" },
+    { "$ref": "#/$defs/document" },
+    { "$ref": "#/$defs/event" },
+    { "$ref": "#/$defs/hypothesis" },
+    { "$ref": "#/$defs/validation_request" },
+    { "$ref": "#/$defs/validation_result" }
+  ],
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}(?![\\s\\S])" },
+    "text": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z$"
+    },
+    "time_or_unknown": { "oneOf": [{ "$ref": "#/$defs/utc" }, { "type": "null" }] },
+    "positive_integer": { "type": "integer", "minimum": 1 },
+    "fraction": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 },
+    "sha256": { "type": "string", "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+    "https_url": { "type": "string", "format": "uri", "pattern": "^https://" },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["artifact_id", "sha256"],
+      "properties": {
+        "artifact_id": { "$ref": "#/$defs/id" },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["record_type", "contract_version", "source_id", "source_version", "name", "kind", "base_url", "license_note", "recorded_at"],
+      "properties": {
+        "record_type": { "const": "source" },
+        "contract_version": { "type": "integer", "const": 1 },
+        "source_id": { "$ref": "#/$defs/id" },
+        "source_version": { "$ref": "#/$defs/positive_integer" },
+        "name": { "$ref": "#/$defs/text" },
+        "kind": { "enum": ["macro", "rss", "news_index", "filings", "other"] },
+        "base_url": { "$ref": "#/$defs/https_url" },
+        "license_note": { "$ref": "#/$defs/text" },
+        "recorded_at": { "$ref": "#/$defs/utc" }
+      }
+    },
+    "document": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "record_type", "contract_version", "document_id", "source_id", "fetch_id",
+        "external_id", "document_version", "payload_locator", "original_url", "first_seen_at",
+        "available_at", "time_basis", "recorded_at"
+      ],
+      "properties": {
+        "record_type": { "const": "document" },
+        "contract_version": { "type": "integer", "const": 1 },
+        "document_id": { "$ref": "#/$defs/id" },
+        "source_id": { "$ref": "#/$defs/id" },
+        "fetch_id": { "$ref": "#/$defs/id" },
+        "external_id": { "$ref": "#/$defs/text" },
+        "document_version": { "$ref": "#/$defs/positive_integer" },
+        "payload_locator": { "$ref": "#/$defs/text" },
+        "original_url": { "$ref": "#/$defs/https_url" },
+        "publisher": { "$ref": "#/$defs/text" },
+        "published_at": { "$ref": "#/$defs/time_or_unknown" },
+        "published_date": { "type": "string", "format": "date" },
+        "published_timezone": { "$ref": "#/$defs/text" },
+        "source_seen_at": { "$ref": "#/$defs/time_or_unknown" },
+        "first_seen_at": { "$ref": "#/$defs/utc" },
+        "available_at": { "$ref": "#/$defs/time_or_unknown" },
+        "revised_at": { "$ref": "#/$defs/time_or_unknown" },
+        "time_basis": { "$ref": "#/$defs/id" },
+        "recorded_at": { "$ref": "#/$defs/utc" }
+      },
+      "dependentRequired": { "published_timezone": ["published_date"] }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["document_id", "claim_key", "stance", "locator"],
+      "properties": {
+        "document_id": { "$ref": "#/$defs/id" },
+        "claim_key": { "$ref": "#/$defs/id" },
+        "stance": { "enum": ["supports", "contradicts", "context"] },
+        "locator": { "$ref": "#/$defs/text" },
+        "origin_group": { "$ref": "#/$defs/id" }
+      }
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "record_type", "contract_version", "event_id", "event_version", "taxonomy_version",
+        "event_type", "title", "available_at", "processed_at", "recorded_at", "status", "attributes", "evidence"
+      ],
+      "properties": {
+        "record_type": { "const": "event" },
+        "contract_version": { "type": "integer", "const": 1 },
+        "event_id": { "$ref": "#/$defs/id" },
+        "event_version": { "$ref": "#/$defs/positive_integer" },
+        "taxonomy_version": { "$ref": "#/$defs/id" },
+        "event_type": { "$ref": "#/$defs/id" },
+        "title": { "$ref": "#/$defs/text" },
+        "occurred_at": { "$ref": "#/$defs/time_or_unknown" },
+        "available_at": { "$ref": "#/$defs/time_or_unknown" },
+        "processed_at": { "$ref": "#/$defs/utc" },
+        "recorded_at": { "$ref": "#/$defs/utc" },
+        "status": { "enum": ["candidate", "verified", "disputed", "rejected"] },
+        "attributes": { "type": "object" },
+        "evidence": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/evidence" } }
+      },
+      "if": { "properties": { "status": { "const": "verified" } } },
+      "then": {
+        "properties": {
+          "available_at": { "$ref": "#/$defs/utc" },
+          "evidence": { "contains": { "properties": { "stance": { "const": "supports" } } } }
+        }
+      }
+    },
+    "event_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["event_id", "event_version"],
+      "properties": {
+        "event_id": { "$ref": "#/$defs/id" },
+        "event_version": { "$ref": "#/$defs/positive_integer" }
+      }
+    },
+    "window": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start", "end_exclusive"],
+      "properties": {
+        "start": { "type": "string", "format": "date" },
+        "end_exclusive": { "type": "string", "format": "date" }
+      }
+    },
+    "hypothesis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "record_type", "contract_version", "hypothesis_id", "family_id", "registered_at", "question",
+        "rationale", "counterarguments", "event_selection", "universe", "benchmark", "prediction", "simulation",
+        "data_requirements", "validation", "live_trading"
+      ],
+      "properties": {
+        "record_type": { "const": "hypothesis" },
+        "contract_version": { "type": "integer", "const": 1 },
+        "hypothesis_id": { "$ref": "#/$defs/id" },
+        "family_id": { "$ref": "#/$defs/id" },
+        "parent_id": { "$ref": "#/$defs/id" },
+        "registered_at": { "$ref": "#/$defs/utc" },
+        "question": { "$ref": "#/$defs/text" },
+        "rationale": { "$ref": "#/$defs/text" },
+        "counterarguments": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/text" } },
+        "supporting_events": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/event_ref" } },
+        "event_selection": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["event_type", "taxonomy_version", "selection_rule", "expectation_basis"],
+          "properties": {
+            "event_type": { "$ref": "#/$defs/id" },
+            "taxonomy_version": { "$ref": "#/$defs/id" },
+            "selection_rule": { "$ref": "#/$defs/text" },
+            "expectation_basis": { "enum": ["no_expectation", "point_in_time_consensus", "predeclared_model"] }
+          }
+        },
+        "universe": { "$ref": "#/$defs/artifact" },
+        "benchmark": { "$ref": "#/$defs/id" },
+        "prediction": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["metric", "direction", "horizon_sessions", "minimum_net_effect", "effect_unit"],
+          "properties": {
+            "metric": { "$ref": "#/$defs/id" },
+            "direction": { "enum": ["positive", "negative", "different"] },
+            "horizon_sessions": { "$ref": "#/$defs/positive_integer" },
+            "minimum_net_effect": { "type": "number", "exclusiveMinimum": 0 },
+            "effect_unit": { "$ref": "#/$defs/id" }
+          }
+        },
+        "simulation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["entry_rule", "exit_rule", "calendar", "cost_model", "capital_rule"],
+          "properties": {
+            "entry_rule": { "$ref": "#/$defs/id" },
+            "exit_rule": { "$ref": "#/$defs/id" },
+            "calendar": { "$ref": "#/$defs/id" },
+            "cost_model": { "$ref": "#/$defs/artifact" },
+            "capital_rule": { "$ref": "#/$defs/artifact" }
+          }
+        },
+        "data_requirements": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/id" }
+        },
+        "validation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "development_window", "holdout_start", "alpha", "target_power", "minimum_independent_events",
+            "method_plan", "rejection_criteria"
+          ],
+          "properties": {
+            "development_window": { "$ref": "#/$defs/window" },
+            "holdout_start": { "type": "string", "format": "date" },
+            "alpha": { "$ref": "#/$defs/fraction" },
+            "target_power": { "$ref": "#/$defs/fraction" },
+            "minimum_independent_events": { "$ref": "#/$defs/positive_integer" },
+            "method_plan": { "$ref": "#/$defs/artifact" },
+            "rejection_criteria": { "$ref": "#/$defs/text" }
+          }
+        },
+        "live_trading": { "const": false }
+      }
+    },
+    "validation_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "record_type", "contract_version", "request_id", "hypothesis_id", "design_sha256",
+        "mode", "data_manifest", "requested_at", "seed"
+      ],
+      "properties": {
+        "record_type": { "const": "validation_request" },
+        "contract_version": { "type": "integer", "const": 1 },
+        "request_id": { "$ref": "#/$defs/id" },
+        "hypothesis_id": { "$ref": "#/$defs/id" },
+        "design_sha256": { "$ref": "#/$defs/sha256" },
+        "mode": { "enum": ["fixture", "development", "prospective"] },
+        "data_manifest": { "$ref": "#/$defs/artifact" },
+        "requested_at": { "$ref": "#/$defs/utc" },
+        "seed": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
+      }
+    },
+    "check_status": { "enum": ["passed", "failed", "not_run"] },
+    "validation_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "record_type", "contract_version", "request_id", "request_sha256", "hypothesis_id",
+        "design_sha256", "manifest_sha256", "mode", "result_version", "argos_run_id",
+        "outcome", "checks", "reasons", "run_record", "completed_at"
+      ],
+      "properties": {
+        "record_type": { "const": "validation_result" },
+        "contract_version": { "type": "integer", "const": 1 },
+        "request_id": { "$ref": "#/$defs/id" },
+        "request_sha256": { "$ref": "#/$defs/sha256" },
+        "hypothesis_id": { "$ref": "#/$defs/id" },
+        "design_sha256": { "$ref": "#/$defs/sha256" },
+        "manifest_sha256": { "$ref": "#/$defs/sha256" },
+        "mode": { "enum": ["fixture", "development", "prospective"] },
+        "result_version": { "$ref": "#/$defs/positive_integer" },
+        "argos_run_id": { "$ref": "#/$defs/id" },
+        "outcome": { "enum": ["blocked", "error", "inconclusive", "not_supported", "supported"] },
+        "checks": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "point_in_time", "minimum_sample", "event_study", "placebo", "overlap_control",
+            "backtest", "walk_forward", "double_cost", "benchmark", "random_timing",
+            "multiple_testing", "deflated_sharpe"
+          ],
+          "properties": {
+            "point_in_time": { "$ref": "#/$defs/check_status" },
+            "minimum_sample": { "$ref": "#/$defs/check_status" },
+            "event_study": { "$ref": "#/$defs/check_status" },
+            "placebo": { "$ref": "#/$defs/check_status" },
+            "overlap_control": { "$ref": "#/$defs/check_status" },
+            "backtest": { "$ref": "#/$defs/check_status" },
+            "walk_forward": { "$ref": "#/$defs/check_status" },
+            "double_cost": { "$ref": "#/$defs/check_status" },
+            "benchmark": { "$ref": "#/$defs/check_status" },
+            "random_timing": { "$ref": "#/$defs/check_status" },
+            "multiple_testing": { "$ref": "#/$defs/check_status" },
+            "deflated_sharpe": { "$ref": "#/$defs/check_status" }
+          }
+        },
+        "reasons": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/text" } },
+        "run_record": { "$ref": "#/$defs/artifact" },
+        "completed_at": { "$ref": "#/$defs/utc" }
+      },
+      "if": { "properties": { "outcome": { "const": "supported" } } },
+      "then": { "properties": { "checks": { "additionalProperties": { "const": "passed" } } } }
+    }
+  }
+}

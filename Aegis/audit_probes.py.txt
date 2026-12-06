@@ -1,0 +1,110 @@
+"""Reproduzierbare Phase-0-Messungen mit synthetischen Daten im Speicher."""
+
+import json
+import math
+from statistics import NormalDist
+
+import numpy as np
+import pandas as pd
+from scipy.signal import lfilter
+
+import validierung as v
+
+
+def sharpe_reference():
+    returns = np.random.default_rng(42).standard_t(7, 756) * 0.01 + 0.001
+    annual_trials = [-1.4, -0.8, -0.3, 0.1, 0.25, 0.6, 0.75, 0.9, 1.1, 1.5]
+    period_trials = np.asarray(annual_trials) / math.sqrt(252)
+    n = len(period_trials)
+    normal = NormalDist()
+    gamma = 0.5772156649015329
+    threshold = np.std(period_trials, ddof=1) * (
+        (1 - gamma) * normal.inv_cdf(1 - 1 / n)
+        + gamma * normal.inv_cdf(1 - 1 / (n * math.e))
+    )
+    sr = returns.mean() / returns.std(ddof=1)
+    # Unabhängige Berechnung der Stichprobenmomente mit Bias-Korrektur wie im Bestand.
+    centered = returns - returns.mean()
+    count = len(returns)
+    m2, m3, m4 = (np.mean(centered**k) for k in (2, 3, 4))
+    skew = math.sqrt(count * (count - 1)) / (count - 2) * m3 / m2**1.5
+    excess = (count - 1) / ((count - 2) * (count - 3)) * ((count + 1) * (m4 / m2**2 - 3) + 6)
+    se = math.sqrt((1 - skew * sr + (excess + 2) * sr**2 / 4) / (count - 1))
+    reference = normal.cdf((sr - threshold) / se)
+    legacy = v.deflated_sharpe(pd.Series(returns), annual_trials)
+    floor = v.deflated_sharpe(pd.Series(returns), annual_trials, mindest_huerde=2.0)
+    return {
+        "reference_confidence": reference,
+        "legacy_confidence": 1 - legacy.p_wert,
+        "absolute_difference": abs(reference - (1 - legacy.p_wert)),
+        "legacy_confidence_with_floor_2": 1 - floor.p_wert,
+        "threshold_annual": float(threshold * math.sqrt(252)),
+    }
+
+
+def null_rejection():
+    innovations = np.random.default_rng(83).normal(scale=0.01, size=(1000, 856))
+    results = {}
+    for phi in (0.0, 0.5):
+        paths = lfilter([1.0], [1.0, -phi], innovations, axis=1)[:, 100:]
+        rejections = sum(v.sharpe_test(pd.Series(path)).p_wert < 0.05 for path in paths)
+        results[f"phi_{phi}"] = int(rejections)
+    return {"replications": len(innovations), "days": 756, "reject_at_0.05": results}
+
+
+def walk_forward_switch():
+    index = pd.bdate_range("2020-01-02", periods=6)
+    prices = [100.0, 110.0, 105.0, 90.0, 80.0, 85.0]
+    data = {"A": pd.DataFrame({"Open": prices, "Close": prices}, index=index)}
+
+    def weights(params):
+        return pd.DataFrame({"A": float(params["long"])}, index=index)
+
+    def evaluate(params):
+        return v.simuliere(data, weights(params), v.KEINE_KOSTEN).renditen
+
+    grid = [{"long": True}, {"long": False}]
+    wf = v.walk_forward(evaluate, grid, index, training_jahre=2 / 252, test_jahre=2 / 252)
+    stitched = v.gewichte_der_testjahre(wf, weights, index)
+    actual = v.simuliere(data, stitched, v.KEINE_KOSTEN).renditen.loc[wf.oos_renditen.index]
+    return {
+        "selected_long": [json.loads(key)["long"] for key, _, _ in wf.fenster],
+        "legacy_oos": wf.oos_renditen.round(8).to_list(),
+        "stitched_execution_oos": actual.round(8).to_list(),
+    }
+
+
+def random_timing_boundaries():
+    index = pd.bdate_range("2020-01-02", periods=5)
+    data = {"A": pd.DataFrame({"Open": 100.0, "Close": 100.0}, index=index)}
+    weights = pd.DataFrame({"A": [1.0, 1.0, 0.0, 0.0, 0.0]}, index=index)
+    results = []
+    for shift in range(len(index)):
+        shifted = pd.DataFrame(np.roll(weights.to_numpy(), shift, axis=0), index=index, columns=["A"])
+        sim = v.simuliere(data, shifted, v.KostenModell())
+        results.append({
+            "shift": shift,
+            "invested_sessions": int((sim.gewichte["A"] > 0).sum()),
+            "orders": int(sim.trades),
+        })
+    return results
+
+
+def drawdown_start():
+    returns = pd.Series([-0.10, 0.0])
+    return {"legacy": v.kennzahlen(returns)["MaxDD"], "with_start_capital": -0.10}
+
+
+def main():
+    evidence = {
+        "dsr_reference": sharpe_reference(),
+        "psr_null_rejection": null_rejection(),
+        "walk_forward_switch": walk_forward_switch(),
+        "random_timing_boundaries": random_timing_boundaries(),
+        "drawdown_start": drawdown_start(),
+    }
+    print(json.dumps(evidence, indent=2, allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()

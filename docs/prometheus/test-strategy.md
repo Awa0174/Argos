@@ -1,0 +1,20 @@
+# Teststrategie
+
+**Phase-0-Baseline.** Der [Ist-Bericht](current-architecture-report.md) nennt die offline ausgeführten Bestandsprüfungen, ihre Befehle und ihre Abdeckung. Die folgenden Tests sind Teil der geplanten MVP-Abnahme.
+
+| Ebene | Geplante Testfälle | Akzeptierter Nachweis |
+| --- | --- | --- |
+| Discovery und Quellenrechte | Provider-Fixtures für 200, leere Treffer, verändertes Schema, 403, 429 (Quote/Ratenlimit), Timeout, Cursor, Teilerfolg und Cache. Lizenzlücken und quellenspezifische Bedingungen. | Nachvollziehbare Fehler- und Fortsetzungszustände. Lokal reproduzierbar. Live-Smoke nur explizit aktiviert, ohne Kauf. |
+| Identität und Version | DOI-Normalisierung, gleiche DOI über zwei Quellen, unterschiedliche Versionen, Titelkollision, unklare Autorschaft, Korrektur, Rückzug, konkurrierende Upserts. | Werk und Version nachvollziehbar. Kein automatischer Merge bei Mehrdeutigkeit. Unique- und Idempotenznachweis. |
+| Dokumente und Claims | Autorisierte PDF/HTML- und synthetische Fixtures mit exakten Seiten, mehreren Tabellen, Symbolen, unlesbaren Stellen, fehlenden Annahmen und negierten Claims. | Jeder freigegebene Befund hat reproduzierbare Fundstelle. Unsichere Mathematik bleibt prüfpflichtig. |
+| Mathematik und Methodik | Dokumentierte Konventionen und unabhängige Erwartungswerte, dimensions- und frequenzbezogene Tests, Rundung, unzulässige Eingaben, fehlende Stichproben- oder Kostendefinition, fiktive bekannte Verzerrungen. | Gleiche Konventionen erhalten gleiche Ergebnisse. Abhängigkeit von Annahmen und Lücken ist sichtbar. |
+| Verträge und Persistenz | Richtiges und inkonsistentes Versions-/Hashpaar, Schemawechsel, doppelte Zustellung, Retry nach Timeout, konkurrierende Registrierung, veralteter Entwurf, Rollback/Restart, Korrektur eines publizierten Resultats. | Mnemosyne repräsentiert genau einen autoritativen Zustand. Konflikte werden als solche gemeldet. |
+| Datenvintages | Oracle Fixture mit Originalwert und späterer Revision sowie getrennten `available_at` und `recorded_at`. | Zum Stichtag ausgeschlossene Werte gelangen nicht in Analyse oder Vorhersage. |
+| Aegis und Runner | Freeze und unabhängige Abgleichrechnung, misslungener Lauf bleibt sichtbar, ungültige Parametersätze, falsche Runner-Version, Übertragungs- oder Ergebnisfehler. | Aegis verwendet den registrierten Satz und kennzeichnet eigene Bewertung. Wiederholbarkeit und vollständige Ergebnisreferenz. |
+| Isolation und Integrität | Synthetische Schutzdateien/Variablen, gesperrte Pfad- und Netzwerkzugriffe, übergroße Dokumente, eingebettete Anweisungen, ungeprüfter Code und Ausgaben mit Geheimnisplatzhaltern. | Nachweise der Prozess- und Datengrenze auf dem Zielhost. Keine realen Schlüssel, Broker oder geschützten Datensätze für Tests. |
+| Kosten und Quota | Parallelität, Schwellenwerte, Reservierungsduplikat, API-Ausfall, Monats-/Tageswechsel, gemeinsames und lokales Limit sowie kein Netzwerk bei erschöpftem Budget. | Kein genehmigter Auftrag überschreitet eine Grenze. Test mit begrenztem externem Gratisabruf separat. |
+| End-to-End | Literatur → Version → Claim → Review → freigegebener Freeze → Argos → unabhängiges Aegis → Bericht. Bedienprüfung über lokale Oberfläche, auch bei Teilausfällen. | DSR-Pilot mit gespeicherten Artefakten sowie automatisierter Ablauf mit Fixtures. Abweichung vom publizierten Referenzwert bleibt ein gültiger Nachweis, sofern nach Protokoll dokumentiert. |
+
+## Ausführung und Regression
+
+Als Ausgangspunkt bestehende `unittest`-Tests und Fixture-Muster nutzen. Prometheus-Unit- und Vertragstests laufen offline in isolierten temporären Verzeichnissen. Explizit getrennte Provider-Smokes verwenden öffentlich zugängliche Testpublikationen und bestehende Gratislimits. Performance und Isolation gegen Startgrenzen des Zielhosts messen. Integration in Mnemosyne, Aegis und Argos prüft auf gezielte Regressionen in deren unterstützten Einstiegspfaden. Wissenschaftliche Toleranzen stammen aus dem Plan vor dem Lauf. Ein temporärer Providerfehler darf weder einen Test mit Fixtures grün machen noch Teildaten als vollständige Bestätigung ausgeben.

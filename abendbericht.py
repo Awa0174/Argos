@@ -106,15 +106,22 @@ def baue(eintraege: list[dict], lauf_id: str | None = None) -> dict:
             "kosten": _kosten(e, antwort, abgleich),
             "belege": [_beleg(x) for x in (e, antwort, abgleich) if x is not None]})
 
+    aegis = {}                                       # Urteile von Aegis je Symbol (paper_trading_mt5.AEGIS_MODUS)
+    for e in meine:
+        if e["art"] == "AEGIS_URTEIL":
+            aegis.setdefault(e.get("symbol"), []).append({**{k: e.get(k) for k in (
+                "aktion", "modus", "urteil", "text", "validation_request")}, "beleg": _beleg(e)})
+
     symbole = []
     for e in meine:
         if e["art"] == "SYMBOL":
             symbole.append({**{k: e.get(k) for k in ("symbol", "letzte_kerze", "kerzen", "schluss", "regeln",
                                                      "investiert", "regel_namen", "status")},
-                            "auftraege": auftraege.pop(e["symbol"], []), "beleg": _beleg(e)})
+                            "auftraege": auftraege.pop(e["symbol"], []), "aegis": aegis.pop(e["symbol"], []),
+                            "beleg": _beleg(e)})
     for symbol, rest in auftraege.items():           # Auftraege ohne Symbol-Zeile (Lauf brach vorher ab)
         symbole.append({"symbol": symbol, "status": "Lauf endete, bevor die Zusammenfassung geschrieben wurde",
-                        "auftraege": rest, "beleg": None})
+                        "auftraege": rest, "aegis": aegis.pop(symbol, []), "beleg": None})
 
     bericht = {
         "bericht_fassung": BERICHT_FASSUNG, "lauf_id": lauf_id, "kuenstlich": bool(kopf.get("kuenstlich")),
@@ -288,6 +295,17 @@ def _satz(text) -> str:
     return text[:1].upper() + text[1:]
 
 
+def aegis_zeile(u: dict) -> str:
+    """Eine Zeile zum Urteil von Aegis ueber einen Kauf. Im Modus 'beobachten' hat das Urteil nichts gesperrt."""
+    frei = u.get("urteil") == "FREIGABE"
+    if u.get("modus") == "beobachten":
+        urteil = ("haette freigegeben" if frei
+                  else "haette gesperrt" + (f" ({u['text']})" if u.get("text") else ""))
+        return f"Aegis (beobachtet nur, sperrt nichts): {urteil}  [{u.get('beleg')}]"
+    urteil = ("Freigabe" if frei else "GESPERRT") + (f" ({u['text']})" if u.get("text") else "")
+    return f"Aegis: {urteil}  [{u.get('beleg')}]"
+
+
 def als_text(b: dict) -> str:
     z = []
     z.append(f"ARGOS ABENDBERICHT   Lauf {b['lauf_id']}")
@@ -343,6 +361,8 @@ def als_text(b: dict) -> str:
         if s.get("regeln"):
             z.append(f"  Regeln: {s['regeln']}")
         z.append(f"  Ergebnis: {s.get('status')}")
+        for u in s.get("aegis") or []:
+            z.append("  " + aegis_zeile(u))
         for a in s["auftraege"]:
             w = a["absicht"]
             menge = f" {w['menge']} Lot" if w.get("menge") else ""
