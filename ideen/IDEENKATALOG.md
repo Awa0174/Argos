@@ -170,6 +170,48 @@ Ohne sie sind Studien mit kleinen US-Aktien eher zu freundlich.
 - Trefferchance gegen Gewinngröße: hohe Trefferchance, kleiner Gewinn.
 - Stand: neu (wartet auf Awa)
 
+### Runde vom 6.12.2026
+
+### I-20261206-1: Übernahme-Abstand (Merger Arbitrage)
+
+- Kernidee: Wenn eine Firma ein Übernahmeangebot zu einem festen Preis
+  bekommt, handelt ihre Aktie meist etwas darunter, weil der Kauf noch
+  platzen kann. Regel: einige Tage nach der Ankündigung kaufen und bis zum
+  Abschluss halten (bei Bezahlung in Aktien zusätzlich den Käufer leerverkaufen).
+- Quelle: Mitchell, Pulvino: "Characteristics of Risk and Return in Risk
+  Arbitrage", Journal of Finance 56(6), 2001,
+  https://www.johnhcochrane.com/s/mitchell-pulvino-characteristics-of-risk-and-return-JF.pdf
+  (4.750 Übernahmen 1963 bis 1998, nach Kosten etwa 4 % pro Jahr über dem
+  Markt, im Mittel 59 Handelstage Haltedauer; verhält sich wie der Verkauf
+  einer Absicherung gegen Börsenstürze). Neuere Zusammenfassung:
+  https://alphaarchitect.com/merger-spread/ (835 Fälle 2000 bis 2020, etwa
+  40 pro Jahr, 89 % kommen zustande, im Mittel +1,5 % je Fall).
+- Warum Profis es liegen lassen: Sie lassen es nicht liegen. Es gibt
+  spezielle Fonds mit rund 72 Mrd. USD (2019), und der Ertrag sinkt seit den
+  1990ern, "too much capital chasing too few deals",
+  https://hedgefundalpha.com/strategies/merger-arbitrage-arbitraged-away/.
+  Übrig bleiben vor allem kleine Fälle, die für diese Fonds zu klein sind.
+- Kostenlose Daten: Ankündigungen und Preise je Aktie in SEC-Meldungen
+  (8-K, DEFM14A, SC TO-T), etwa 40 bis 100 Fälle pro Jahr. Großes Problem:
+  Jede übernommene Firma verschwindet von der Börse, und Yahoo hat ihre
+  Kurse dann meist nicht mehr. Ohne bezahlte Kursdaten (Idee C) ist kein
+  sauberer Test möglich.
+- Kosten und Umsetzbarkeit: normale US-Aktien, kleine Gewinne je Fall,
+  darum fressen Kosten viel. Mit MT5 nicht machbar, bräuchte ein US-Depot.
+- Nähe zu bisherigen Ideen: verwandt mit Odd-Lot-Rückkäufen (fester
+  Angebotspreis), aber viel mehr Fälle. Kein Kursmuster.
+- Erwartung nach Veröffentlichung: deutlich geschrumpft, Indizes 2009 bis
+  2020 nur 1,0 bis 2,6 % pro Jahr. Den breiten Markt schlägt es vermutlich
+  nicht, es schwankt aber weniger.
+- Auswahlregeln erfüllt: 1 ja (fester Preis im Vertrag), 2 teils
+  (Aktionäre verkaufen, um das Platzrisiko loszuwerden), 3 teils (hält, aber
+  stark geschrumpft), 4 ja (viele Fälle über Jahrzehnte), aber nur mit
+  bezahlten Daten.
+- Trefferchance gegen Gewinngröße: hohe Trefferchance je Fall, kleiner
+  Gewinn, seltene große Verluste in Börsenstürzen.
+- Stand: neu (wartet auf Awa). Sinnvoll erst, wenn Idee C (bezahlte
+  Kursdaten) gewählt wird.
+
 ## Verworfen
 
 - 29.11.2026, **Herabgestufte Anleihen (Fallen Angels):** Versicherer müssen
@@ -181,3 +223,13 @@ Ohne sie sind Studien mit kleinen US-Aktien eher zu freundlich.
   https://www.newyorkfed.org/medialibrary/media/research/conference/2010/cb/Ambrose_Cai_Helwege1.pdf).
   Dazu sind Kurse einzelner Anleihen nicht kostenlos. Grund: Befunde
   widersprüchlich, keine Gratisdaten.
+- 6.12.2026, **Streichung aus dem S&P 500:** Indexfonds müssen gestrichene
+  Aktien verkaufen (Zwangsverkäufer). Ältere Arbeit 1995 bis 2000: im
+  Mittel -10,2 % bei der Streichung und eine kleine Erholung danach (Blume,
+  Edelen 2002,
+  https://rodneywhitecenter.wharton.upenn.edu/wp-content/uploads/2014/04/0208.pdf).
+  Neuere Arbeit 2001 bis 2020: Seit 2016 steigen Aktien, die in den S&P 400
+  wechseln, bei der Ankündigung sogar (+1,37 %), weil dort ebenfalls
+  Indexfonds kaufen (Vijh, Wang, Financial Management 2022,
+  https://www.biz.uiowa.edu/faculty/avijh/SP_1.pdf). Grund: Der Effekt hat
+  sich verändert, und reine Streichungen gibt es nur etwa 2 bis 4 pro Jahr.
