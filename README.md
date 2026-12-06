@@ -37,7 +37,7 @@ in `.gitignore` nie ins Repo. Eine Umgebungsvariable wie `FRED_API_KEY` geht auc
 
 ## Forschung und Betriebsberichte
 
-Mnemosyne speichert vorab registrierte Forschungspläne, Argos-Läufe, Artefakte und Reproduktionsbelege in einem lokalen Register. Der synthetische SMA-Pilot startet mit `python regeln_pruefen.py --demo --mnemosyne`.
+Mnemosyne speichert vorab registrierte Forschungspläne, Argos-Läufe, Artefakte und Reproduktionsbelege in einem lokalen Register. Der synthetische SMA-Pilot startet mit `python regeln_pruefen.py --demo --mnemosyne`. Ein gespeicherter Lauf wird nie überschrieben: Nach einer Änderung am Code legt derselbe Befehl einen neuen Pilotlauf daneben.
 
 ## Das Ökosystem: wer baut auf wem auf
 
