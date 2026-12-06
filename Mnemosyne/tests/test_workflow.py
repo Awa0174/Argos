@@ -332,6 +332,7 @@ class SharedHomeTests(unittest.TestCase):
                 self.assertEqual(error.exception.code, "version_conflict")
                 self.assertIn("--key sma200-v1-b", str(error.exception))
             self.assertEqual(demo(directory)["id"], first["id"])                  # der erste Lauf steht unveraendert
+            self.assertEqual(demo_run(directory, key=""), (first, "sma200-v1"))   # leer heisst: kein eigener
             other, other_key = demo_run(directory, sma=150)                       # anderer Parameter: eigener Lauf
             self.assertEqual(other["body"]["status"], "completed")
             self.assertNotIn(other_key, ("sma200-v1", new_key))
@@ -378,7 +379,11 @@ class SharedHomeTests(unittest.TestCase):
             home("unbekannt")
         expected = {("doctor",): "fixture", ("--forschung", "doctor"): "research", ("import-history",): "research",
                     ("init",): "research", ("init", "--profile", "fixture"): "fixture",
-                    ("--forschung", "demo"): "fixture"}
+                    ("--forschung", "demo"): "fixture",
+                    # Das echte Aegis-Register gehoert ins Forschungsregister, eine genannte Uebungsdatei nicht.
+                    ("aegis-mirror",): "research", ("aegis-mirror", "--status"): "research",
+                    ("aegis-mirror", "--db", "uebung.sqlite3"): "fixture",
+                    ("--forschung", "aegis-mirror", "--db", "x.sqlite3"): "research"}
         for arguments, profile in expected.items():
             self.assertEqual(profile_of(parser().parse_args(arguments)), profile, arguments)
 
@@ -419,6 +424,59 @@ class AegisMirrorTests(unittest.TestCase):
         self.assertIn("development", visible)
         self.assertFalse(visible & {"holdout", "prospective", "monitor"})
         self.assertTrue(verify(operator)["ok"])
+
+    def test_records_never_land_in_a_register_of_the_other_kind_and_the_command_line_picks_research(self):
+        import contextlib
+        import io
+        from unittest.mock import patch
+
+        from Aegis import lab
+        from Mnemosyne.__main__ import main
+        from Mnemosyne.aegis_mirror import mirror, status
+        from Mnemosyne.storage import Store
+
+        scratch = TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        root = Path(scratch.name)
+        lab.demo(root / "aegis")
+        aegis = root / "aegis" / "fixture.sqlite3"
+        # Uebungsbelege kommen nie in ein Forschungsregister und umgekehrt: Eintraege lassen sich nicht loeschen.
+        operator = Registry(root / "forschung", Actor("test.operator", "operator"))
+        operator.initialize("research")
+        before = verify(operator)["versions"]
+        with self.assertRaises(ResearchError) as refused:
+            mirror(aegis, root / "forschung", profile="fixture")
+        self.assertEqual(refused.exception.code, "version_conflict")
+        self.assertIn("nichts geschrieben", str(refused.exception))
+        self.assertEqual(verify(operator)["versions"], before)
+        mirror(aegis, root / "uebung", profile="fixture")
+        with self.assertRaises(ResearchError):
+            mirror(aegis, root / "uebung", profile="research")
+        self.assertEqual(status(aegis, root / "forschung")["mnemosyne_profile"], "research")
+        with patch.dict(os.environ, {"MNEMOSYNE_HOME": str(root / "uebung")}), \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(main(["aegis-mirror", "--db", str(aegis)]), 0)
+            self.assertEqual(main(["--forschung", "aegis-mirror", "--db", str(aegis)]), 1)
+        self.assertIn("Uebungsregister", errors.getvalue())
+        # Kein Register, eine leere Datei und ein abgebrochener erster Start zaehlen als "noch kein Register".
+        self.assertIsNone(Store(root / "fehlt").existing_profile())
+        self.assertFalse((root / "fehlt").exists())
+        (root / "leer").mkdir()
+        (root / "leer" / "research.sqlite").touch()
+        self.assertIsNone(Store(root / "leer").existing_profile())
+        self.assertGreater(mirror(aegis, root / "leer")["added"], 0)
+        self.assertEqual(Store(root / "leer").existing_profile(), "fixture")
+        # Die Befehlszeile ohne --db: das echte Aegis-Register (hier ueber AEGIS_REGISTRY) geht ins
+        # Forschungsregister, also dorthin, wo oekosystem_pruefen.py nachsieht.
+        with patch.dict(os.environ, {"AEGIS_REGISTRY": str(aegis)}), \
+                patch("Mnemosyne.storage.RUNTIME", root / "daten"), contextlib.redirect_stdout(io.StringIO()) as text:
+            os.environ.pop("MNEMOSYNE_HOME", None)
+            self.assertEqual(main(["aegis-mirror"]), 0)
+            self.assertEqual(main(["aegis-mirror", "--status"]), 0)
+        self.assertEqual(Store(root / "daten" / "archiv").existing_profile(), "research")
+        self.assertFalse((root / "daten" / "pilot").exists())
+        self.assertIn('"missing": 0', text.getvalue())
+        self.assertEqual(status(aegis, profile="research", home=root / "daten" / "archiv")["missing"], 0)
 
 
 if __name__ == "__main__":

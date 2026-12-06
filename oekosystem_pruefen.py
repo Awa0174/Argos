@@ -10,7 +10,8 @@ Geprueft wird in zwei Teilen:
      Uebungslauf, Chronos registriert eine Uebungsstudie im selben Register, und die Aegis-Belege werden dorthin
      gespiegelt. So sieht man, dass die Module wirklich aufeinander aufbauen.
 
-Der Befehl liest nur. Er sendet keine Order, fragt keinen Broker und veraendert kein vorhandenes Register.
+Der Befehl liest nur. Er sendet keine Order, fragt keinen Broker und veraendert keinen Eintrag in einem vorhandenen
+Register (neben einer Registerdatei koennen dabei zwei leere Hilfsdateien der Datenbank entstehen, -shm und -wal).
 Rueckgabewert 0: alles in Ordnung (Hinweise sind erlaubt). Rueckgabewert 1: mindestens eine Pruefung ist fehlgeschlagen.
 """
 
@@ -39,19 +40,26 @@ def abendlauf():
     return OK, f"AEGIS_MODUS = \"{modus}\". {text}"
 
 
+PROFILE = {"fixture": "Uebungsregister", "research": "Forschungsregister"}
+
+
 def mnemosyne_register(profil, name):
     def pruefung():
         from Mnemosyne.core import Actor
         from Mnemosyne.operations import verify
         from Mnemosyne.registry import Registry
-        from Mnemosyne.storage import DB_NAME, home
+        from Mnemosyne.storage import Store, home
 
         ordner = home(profil)
-        if not (ordner / DB_NAME).is_file():
+        wirklich = Store(ordner).existing_profile()
+        if wirklich is None:
             return HINWEIS, f"{name} gibt es noch nicht ({ordner})."
         bericht = verify(Registry(ordner, Actor("oekosystem.pruefung", "operator")))
         if not bericht.get("ok"):
             return FEHLER, f"{name} ist nicht in sich stimmig ({ordner})."
+        if wirklich != profil:                       # z. B. MNEMOSYNE_HOME zeigt fuer beide auf denselben Ordner
+            return HINWEIS, (f"An der Stelle fuer das {name} liegt ein {PROFILE.get(wirklich, wirklich)} ({ordner}). "
+                             "Ist MNEMOSYNE_HOME gesetzt?")
         return OK, f"{name}: {bericht['versions']} Eintraege, {bericht['artifact_files']} Dateien, in sich stimmig."
     return pruefung
 
@@ -65,9 +73,15 @@ def aegis_register():
         return HINWEIS, ("Aegis hat noch kein eigenes Register. Im Beobachten-Modus meldet der Abendbericht deshalb "
                          "bei jedem Kauf \"haette gesperrt\".")
     stand = status(pfad, profile="research")
+    if stand.get("mnemosyne_profile") not in (None, "research"):
+        return HINWEIS, (f"Aegis-Register: {stand['records']} Belege. An der Stelle des Forschungsregisters liegt "
+                         f"aber ein {PROFILE.get(stand['mnemosyne_profile'], 'anderes Register')}, dorthin "
+                         "gehoeren sie nicht. Ist MNEMOSYNE_HOME gesetzt?")
     if stand["missing"]:
         return HINWEIS, (f"Aegis-Register: {stand['records']} Belege, davon {stand['missing']} noch nicht im "
-                         "Forschungsregister. Nachholen: python -m Mnemosyne --forschung aegis-mirror")
+                         "Forschungsregister. Nachholen: python -m Mnemosyne aegis-mirror")
+    if not stand["records"]:
+        return OK, "Aegis-Register: noch keine Belege, also nichts zu spiegeln."
     return OK, f"Aegis-Register: {stand['records']} Belege, alle im Forschungsregister gespiegelt."
 
 

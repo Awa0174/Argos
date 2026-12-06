@@ -30,12 +30,15 @@ def local_registry(home=None, profile="fixture"):
 
 
 def profile_of(args) -> str:
-    """Welches Register ein Befehl ohne --home meint: Altimport und "init --profile research" das
-    Forschungsregister, alles andere das Uebungsregister, ausser --forschung ist gesetzt."""
+    """Welches Register ein Befehl ohne --home meint: Altimport, "init --profile research" und der Spiegel des
+    echten Aegis-Registers das Forschungsregister, alles andere das Uebungsregister, ausser --forschung ist
+    gesetzt. Der Spiegel einer mit --db genannten Aegis-Datei (etwa der Uebungsdatei) geht ins Uebungsregister."""
     if args.action == "init":
         return args.profile
     if args.action == "demo":
         return "fixture"
+    if args.action == "aegis-mirror" and not args.db:
+        return "research"
     return "research" if args.forschung or args.action == "import-history" else "fixture"
 
 
@@ -52,6 +55,7 @@ def demo_run(home=None, *, key=None, sma=200):
     Ein gespeicherter Lauf wird nie ueberschrieben. Ohne eigenen Schluessel bekommt deshalb jeder neue Stand von
     Code, Umgebung oder Parametern von selbst einen eigenen Pilotlauf neben den frueheren. Wer einen Schluessel
     nennt, bekommt bei einem Widerspruch eine Meldung statt eines zweiten Laufs."""
+    key = key or None                                # ein leerer Schluessel ist kein eigener Schluessel
     registry = local_registry(home)
     registry.initialize("fixture")
     try:
@@ -145,8 +149,11 @@ def parser():
     recover.add_argument("target", type=Path)
     recover.add_argument("--expected-head")
     mirror = sub.add_parser("aegis-mirror", help="Versiegelte Aegis-Belege in dieses Register spiegeln")
-    mirror.add_argument("--db", type=Path, help="Aegis-Register (sonst AEGIS_REGISTRY, sonst Aegis/state/mnemosyne.sqlite3)")
-    mirror.add_argument("--status", action="store_true", help="Nur zählen, was fehlt. Schreibt nichts.")
+    mirror.add_argument("--db", type=Path,
+                        help="Andere Aegis-Datei, etwa die Uebungsdatei. Sie geht ins Uebungsregister. Ohne --db: "
+                             "das echte Aegis-Register (AEGIS_REGISTRY, sonst Aegis/state/mnemosyne.sqlite3), "
+                             "es geht ins Forschungsregister.")
+    mirror.add_argument("--status", action="store_true", help="Nur zählen, was fehlt. Ändert keinen Eintrag.")
     web = sub.add_parser("serve", help="Lokales Forschungsdashboard öffnen")
     web.add_argument("--port", type=int, default=8770)
     web.add_argument("--project", action="append", help="Dashboard-Zugriff auf Projekt-ID begrenzen")

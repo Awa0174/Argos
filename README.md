@@ -49,13 +49,13 @@ Mnemosyne speichert vorab registrierte Forschungspläne, Argos-Läufe, Artefakte
 | Oracle | Wirtschaftsdaten und Fed-Meldungen mit Zeitstempel | eigenständig, braucht MySQL 8.4 |
 | Prometheus | Auswertung von Fachliteratur | nur Planung in `docs/prometheus` |
 
-Mnemosyne ist die Mitte: Chronos schreibt seine Studien dorthin, `python -m Mnemosyne aegis-mirror` übernimmt die Belege von Aegis. Ob alles zusammen funktioniert, zeigt ein Befehl:
+Mnemosyne ist die Mitte: Chronos schreibt seine Studien dorthin, `python -m Mnemosyne aegis-mirror` übernimmt die Belege von Aegis ins Forschungsregister. Ob alles zusammen funktioniert, zeigt ein Befehl:
 
 ```powershell
 python oekosystem_pruefen.py
 ```
 
-Er prüft den Bestand (Abendlauf, Register, Spiegel) und fährt die ganze Kette einmal mit Übungsdaten in einem Wegwerf-Ordner. Er sendet keine Order und verändert kein vorhandenes Register. [Mnemosyne-Anleitung](Mnemosyne/README.md)
+Er prüft den Bestand (Abendlauf, Register, Spiegel) und fährt die ganze Kette einmal mit Übungsdaten in einem Wegwerf-Ordner. Er sendet keine Order und verändert keinen Eintrag in einem vorhandenen Register. [Mnemosyne-Anleitung](Mnemosyne/README.md)
 
 Der Start mit `python oberflaeche_starten.py` verwendet gespeicherte Analysen und lädt die lokalen Paper- und Studienberichte. `--neu` berechnet die Analysen erneut. Archivierte Nachrichten lassen sich mit `python -m nachrichten.starten --archiv --stand 2020-01-01T12:00:00Z` zum damaligen Kenntnisstand lesen.
 

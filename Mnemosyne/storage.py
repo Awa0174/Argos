@@ -78,6 +78,21 @@ class Store:
             require(self.profile(db) == profile, "Das Profil eines bestehenden Registers ist unveränderlich.",
                     "version_conflict")
 
+    def existing_profile(self) -> str | None:
+        """Das Profil eines vorhandenen Registers, sonst None. Liest nur. Eine leere oder noch nicht eingerichtete
+        Datei (etwa nach einem abgebrochenen ersten Start) zaehlt als kein Register."""
+        if not self.file.is_file() or not self.file.stat().st_size:
+            return None
+        require(not reparse(self.root) and not reparse(self.file), "Unzulässiger Registerpfad.")
+        db = sqlite3.connect(f"{self.file.as_uri()}?mode=ro", uri=True, timeout=10)
+        try:
+            if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+                return None
+            self.check(db)
+            return db.execute("SELECT value FROM settings WHERE key='profile'").fetchone()[0]
+        finally:
+            db.close()
+
     @staticmethod
     def check(db):
         require(db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION,

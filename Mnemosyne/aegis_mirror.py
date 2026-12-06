@@ -38,12 +38,23 @@ def _records(aegis):
     return [(kind, name, record) for kind in KINDS for name, record in aegis.list(kind)]
 
 
+NAMES = {"fixture": "Uebungsregister", "research": "Forschungsregister"}
+
+
 def mirror(aegis, home=None, *, profile="fixture"):
-    """Uebernimmt alle noch fehlenden Aegis-Belege. Liefert, wie viele neu sind und wie viele schon da waren."""
+    """Uebernimmt alle noch fehlenden Aegis-Belege. Liefert, wie viele neu sind und wie viele schon da waren.
+    profile sagt, wohin die Belege gehoeren: Uebungsbelege ins Uebungsregister, echte ins Forschungsregister.
+    Liegt am Ziel schon ein Register der anderen Art, wird nichts geschrieben (Eintraege sind nicht loeschbar)."""
     aegis = _aegis(aegis)
     require(aegis.path.is_file(), "Aegis-Register fehlt. Es gibt noch nichts zu spiegeln.", "unavailable")
     records = _records(aegis)
     research = _research(home, profile)
+    existing = research.store.existing_profile()
+    require(existing in (None, profile), (
+        f"Diese Aegis-Belege gehoeren in ein {NAMES[profile]}, in {research.store.root} liegt aber ein "
+        f"{NAMES.get(existing, existing)}. Es wurde nichts geschrieben. Bitte --home und MNEMOSYNE_HOME pruefen. "
+        "Ohne --db meint der Befehl das echte Aegis-Register und das Forschungsregister, mit --db eine "
+        "Uebungsdatei und das Uebungsregister, --forschung erzwingt das Forschungsregister."), "version_conflict")
     research.initialize(profile)
     project = research.project("Aegis · Prüfbelege", program="Spiegel der versiegelten Belege aus dem Aegis-Register",
                                request_id=PROJECT_REQUEST)["id"]
@@ -83,5 +94,6 @@ def status(aegis, home=None, *, profile="fixture"):
                              ("aegis.mirror", PROJECT_REQUEST)).fetchone()
     known = _mirrored(research, project[0]) if project else set()
     missing = [f"{kind}/{name}" for kind, name, record in records if _key(kind, name, record["sha256"]) not in known]
-    return {"aegis_register": "vorhanden", "mnemosyne_register": "vorhanden", "records": len(records),
+    return {"aegis_register": "vorhanden", "mnemosyne_register": "vorhanden",
+            "mnemosyne_profile": research.store.existing_profile(), "records": len(records),
             "missing": len(missing), "missing_records": missing[:20]}
