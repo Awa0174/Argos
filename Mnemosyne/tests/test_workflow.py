@@ -305,6 +305,23 @@ class SourceFingerprintTests(unittest.TestCase):
 
 
 class SharedHomeTests(unittest.TestCase):
+    def test_demo_explains_how_to_continue_when_the_pilot_was_stored_with_other_code(self):
+        from unittest.mock import patch
+
+        from Mnemosyne import pilot as pilot_module
+        from Mnemosyne.__main__ import demo
+
+        with TemporaryDirectory() as directory:
+            self.assertEqual(demo(directory)["body"]["status"], "completed")
+            self.assertEqual(demo(directory)["body"]["status"], "completed")      # unveraendert: derselbe Lauf
+            package, files = pilot_module.source_package()
+            changed = {**files, "validierung.py": "0" * 64}
+            with patch.object(pilot_module, "source_package", return_value=(package, changed)):
+                with self.assertRaises(ResearchError) as error:
+                    demo(directory)
+            self.assertEqual(error.exception.code, "version_conflict")
+            self.assertIn("--key sma200-v1-b", str(error.exception))
+
     def test_one_home_per_profile_with_explicit_and_environment_override(self):
         from unittest.mock import patch
 

@@ -61,7 +61,8 @@ def _registered(args, *, demo):
             return {key: result[key] for key in ("run_ref", "status", "outcome", "report_ref")}
         summary = args.output / "studie.json"
         if summary.exists() and json.loads(summary.read_text(encoding="utf-8"))["run_ref"] != result["run_ref"]:
-            raise ValueError("Der Ausgabeordner enthält bereits die Projektion eines anderen Studienlaufs.")
+            raise ValueError("Der Ausgabeordner enthält bereits die Projektion eines anderen Studienlaufs. "
+                             "Bitte mit --output einen neuen Ordner angeben.")
         schreibe_sicher(args.output / "bericht.md", result["report"])
         schreibe_sicher(args.output / "index.html", render_dashboard(result))
         _write_json(summary, {key: value for key, value in result.items() if key != "report"})
@@ -116,7 +117,8 @@ def main(argv=None):
     subcommands = parser.add_subparsers(dest="command", required=True)
     demo = subcommands.add_parser("demo", help="Synthetische CHR-001-Studie mit Mnemosyne, Aegis und Dashboard")
     demo.add_argument("--seed", type=int, default=20261201)
-    demo.add_argument("--output", type=Path, default=OUTPUT / "chr-001")
+    # Eigener Ordnername: "chr-001" kann noch einen aelteren Export mit eigenem Register enthalten.
+    demo.add_argument("--output", type=Path, default=OUTPUT / "chr-001-gemeinsam")
     study = subcommands.add_parser("study", help="Registrierte explorative Forschung mit PIT-Entwicklungsdaten")
     study.add_argument("--dataset", type=Path, required=True)
     study.add_argument("--request-id", required=True)

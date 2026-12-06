@@ -1063,8 +1063,12 @@ def main(argv=None):
         if not args.demo or args.nur is not None or args.kurse_von or args.holdout or args.vergessen:
             a.error("--mnemosyne ist ausschließlich mit --demo verfügbar.")
         from Mnemosyne.__main__ import demo, summary
+        from Mnemosyne.core import ResearchError
 
-        sag(json.dumps(summary(demo()), ensure_ascii=True))
+        try:
+            sag(json.dumps(summary(demo()), ensure_ascii=True))
+        except ResearchError as fehler:               # z. B. Pilot schon mit aelterem Code-Stand gespeichert
+            raise SystemExit(f"Mnemosyne: {fehler}") from None
         return None
     if args.kurse_von and (args.demo or args.nur or args.holdout is not None or args.vergessen is not None):
         a.error("--kurse-von passt nicht zu --demo, --nur, --holdout und --vergessen")

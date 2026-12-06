@@ -47,7 +47,15 @@ def summary(run):
 def demo(home=None, *, key="sma200-v1", sma=200):
     registry = local_registry(home)
     registry.initialize("fixture")
-    return pilot(registry, key=key, sma=sma)
+    try:
+        return pilot(registry, key=key, sma=sma)
+    except ResearchError as error:
+        if error.code != "version_conflict":
+            raise
+        raise ResearchError("version_conflict", (
+            f"Der Pilot '{key}' ist in diesem Register schon mit einem anderen Stand von Code oder Parametern "
+            "gespeichert. Ein gespeicherter Lauf wird nie ueberschrieben. Fuer den jetzigen Stand einen neuen "
+            f"Schluessel waehlen, zum Beispiel: python -m Mnemosyne demo --key {key}-b")) from error
 
 
 def demo_story(registry, original, key):
