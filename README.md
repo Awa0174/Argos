@@ -37,7 +37,25 @@ in `.gitignore` nie ins Repo. Eine Umgebungsvariable wie `FRED_API_KEY` geht auc
 
 ## Forschung und Betriebsberichte
 
-Mnemosyne speichert vorab registrierte Forschungspläne, Argos-Läufe, Artefakte und Reproduktionsbelege in einem lokalen Register. Der synthetische SMA-Pilot startet mit `python regeln_pruefen.py --demo --mnemosyne`. [Mnemosyne-Anleitung](Mnemosyne/README.md)
+Mnemosyne speichert vorab registrierte Forschungspläne, Argos-Läufe, Artefakte und Reproduktionsbelege in einem lokalen Register. Der synthetische SMA-Pilot startet mit `python regeln_pruefen.py --demo --mnemosyne`.
+
+## Das Ökosystem: wer baut auf wem auf
+
+| Modul | Aufgabe | Stand |
+|---|---|---|
+| Mnemosyne | Gedächtnis: ein gemeinsames Register für Pläne, Läufe und Belege aller Module | läuft, Übungsdaten und Altimport |
+| Aegis | Prüfer: schickt eine Regel durch feste Stufen und urteilt über Käufe | läuft, im Abendlauf nur beobachtend (`AEGIS_MODUS`) |
+| Chronos | Marktphasen-Forschung, registriert seine Studien in Mnemosyne und lässt sie von Aegis prüfen | läuft mit Übungsdaten |
+| Oracle | Wirtschaftsdaten und Fed-Meldungen mit Zeitstempel | eigenständig, braucht MySQL 8.4 |
+| Prometheus | Auswertung von Fachliteratur | nur Planung in `docs/prometheus` |
+
+Mnemosyne ist die Mitte: Chronos schreibt seine Studien dorthin, `python -m Mnemosyne aegis-mirror` übernimmt die Belege von Aegis. Ob alles zusammen funktioniert, zeigt ein Befehl:
+
+```powershell
+python oekosystem_pruefen.py
+```
+
+Er prüft den Bestand (Abendlauf, Register, Spiegel) und fährt die ganze Kette einmal mit Übungsdaten in einem Wegwerf-Ordner. Er sendet keine Order und verändert kein vorhandenes Register. [Mnemosyne-Anleitung](Mnemosyne/README.md)
 
 Der Start mit `python oberflaeche_starten.py` verwendet gespeicherte Analysen und lädt die lokalen Paper- und Studienberichte. `--neu` berechnet die Analysen erneut. Archivierte Nachrichten lassen sich mit `python -m nachrichten.starten --archiv --stand 2020-01-01T12:00:00Z` zum damaligen Kenntnisstand lesen.
 

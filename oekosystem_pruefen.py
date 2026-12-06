@@ -1,0 +1,191 @@
+"""Ein Befehl, der zeigt, ob das Oekosystem von Argos zusammen funktioniert.
+
+    python oekosystem_pruefen.py            alles pruefen (dauert etwa eine Minute)
+    python oekosystem_pruefen.py --schnell  nur den Bestand ansehen, keine Probelaeufe
+
+Geprueft wird in zwei Teilen:
+  1. Bestand: Wie steht der Abendlauf zu Aegis? Gibt es die Register, sind sie in sich stimmig, und sind alle
+     Aegis-Belege im gemeinsamen Mnemosyne-Register angekommen?
+  2. Probelauf mit Uebungsdaten in einem Wegwerf-Ordner: Aegis prueft eine Uebungsregel, Mnemosyne speichert einen
+     Uebungslauf, Chronos registriert eine Uebungsstudie im selben Register, und die Aegis-Belege werden dorthin
+     gespiegelt. So sieht man, dass die Module wirklich aufeinander aufbauen.
+
+Der Befehl liest nur. Er sendet keine Order, fragt keinen Broker und veraendert kein vorhandenes Register.
+Rueckgabewert 0: alles in Ordnung (Hinweise sind erlaubt). Rueckgabewert 1: mindestens eine Pruefung ist fehlgeschlagen.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import sys
+import tempfile
+from pathlib import Path
+
+OK, HINWEIS, FEHLER = "ok", "Hinweis", "FEHLER"
+WURZEL = Path(__file__).resolve().parent
+
+
+def abendlauf():
+    import paper_trading_mt5 as lauf
+
+    modus = lauf.AEGIS_MODUS
+    if modus not in lauf.AEGIS_MODI:
+        return FEHLER, f"AEGIS_MODUS = {modus!r} gibt es nicht. Erlaubt: {', '.join(lauf.AEGIS_MODI)}."
+    text = {"beobachten": "Aegis beobachtet nur. Kaeufe gehen wie gewohnt zum Broker, das Urteil steht im Abendbericht.",
+            "sperren": "Aegis sperrt jeden Kauf ohne gueltige Freigabe.",
+            "aus": "Aegis wird im Abendlauf nicht gefragt."}[modus]
+    return OK, f"AEGIS_MODUS = \"{modus}\". {text}"
+
+
+def mnemosyne_register(profil, name):
+    def pruefung():
+        from Mnemosyne.core import Actor
+        from Mnemosyne.operations import verify
+        from Mnemosyne.registry import Registry
+        from Mnemosyne.storage import DB_NAME, home
+
+        ordner = home(profil)
+        if not (ordner / DB_NAME).is_file():
+            return HINWEIS, f"{name} gibt es noch nicht ({ordner})."
+        bericht = verify(Registry(ordner, Actor("oekosystem.pruefung", "operator")))
+        if not bericht.get("ok"):
+            return FEHLER, f"{name} ist nicht in sich stimmig ({ordner})."
+        return OK, f"{name}: {bericht['versions']} Eintraege, {bericht['artifact_files']} Dateien, in sich stimmig."
+    return pruefung
+
+
+def aegis_register():
+    from Aegis.registry import registry_path
+    from Mnemosyne.aegis_mirror import status
+
+    pfad = registry_path()
+    if not pfad.is_file():
+        return HINWEIS, ("Aegis hat noch kein eigenes Register. Im Beobachten-Modus meldet der Abendbericht deshalb "
+                         "bei jedem Kauf \"haette gesperrt\".")
+    stand = status(pfad, profile="research")
+    if stand["missing"]:
+        return HINWEIS, (f"Aegis-Register: {stand['records']} Belege, davon {stand['missing']} noch nicht im "
+                         "Forschungsregister. Nachholen: python -m Mnemosyne --forschung aegis-mirror")
+    return OK, f"Aegis-Register: {stand['records']} Belege, alle im Forschungsregister gespiegelt."
+
+
+def oracle():
+    if not (WURZEL / "Oracle" / "__main__.py").is_file():
+        return HINWEIS, "Oracle ist nicht vorhanden."
+    return HINWEIS, ("Oracle laeuft eigenstaendig und braucht einen MySQL-8.4-Server. Hier nicht mitgeprueft. "
+                     "Eigener Test: python -m unittest discover -s Oracle/tests")
+
+
+def prometheus():
+    return HINWEIS, "Prometheus ist bisher nur Planung (docs/prometheus), noch kein Code."
+
+
+def probelauf():
+    """Die ganze Kette mit Uebungsdaten in einem Wegwerf-Ordner. Liefert eine Zeile je Schritt."""
+    from Aegis import lab
+    from Chronos.__main__ import main as chronos
+    from Mnemosyne.__main__ import demo as mnemosyne_demo
+    from Mnemosyne.aegis_mirror import mirror
+    from Mnemosyne.core import Actor
+    from Mnemosyne.operations import verify
+    from Mnemosyne.registry import Registry
+
+    zeilen = []
+    with tempfile.TemporaryDirectory(prefix="argos-oekosystem-", ignore_cleanup_errors=True) as ordner:
+        ordner = Path(ordner)
+        register = ordner / "register"
+
+        def schritt(name, funktion):
+            try:
+                zeilen.append((name, *funktion()))
+            except Exception as fehler:  # jede Stoerung wird als Fehlschlag dieses Schritts gemeldet
+                zeilen.append((name, FEHLER, f"{type(fehler).__name__}: {fehler}"))
+
+        def aegis():
+            ergebnis = lab.demo(ordner / "aegis")
+            urteile = [ergebnis[stufe]["decision"] for stufe in ("development", "holdout", "prospective")
+                       if stufe in ergebnis]
+            erwartet = ["DEVELOPMENT_PASS", "HISTORICAL_PASS", "PROSPECTIVE_PASS"]
+            return (OK if urteile == erwartet else FEHLER,
+                    "Uebungsregel durch alle Stufen: " + ", ".join(urteile))
+
+        def mnemosyne():
+            lauf = mnemosyne_demo(register)
+            body = lauf["body"]
+            return (OK if body["status"] == "completed" else FEHLER,
+                    f"Uebungslauf gespeichert (Status {body['status']}, Ergebnis {body['outcome']}).")
+
+        def chronos_studie():
+            ausgabe = io.StringIO()
+            with contextlib.redirect_stdout(ausgabe), contextlib.redirect_stderr(ausgabe):
+                code = chronos(["demo", "--home", str(register), "--output", str(ordner / "chronos")])
+                if code == 0:
+                    code = chronos(["reproduce", "--home", str(register), "--study",
+                                    str(ordner / "chronos" / "studie.json")])
+            if code != 0:
+                return FEHLER, "Uebungsstudie fehlgeschlagen: " + ausgabe.getvalue().strip()[-300:]
+            return OK, "Uebungsstudie im selben Register registriert und unveraendert nachgerechnet."
+
+        def spiegel():
+            stand = mirror(ordner / "aegis" / "fixture.sqlite3", register)
+            return (OK if stand["added"] == stand["records"] > 0 else FEHLER,
+                    f"{stand['added']} Aegis-Belege ins gemeinsame Register uebernommen.")
+
+        def gesamt():
+            operator = Registry(register, Actor("oekosystem.pruefung", "operator"))
+            bericht = verify(operator)
+            projekte = len(operator.search(kind="project"))
+            gut = bericht.get("ok") and projekte == 3
+            return (OK if gut else FEHLER,
+                    f"Ein Register, {projekte} Projekte (Mnemosyne, Chronos, Aegis), {bericht['versions']} Eintraege, "
+                    f"{'in sich stimmig' if bericht.get('ok') else 'NICHT stimmig'}.")
+
+        schritt("Probelauf Aegis", aegis)
+        schritt("Probelauf Mnemosyne", mnemosyne)
+        schritt("Probelauf Chronos", chronos_studie)
+        schritt("Probelauf Aegis-Spiegel", spiegel)
+        schritt("Probelauf gemeinsames Register", gesamt)
+    return zeilen
+
+
+def pruefe(schnell=False):
+    zeilen = []
+    for name, funktion in (("Abendlauf", abendlauf),
+                           ("Mnemosyne Uebungsregister", mnemosyne_register("fixture", "Uebungsregister")),
+                           ("Mnemosyne Forschungsregister", mnemosyne_register("research", "Forschungsregister")),
+                           ("Aegis", aegis_register), ("Oracle", oracle), ("Prometheus", prometheus)):
+        try:
+            zeilen.append((name, *funktion()))
+        except Exception as fehler:
+            zeilen.append((name, FEHLER, f"{type(fehler).__name__}: {fehler}"))
+    if not schnell:
+        try:
+            zeilen.extend(probelauf())
+        except Exception as fehler:
+            zeilen.append(("Probelauf", FEHLER, f"{type(fehler).__name__}: {fehler}"))
+    return zeilen
+
+
+def als_text(zeilen):
+    breite = max(len(name) for name, _, _ in zeilen)
+    text = [f"{status:<7}  {name:<{breite}}  {meldung}" for name, status, meldung in zeilen]
+    fehler = sum(status == FEHLER for _, status, _ in zeilen)
+    hinweise = sum(status == HINWEIS for _, status, _ in zeilen)
+    text.append("")
+    text.append(f"Ergebnis: {fehler} Fehler, {hinweise} Hinweise, {len(zeilen) - fehler - hinweise} in Ordnung.")
+    return "\n".join(text)
+
+
+def main(argumente=None):
+    eingabe = argparse.ArgumentParser(description="Prueft, ob die Module von Argos zusammen funktionieren.")
+    eingabe.add_argument("--schnell", action="store_true", help="nur den Bestand ansehen, keine Probelaeufe")
+    args = eingabe.parse_args(argumente)
+    zeilen = pruefe(args.schnell)
+    print(als_text(zeilen))
+    return 1 if any(status == FEHLER for _, status, _ in zeilen) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
