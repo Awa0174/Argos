@@ -45,6 +45,7 @@ Abendbericht. Es sperrt nichts, solange unten AEGIS_MODUS = "beobachten" steht (
 from __future__ import annotations
 
 import contextlib
+import copy
 import datetime as dt
 import json
 import math
@@ -87,8 +88,9 @@ MAX_KERZEN_ALTER_TAGE = rg.MAX_DATEN_ALTER_TAGE      # aeltere Tageskerzen von M
 # Mit der Datei NOTAUS.txt hat die Notbremse nichts zu tun.
 RISIKO_FASSUNG = "notbremse"
 # Aegis (Ordner Aegis/) prueft jeden NEUEN Kauf mit. AEGIS_MODUS sagt, was mit seinem Urteil geschieht:
-#   "beobachten"  Die Order geht zuerst zum Broker, genau wie ohne Aegis. Danach schreibt Aegis sein Urteil ins
-#                 Auftragsbuch (Eintrag AEGIS_URTEIL) und in den Abendbericht. So hat Awa es am 02.12.2026 gewaehlt.
+#   "beobachten"  Die Order geht zum Broker, genau wie ohne Aegis. Am Ende des Laufs schreibt Aegis sein Urteil
+#                 ins Auftragsbuch (Eintrag AEGIS_URTEIL) und in den Abendbericht. So hat Awa es am 02.12.2026
+#                 gewaehlt.
 #   "sperren"     Ohne gueltige Aegis-Freigabe wird kein Kauf gesendet (auch dann nicht, wenn Aegis ausfaellt).
 #   "aus"         Aegis wird gar nicht gefragt.
 # Eine Aenderung an dieser Zeile braucht Awas ausdrueckliches Ja. Ein Tippfehler startet den Lauf gar nicht.
@@ -294,12 +296,18 @@ NOTAUS_TEXT = ab.NOTAUS_TEXT
 
 
 AEGIS_FREIGABE, AEGIS_SPERRE = "FREIGABE", "SPERRE"
-_UMLAUTE = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ß": "ss"})
+AEGIS_TEXT_MAX = 300                             # laenger wird kein Text von Aegis im Auftragsbuch
+# Die Umlaute stehen als \u-Zeichen da, damit diese Datei reines ASCII bleibt (sie wird von Hand bearbeitet;
+# ein versehentliches Speichern in einer anderen Kodierung kann sie so nicht unlesbar machen).
+_UMLAUTE = str.maketrans({"\u00e4": "ae", "\u00f6": "oe", "\u00fc": "ue", "\u00c4": "Ae", "\u00d6": "Oe",
+                          "\u00dc": "Ue", "\u00df": "ss"})
 
 
 def _ascii(text) -> str:
-    """Texte von Aegis ohne Umlaute, wie der Rest der Ausgabe (das Protokoll der Windows-Aufgabe verstuemmelt sie)."""
-    return str(text or "").translate(_UMLAUTE).encode("ascii", "replace").decode("ascii")
+    """Texte von Aegis fuer Auftragsbuch und Bericht: ohne Umlaute (das Protokoll der Windows-Aufgabe verstuemmelt
+    sie), ohne Zeilenumbrueche und Steuerzeichen, in einer Zeile und hoechstens AEGIS_TEXT_MAX Zeichen lang."""
+    roh = str(text or "").translate(_UMLAUTE).encode("ascii", "replace").decode("ascii")
+    return " ".join("".join(z if " " <= z <= "~" else " " for z in roh).split())[:AEGIS_TEXT_MAX]
 
 
 def aegis_modus_pruefen() -> None:
@@ -310,28 +318,41 @@ def aegis_modus_pruefen() -> None:
 
 
 def ist_attrappe() -> bool:
-    """Spielt gerade der nachgebaute Broker aus mt5_attrappe.py? Dann wird Aegis nie gefragt."""
-    try:
-        from mt5_attrappe import FakeMT5
-    except Exception:                                # noqa: BLE001  (die Datei fehlt: Dann ist es der echte Broker)
-        return False
-    return isinstance(mt5, FakeMT5)
+    """Spielt gerade der nachgebaute Broker aus mt5_attrappe.py? Dann wird Aegis nie gefragt.
+    Der echte Lauf laedt die Attrappe dafuer nicht: Hat sie niemand geladen, kann mt5 keine sein."""
+    modul = sys.modules.get("mt5_attrappe")
+    return modul is not None and isinstance(mt5, getattr(modul, "FakeMT5", ()))
 
 
 def aegis_urteil(anfrage: dict, aegis_signal: dict | None, offene_symbole: int,
                  zeit: dt.datetime | None = None) -> tuple[str | None, str]:
     """Aegis fragen, ob es diesen Kauf freigeben wuerde. Rueckgabe: (Kennung der Freigabe oder None, Grund der
-    Sperre oder ""). Die Funktion wirft nie: Fehlt der Ordner Aegis oder faellt die Pruefung aus, ist das eine
-    Sperre mit Grund. Der Abendlauf darf an Aegis nicht scheitern. Aegis bekommt Kopien, nie die Order selbst.
-    zeit: der Augenblick, fuer den Aegis urteilen soll (sonst: jetzt)."""
+    Sperre oder ""). Die Funktion wirft keine Exception (Strg+C geht durch): Fehlt der Ordner Aegis oder faellt
+    die Pruefung aus, ist das eine Sperre mit Grund. Der Abendlauf darf an Aegis nicht scheitern. Aegis bekommt
+    Kopien, nie die Order selbst. zeit: der Augenblick, fuer den Aegis urteilen soll (sonst: jetzt)."""
     try:
         from Aegis.execution import permit_order
 
-        signal = dict(aegis_signal) if aegis_signal else None
+        signal = copy.deepcopy(aegis_signal) if aegis_signal else None
         with permit_order(mt5, signal, dict(anfrage), offene_symbole, at=zeit) as (freigabe, sperre):
             return (freigabe, "") if freigabe else (None, _ascii(sperre or "Aegis: keine Freigabe"))
     except Exception as fehler:                      # noqa: BLE001  (auch ImportError: Ordner Aegis fehlt)
         return None, f"Aegis: Freigabepruefung nicht verfuegbar ({type(fehler).__name__})"
+
+
+AEGIS_OFFEN: list = []                           # Kaeufe dieses Laufs, zu denen Aegis noch gefragt wird
+
+
+def aegis_nachtragen() -> None:
+    """Modus "beobachten": Aegis zu den Kaeufen dieses Laufs fragen und sein Urteil ins Auftragsbuch schreiben.
+    Das geschieht erst, wenn alle Orders beim Broker sind und der Zustand gespeichert ist. Antwortet Aegis
+    langsam (ein gesperrtes Register laesst bis zu 10 Sekunden warten), haelt das keine Order mehr auf."""
+    offen, AEGIS_OFFEN[:] = list(AEGIS_OFFEN), []
+    for schreiben, anfrage, signal, offene_symbole, zeit in offen:
+        try:
+            schreiben(*aegis_urteil(anfrage, signal, offene_symbole, zeit))
+        except Exception:                            # noqa: BLE001  (eine Beobachtung darf den Lauf nie stoeren)
+            pass
 
 
 def senden(anfrage: dict, handeln: bool, risiko: RisikoManager, buch: ab.Auftragsbuch | None = None,
@@ -346,8 +367,9 @@ def senden(anfrage: dict, handeln: bool, risiko: RisikoManager, buch: ab.Auftrag
     Das gilt auch im Trockenlauf, damit er zeigt, was der echte Lauf taete.
 
     Aegis: Oeffnet die Order eine neue Position, wird Aegis gefragt (siehe AEGIS_MODUS). Im Modus "beobachten"
-    geht die Order ZUERST zum Broker, genau wie ohne Aegis; erst danach wird Aegis gefragt, und sein Urteil
-    steht nur im Auftragsbuch. Im Modus "sperren" wird vorher gefragt und ohne Freigabe nicht gesendet.
+    geht die Order zum Broker, genau wie ohne Aegis. senden() merkt sich nur die Frage; gestellt wird sie am Ende
+    des Laufs (aegis_nachtragen), und das Urteil steht nur im Auftragsbuch. Im Modus "sperren" wird vorher
+    gefragt und ohne Freigabe nicht gesendet (nur im echten Lauf; der Trockenlauf fragt Aegis nie).
     aegis_signal ist die Stimme der einen Regel, die den Kauf ausloest (oder None), offene_symbole die Zahl
     der Symbole mit eigener offener Position. Die Attrappe (mt5_attrappe.FakeMT5) fragt Aegis nie.
 
@@ -363,7 +385,7 @@ def senden(anfrage: dict, handeln: bool, risiko: RisikoManager, buch: ab.Auftrag
     def urteil_schreiben(freigabe, text: str) -> None:
         buch.schreibe("AEGIS_URTEIL", symbol=anfrage.get("symbol"), aktion=aktion, modus=AEGIS_MODUS,
                       urteil=AEGIS_FREIGABE if freigabe else AEGIS_SPERRE,
-                      validation_request=str(freigabe) if freigabe else None, text=text)
+                      validation_request=_ascii(freigabe) if freigabe else None, text=text)
 
     oeffnet_position = aktion == ab.KAUF or (
         anfrage.get("action") == getattr(mt5, "TRADE_ACTION_DEAL", None) and not anfrage.get("position"))
@@ -372,9 +394,10 @@ def senden(anfrage: dict, handeln: bool, risiko: RisikoManager, buch: ab.Auftrag
 
     if AEGIS_MODUS == "beobachten":
         zeit = dt.datetime.now(dt.timezone.utc)      # Aegis urteilt ueber den Augenblick VOR der Order
-        ergebnis = ausfuehren()                      # zuerst die Order: Aegis kann sie weder aufhalten noch aendern
-        try:
-            urteil_schreiben(*aegis_urteil(anfrage, aegis_signal, offene_symbole, zeit))
+        ergebnis = ausfuehren()                      # die Order: Aegis kann sie weder aufhalten noch aendern
+        try:                                         # gefragt wird erst am Ende des Laufs (aegis_nachtragen)
+            AEGIS_OFFEN.append((urteil_schreiben, dict(anfrage),
+                                copy.deepcopy(aegis_signal) if aegis_signal else None, offene_symbole, zeit))
         except Exception:                            # noqa: BLE001  (eine Beobachtung darf den Lauf nie stoeren)
             pass
         return ergebnis
@@ -389,23 +412,31 @@ def senden(anfrage: dict, handeln: bool, risiko: RisikoManager, buch: ab.Auftrag
         return ab.Ausfuehrung(nummer, ab.NICHT_GESENDET, False, grund=text)
 
     with contextlib.ExitStack() as stapel:
+        def zurueckgeben() -> Exception | None:
+            """Die Verbindung zu Aegis schliessen. Ein Fehler dabei darf weder den Lauf abbrechen noch das
+            Ergebnis einer Order verdraengen: Er kommt als Rueckgabe zurueck."""
+            try:
+                stapel.close()
+            except Exception as fehler:              # noqa: BLE001
+                return fehler
+            return None
+
         try:
             from Aegis.execution import permit_order
 
-            signal = dict(aegis_signal) if aegis_signal else None
+            signal = copy.deepcopy(aegis_signal) if aegis_signal else None
             freigabe, sperre = stapel.enter_context(permit_order(mt5, signal, dict(anfrage), offene_symbole))
         except Exception as fehler:                  # noqa: BLE001  (faellt Aegis aus, wird nicht gekauft)
+            zurueckgeben()
             return gesperrt(f"Aegis: Freigabepruefung nicht verfuegbar ({type(fehler).__name__})")
         if not freigabe:
+            zurueckgeben()
             return gesperrt(_ascii(sperre or "Aegis: keine Freigabe"))
         urteil_schreiben(freigabe, "")
         ergebnis = ausfuehren()
-        try:                                         # Die Order ist beim Broker: Ein Fehler beim Zurueckgeben der
-            stapel.close()                           # Freigabe darf ihr Ergebnis nicht mehr verdraengen
-        except Exception as fehler:                  # noqa: BLE001
-            buch.schreibe("AEGIS_URTEIL", symbol=anfrage.get("symbol"), aktion=aktion, modus=AEGIS_MODUS,
-                          urteil=AEGIS_FREIGABE, validation_request=str(freigabe),
-                          text=f"Aegis: Freigabe liess sich nicht abschliessen ({type(fehler).__name__})")
+        fehler = zurueckgeben()                      # die Order ist beim Broker, ihr Ergebnis bleibt
+        if fehler is not None:
+            urteil_schreiben(freigabe, f"Aegis: Freigabe liess sich nicht abschliessen ({type(fehler).__name__})")
         return ergebnis
 
 
@@ -563,6 +594,7 @@ def regel_entscheidungen(symbole: list[str]) -> tuple[dict, list[dict]]:
 # ---- Ein Tageslauf ------------------------------------------------------------
 def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]:
     aegis_modus_pruefen()
+    AEGIS_OFFEN.clear()
     if RISIKO_FASSUNG not in FASSUNGEN:              # Tippfehler: lieber gar nicht starten als mit der falschen Fassung
         raise SystemExit(f"Unbekannte RISIKO_FASSUNG '{RISIKO_FASSUNG}' in paper_trading_mt5.py. "
                          f"Erlaubt: {', '.join(FASSUNGEN)}.")
@@ -956,6 +988,7 @@ def tageslauf(handeln: bool = False, heute: dt.date | None = None) -> list[dict]
                                                                                for s, k in kerzen.items()}))
         if neu:
             print(f"\n18: {neu} Vorhersage(n) ausgewertet: {gedaechtnis.statistik()}")
+    aegis_nachtragen()                               # alle Orders sind beim Broker, der Zustand ist gespeichert
     # Auftragsbuch: je Symbol der Datenstand und das Ergebnis, dann der Endzustand beim Broker und der Bericht
     for s_ in SYMBOLE:
         k_, e_ = kerzen.get(s_), entscheidungen.get(s_)
@@ -1081,6 +1114,7 @@ def probeorder(symbol: str) -> bool:
               f"Beispiel:  python paper_trading_mt5.py --probeorder {next(iter(SYMBOLE))}")
         return False
     aegis_modus_pruefen()
+    AEGIS_OFFEN.clear()
     konto = verbinden()
     heute = dt.date.today()
     risiko = RisikoManager(RisikoEinstellungen(ganze_stuecke=False, **FASSUNGEN[RISIKO_FASSUNG]),
@@ -1130,6 +1164,7 @@ def probeorder(symbol: str) -> bool:
     if rest is not None:
         print(f"  ACHTUNG: In {symbol} ist noch eine Position von Argos offen ({rest.volume} Lot, Stop "
               f"{rest.sl or 'KEINER'}). Bitte in MT5 ansehen und selbst schliessen.")
+    aegis_nachtragen()
     bestaetigt = sum(bool(e.wirksam and e.abgleich == ab.BESTAETIGT) for _, e in schritte)
     buch.schreibe("SYMBOL", symbol=symbol,
                   status=(f"Probeorder abgebrochen: {grund}" if grund

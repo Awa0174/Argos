@@ -289,8 +289,12 @@ class OrderPathTests(unittest.TestCase):
                 os.environ, {"AEGIS_REGISTRY": str(Path(folder) / "missing.db")}), patch.object(
                 paper, "AEGIS_MODUS", "beobachten"), patch.object(orders, "ausfuehren", return_value="sent") as send:
             risk = SimpleNamespace(ist_notaus=lambda: False)
+            paper.AEGIS_OFFEN.clear()
             result = paper.senden({"symbol": "US500", "action": 1, "volume": 0.05}, True, risk, book,
                                   aktion=orders.KAUF)
+            # Aegis is asked at the end of the run, after every order has reached the broker.
+            self.assertEqual([e for e in book.eintraege if e["art"] == "AEGIS_URTEIL"], [])
+            paper.aegis_nachtragen()
         verdict = next(e for e in book.eintraege if e["art"] == "AEGIS_URTEIL")
         self.assertEqual((verdict["urteil"], verdict["modus"]), ("SPERRE", "beobachten"))
         self.assertIn("Aegis", verdict["text"])

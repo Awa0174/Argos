@@ -83,6 +83,12 @@ class TestPaperTrading(unittest.TestCase):
         fassung = mock.patch.object(pt, "RISIKO_FASSUNG", "standard")
         fassung.start()
         self.addCleanup(fassung.stop)
+        # Dasselbe fuer Aegis: Die Tests laufen mit "beobachten", auch wenn im Programm "aus" eingestellt wird.
+        self.eingestellt_aegis = pt.AEGIS_MODUS
+        aegis = mock.patch.object(pt, "AEGIS_MODUS", "beobachten")
+        aegis.start()
+        self.addCleanup(aegis.stop)
+        pt.AEGIS_OFFEN.clear()
         # Die Kerzen des Fake-MT5 enden im August 2025. Wie alt Kerzen sein duerfen, prueft ein eigener Test,
         # der diese Grenze wieder einschaltet.
         kerzen = mock.patch.object(pt, "MAX_KERZEN_ALTER_TAGE", 10**6)
@@ -1352,8 +1358,27 @@ class TestPaperTrading(unittest.TestCase):
     def _aegis_eintraege(self):
         return [e for e in self._buch() if e["art"] == "AEGIS_URTEIL"]
 
+    def _neu_anfangen(self):
+        """Vor jedem Teiltest: Zustand, Protokolle und Auftragsbuch des vorigen Teiltests weg."""
+        for datei in (pt.ZUSTAND, pt.ORDNER / "paper_protokoll.csv", pt.ORDNER / "paper_konto.csv",
+                      pt.ORDNER / ab.DATEI):
+            datei.unlink(missing_ok=True)
+        pt.AEGIS_OFFEN.clear()
+
+    def _aegis_attrappe(self, permit_order):
+        import types
+
+        paket, modul = types.ModuleType("Aegis"), types.ModuleType("Aegis.execution")
+        modul.permit_order = permit_order
+        paket.execution = modul
+        return mock.patch.dict("sys.modules", {"Aegis": paket, "Aegis.execution": modul})
+
+    def test_im_programm_steht_aegis_auf_beobachten(self):
+        self.assertEqual(self.eingestellt_aegis, "beobachten",
+                         "AEGIS_MODUS in paper_trading_mt5.py wurde geaendert. Das braucht Awas ausdrueckliches Ja "
+                         "(Wahl vom 02.12.2026: Aegis beobachtet nur).")
+
     def test_aegis_beobachtet_nur_der_kauf_geht_trotz_sperre_durch(self):
-        self.assertEqual(pt.AEGIS_MODUS, "beobachten")                        # so steht es im Programm
         self.regeln(True)
         f = FakeMT5(trend=+1)
         pt.mt5 = BrokerWieEcht(f)
@@ -1383,6 +1408,56 @@ class TestPaperTrading(unittest.TestCase):
                       "Demo-Autorisierung fuer diese Order)", bericht)
         self.assertNotIn("ACHTUNG", bericht)                                  # eine Beobachtung ist kein Alarm
 
+    def test_aegis_wird_erst_gefragt_wenn_alle_orders_draussen_und_der_zustand_gespeichert_ist(self):
+        """Fund der Gegenpruefung vom 06.12.2026: Ein gesperrtes Aegis-Register laesst 10 Sekunden warten. Diese
+        Wartezeit darf weder die naechste Order (hier: den Stop, den der Broker nicht gesetzt hat) noch das
+        Speichern des Zustands aufhalten. Darum wird Aegis erst am Ende des Laufs gefragt."""
+        self.regeln(True)
+        f = FakeMT5(trend=+1, stoerungen=["ohne_stop"])
+        pt.mt5 = BrokerWieEcht(f)
+        beim_fragen = []
+
+        def frage(anfrage, signal, offene, zeit=None):
+            beim_fragen.append(([o["action"] for o in f.gesendet], pt.ZUSTAND.exists(),
+                                (pt.ORDNER / "paper_protokoll.csv").exists(), anfrage["action"]))
+            return self.AEGIS_NEIN
+
+        with mock.patch.object(pt, "aegis_urteil", frage):
+            self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        # Kauf UND nachgesetzter Stop waren schon beim Broker, Zustand und Protokoll schon gespeichert
+        self.assertEqual(beim_fragen, [([f.TRADE_ACTION_DEAL, f.TRADE_ACTION_SLTP], True, True, f.TRADE_ACTION_DEAL)])
+        self.assertEqual(len(self._aegis_eintraege()), 1)                     # ein Urteil, zum Kauf
+        self.assertEqual(pt.AEGIS_OFFEN, [])
+        self.assertEqual(self._arten()[-3:], [("AEGIS_URTEIL", ""), ("SYMBOL", ""), ("LAUF_ENDE", "")])
+
+    def test_ein_abgebrochener_lauf_hinterlaesst_dem_naechsten_keine_offene_aegis_frage(self):
+        pt.AEGIS_OFFEN.append((mock.Mock(side_effect=AssertionError("alte Frage")), {}, None, 0, None))
+        self.regeln(None)
+        pt.mt5 = BrokerWieEcht(FakeMT5(trend=+1))
+        with mock.patch.object(pt, "aegis_urteil", return_value=self.AEGIS_NEIN) as frage:
+            self._status(handeln=True, heute=dt.date(2026, 11, 19))
+        frage.assert_not_called()
+        self.assertEqual(self._aegis_eintraege(), [])
+
+    def test_texte_von_aegis_sind_eine_kurze_ascii_zeile(self):
+        self.assertEqual(pt._ascii("Gr\u00f6\u00dfe ge\u00e4ndert"), "Groesse geaendert")
+        self.assertEqual(pt._ascii("nein\n  ACHTUNG: falsche Zeile\t\x00x"), "nein ACHTUNG: falsche Zeile x")
+        self.assertEqual(len(pt._ascii("x" * 10**6)), pt.AEGIS_TEXT_MAX)
+        self.assertEqual(pt._ascii("\ud800 \u20ac"), "? ?")                  # nichts, woran das Auftragsbuch scheitert
+        self.assertEqual(pt._ascii(None), "")
+        self.assertTrue(Path(pt.__file__).read_bytes().isascii())             # das Programm selbst bleibt reines ASCII
+
+    def test_probeorder_wird_von_aegis_nur_beobachtet(self):
+        pt.mt5 = f = BrokerWieEcht(FakeMT5(trend=+1, schlupf=0.25))
+        with mock.patch.object(pt, "aegis_urteil", return_value=self.AEGIS_NEIN) as frage, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(pt.probeorder("US500"))
+        self.assertEqual(frage.call_count, 1)                                 # nur der Kauf, nicht Stop und Schliessen
+        self.assertEqual(len(f.gesendet), 3)
+        urteil, = self._aegis_eintraege()
+        self.assertEqual((urteil["modus"], urteil["urteil"]), ("beobachten", "SPERRE"))
+        self.assertEqual(self._arten()[-2:], [("SYMBOL", ""), ("LAUF_ENDE", "")])
+
     def test_aegis_bekommt_die_stimme_wenn_genau_eine_regel_den_kauf_ausloest(self):
         stimme = {"regel": "SMA 200 (SPY)", "bereich": "Trend", "ziel": "SPY", "mt5": "US500", "freigegeben": True,
                   "geprueft": False, "uebung": True, "params": {"sma": 200}, "gewicht": 1.0,
@@ -1402,6 +1477,7 @@ class TestPaperTrading(unittest.TestCase):
         """Fehlt der Ordner Aegis (oder wirft er irgendetwas), darf der Lauf nicht daran haengen."""
         for stoerung in ({"Aegis": None, "Aegis.execution": None}, RuntimeError("kaputt"), KeyError("x")):
             with self.subTest(stoerung=repr(stoerung)):
+                self._neu_anfangen()
                 self.regeln(True)
                 f = FakeMT5(trend=+1)
                 pt.mt5 = BrokerWieEcht(f)
@@ -1409,7 +1485,6 @@ class TestPaperTrading(unittest.TestCase):
                     kaputt = mock.patch.dict("sys.modules", stoerung)
                 else:
                     kaputt = mock.patch.object(pt, "aegis_urteil", side_effect=stoerung)
-                (pt.ORDNER / ab.DATEI).unlink(missing_ok=True)
                 with kaputt:
                     self._status(handeln=True, heute=dt.date(2026, 11, 19))
                 self.assertEqual(len(f.gesendet), 1)
@@ -1420,8 +1495,6 @@ class TestPaperTrading(unittest.TestCase):
                     self.assertEqual(urteil["text"], "Aegis: Freigabepruefung nicht verfuegbar (ModuleNotFoundError)")
                 else:
                     self.assertEqual(self._aegis_eintraege(), [])             # nichts notiert, aber gekauft
-                for datei in (pt.ZUSTAND, pt.ORDNER / "paper_protokoll.csv", pt.ORDNER / "paper_konto.csv"):
-                    datei.unlink(missing_ok=True)
 
     def test_aegis_ohne_register_wie_am_01_12_2026_kauft_und_schreibt_ohne_umlaute(self):
         """Der echte Aegis-Code gegen ein Register, das es nicht gibt (so stand es am 01.12.2026 auf dem Laptop)."""
@@ -1442,31 +1515,41 @@ class TestPaperTrading(unittest.TestCase):
         self.assertFalse((pt.ORDNER / "gibt_es_nicht.sqlite3").exists())      # Aegis legt nichts an
 
     def test_aegis_bekommt_nur_kopien_und_kann_die_order_nicht_aendern(self):
-        import types
+        stimme = {"regel": "SMA 200 (SPY)", "bereich": "Trend", "ziel": "SPY", "mt5": "US500", "freigegeben": True,
+                  "geprueft": False, "uebung": True, "params": {"sma": 200}, "gewicht": 1.0,
+                  "datum": dt.datetime(2026, 11, 18), "fehler": ""}
+        for modus, freigabe in (("beobachten", None), ("sperren", "freigabe-9")):
+            with self.subTest(modus=modus):
+                self._neu_anfangen()
 
-        @contextlib.contextmanager
-        def permit_order(broker, signal, anfrage, offene_symbole, at=None):
-            anfrage["volume"] = 99.0                                          # ein Aegis, das an der Order dreht
-            yield None, "Größe geändert"
+                @contextlib.contextmanager
+                def permit_order(broker, signal, anfrage, offene_symbole, at=None):
+                    anfrage["volume"] = 99.0                                  # ein Aegis, das an der Order dreht
+                    signal["params"]["sma"] = 5                               # ... und an der Stimme der Regel
+                    yield freigabe, "Gr\u00f6\u00dfe ge\u00e4ndert"
 
-        paket, modul = types.ModuleType("Aegis"), types.ModuleType("Aegis.execution")
-        modul.permit_order = permit_order
-        paket.execution = modul
-        self.regeln(True)
-        f = FakeMT5(trend=+1)
-        pt.mt5 = BrokerWieEcht(f)
-        with mock.patch.dict("sys.modules", {"Aegis": paket, "Aegis.execution": modul}):
-            self._status(handeln=True, heute=dt.date(2026, 11, 19))
-        self.assertLess(f.gesendet[0]["volume"], 99.0)
-        self.assertEqual(self._aegis_eintraege()[0]["text"], "Groesse geaendert")
+                frage_regeln = regeln_attrappe(True)
+                pt.regel_entscheidungen = lambda symbole: (frage_regeln(symbole)[0], [stimme])
+                f = FakeMT5(trend=+1)
+                pt.mt5 = BrokerWieEcht(f)
+                with mock.patch.object(pt, "AEGIS_MODUS", modus), self._aegis_attrappe(permit_order):
+                    self._status(handeln=True, heute=dt.date(2026, 11, 19))
+                self.assertLess(f.gesendet[0]["volume"], 99.0)
+                self.assertEqual(stimme["params"], {"sma": 200})
+                if modus == "beobachten":
+                    self.assertEqual(self._aegis_eintraege()[0]["text"], "Groesse geaendert")
 
     def test_aegis_wird_nur_bei_einem_echten_neuen_kauf_gefragt(self):
         with mock.patch.object(pt, "aegis_urteil", return_value=self.AEGIS_NEIN) as frage:
             self.regeln(True)
             pt.mt5 = FakeMT5(trend=+1)                                        # die Attrappe fragt Aegis nie
             self._status(handeln=True, heute=dt.date(2026, 11, 19))
-            pt.mt5 = BrokerWieEcht(FakeMT5(trend=+1))                         # Trockenlauf: nichts wird gesendet
-            self._status(handeln=False, heute=dt.date(2026, 11, 20))
+            self._neu_anfangen()
+            trocken = FakeMT5(trend=+1)
+            pt.mt5 = BrokerWieEcht(trocken)                                   # Trockenlauf: nichts wird gesendet
+            aktionen, _ = self._status(handeln=False, heute=dt.date(2026, 11, 20))
+            self.assertEqual((aktionen[0]["aktion"], trocken.gesendet), ("KAUF", []))   # der Kauf stand wirklich an
+            self._neu_anfangen()
             self.regeln(False)                                                # Verkauf: schliesst nur
             f = FakeMT5(trend=-1, positionen=[self._position()])
             pt.mt5 = BrokerWieEcht(f)
@@ -1474,6 +1557,19 @@ class TestPaperTrading(unittest.TestCase):
             self.assertEqual(f.gesendet[0]["type"], f.ORDER_TYPE_SELL)
         frage.assert_not_called()
         self.assertEqual(self._aegis_eintraege(), [])
+
+    def test_notaus_fragt_aegis_nicht(self):
+        notaus = NS(ist_notaus=lambda: True)
+        pt.mt5 = BrokerWieEcht(FakeMT5(trend=+1))
+        kauf = {"symbol": "US500", "action": pt.mt5.TRADE_ACTION_DEAL, "volume": 0.1}
+        for modus in ("beobachten", "sperren"):
+            with mock.patch.object(pt, "AEGIS_MODUS", modus), mock.patch.object(pt, "aegis_urteil") as frage, \
+                    mock.patch.object(ab, "ausfuehren", return_value="vom Auftragsbuch") as weiter, \
+                    mock.patch.dict("sys.modules", {"Aegis": None, "Aegis.execution": None}):
+                self.assertEqual(pt.senden(dict(kauf), True, notaus, aktion=ab.KAUF), "vom Auftragsbuch")
+                pt.aegis_nachtragen()
+            frage.assert_not_called()
+            self.assertEqual(weiter.call_count, 1)                            # das Auftragsbuch meldet den Notaus selbst
 
     def test_ohne_die_datei_mt5_attrappe_laeuft_der_kauf_trotzdem(self):
         self.regeln(True)
@@ -1486,35 +1582,38 @@ class TestPaperTrading(unittest.TestCase):
         self.assertEqual(len(f.gesendet), 1)
 
     def test_aegis_modus_sperren_sendet_ohne_freigabe_nichts(self):
-        for stoerung in ({"Aegis": None, "Aegis.execution": None}, IndexError("kaputt")):
+        @contextlib.contextmanager
+        def nein_und_kaputt(broker, signal, anfrage, offene_symbole):
+            yield None, "nein"
+            raise OSError("Register laesst sich nicht schliessen")
+
+        for stoerung in ({"Aegis": None, "Aegis.execution": None}, IndexError("kaputt"), nein_und_kaputt):
             with self.subTest(stoerung=repr(stoerung)):
+                self._neu_anfangen()
                 self.regeln(True)
                 f = FakeMT5(trend=+1)
                 pt.mt5 = BrokerWieEcht(f)
                 if isinstance(stoerung, dict):
-                    module = stoerung
+                    aegis = mock.patch.dict("sys.modules", stoerung)
+                elif isinstance(stoerung, Exception):
+                    aegis = self._aegis_attrappe(mock.Mock(side_effect=stoerung))
                 else:
-                    import types
-                    paket, modul = types.ModuleType("Aegis"), types.ModuleType("Aegis.execution")
-                    modul.permit_order = mock.Mock(side_effect=stoerung)
-                    paket.execution = modul
-                    module = {"Aegis": paket, "Aegis.execution": modul}
-                (pt.ORDNER / ab.DATEI).unlink(missing_ok=True)
-                with mock.patch.object(pt, "AEGIS_MODUS", "sperren"), mock.patch.dict("sys.modules", module):
+                    aegis = self._aegis_attrappe(stoerung)
+                with mock.patch.object(pt, "AEGIS_MODUS", "sperren"), aegis:
                     aktionen, text = self._status(handeln=True, heute=dt.date(2026, 11, 19))
                 self.assertEqual(f.gesendet, [])
-                self.assertIn("KAUF NICHT ausgefuehrt (Aegis: Freigabepruefung nicht verfuegbar", text)
+                grund = "nein" if stoerung is nein_und_kaputt else "Aegis: Freigabepruefung nicht verfuegbar"
+                self.assertIn(f"KAUF NICHT ausgefuehrt ({grund}", text)
+                # Auch ein Fehler beim Schliessen der Aegis-Verbindung bricht den Lauf nicht ab
                 self.assertEqual(self._arten(), [("LAUF", ""), ("REGELN", ""), ("AEGIS_URTEIL", ""), ("ABSICHT", ""),
                                                  ("ANTWORT", "nicht_gesendet"), ("SYMBOL", ""), ("LAUF_ENDE", "")])
+                self.assertTrue(pt.ZUSTAND.exists())
                 self.assertIn("Aegis: GESPERRT", (pt.ORDNER / "abendbericht.txt").read_text(encoding="utf-8"))
-                for datei in (pt.ZUSTAND, pt.ORDNER / "paper_protokoll.csv", pt.ORDNER / "paper_konto.csv"):
-                    datei.unlink(missing_ok=True)
 
     def test_aegis_modus_sperren_sendet_mit_freigabe(self):
-        import types
-
         for fehler_am_ende in (False, True):
             with self.subTest(fehler_am_ende=fehler_am_ende):
+                self._neu_anfangen()
                 gefragt = []
 
                 @contextlib.contextmanager
@@ -1524,15 +1623,10 @@ class TestPaperTrading(unittest.TestCase):
                     if fehler_am_ende:
                         raise OSError("Register laesst sich nicht schliessen")
 
-                paket, modul = types.ModuleType("Aegis"), types.ModuleType("Aegis.execution")
-                modul.permit_order = permit_order
-                paket.execution = modul
                 self.regeln(True)
                 f = FakeMT5(trend=+1)
                 pt.mt5 = BrokerWieEcht(f)
-                (pt.ORDNER / ab.DATEI).unlink(missing_ok=True)
-                with mock.patch.object(pt, "AEGIS_MODUS", "sperren"), \
-                        mock.patch.dict("sys.modules", {"Aegis": paket, "Aegis.execution": modul}):
+                with mock.patch.object(pt, "AEGIS_MODUS", "sperren"), self._aegis_attrappe(permit_order):
                     aktionen, _ = self._status(handeln=True, heute=dt.date(2026, 11, 19))
                 self.assertEqual(gefragt, [("US500", 0)])
                 self.assertEqual((len(f.gesendet), aktionen[0]["aktion"]), (1, "KAUF"))
@@ -1540,8 +1634,9 @@ class TestPaperTrading(unittest.TestCase):
                 urteile = self._aegis_eintraege()
                 self.assertEqual((urteile[0]["urteil"], urteile[0]["validation_request"]), ("FREIGABE", "freigabe-7"))
                 self.assertEqual(len(urteile), 2 if fehler_am_ende else 1)
-                for datei in (pt.ZUSTAND, pt.ORDNER / "paper_protokoll.csv", pt.ORDNER / "paper_konto.csv"):
-                    datei.unlink(missing_ok=True)
+                bericht = (pt.ORDNER / "abendbericht.txt").read_text(encoding="utf-8")
+                self.assertEqual("Aegis: Freigabe (Aegis: Freigabe liess sich nicht abschliessen (OSError))" in bericht,
+                                 fehler_am_ende)                              # der Bericht verschweigt den Fehler nicht
 
     def test_aegis_modus_aus_fragt_nicht(self):
         self.regeln(True)

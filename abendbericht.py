@@ -302,7 +302,7 @@ def aegis_zeile(u: dict) -> str:
         urteil = ("haette freigegeben" if frei
                   else "haette gesperrt" + (f" ({u['text']})" if u.get("text") else ""))
         return f"Aegis (beobachtet nur, sperrt nichts): {urteil}  [{u.get('beleg')}]"
-    urteil = "Freigabe" if frei else "GESPERRT" + (f" ({u['text']})" if u.get("text") else "")
+    urteil = ("Freigabe" if frei else "GESPERRT") + (f" ({u['text']})" if u.get("text") else "")
     return f"Aegis: {urteil}  [{u.get('beleg')}]"
 
 

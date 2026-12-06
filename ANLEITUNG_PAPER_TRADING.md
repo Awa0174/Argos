@@ -218,21 +218,29 @@ Kurs), und der Lauf geht weiter.
 - Das Programm behandelt **nur seine eigenen Positionen**, erkennbar an der Kennzahl `MAGIC`. Was du von Hand in MT5 handelst, fasst es nicht an.
 - **Fassung der Risiko-Schicht:** Oben in `paper_trading_mt5.py` steht seit dem 20.11.2026 `RISIKO_FASSUNG = "notbremse"`. Der Stop bleibt damit, wo er beim Kauf lag, und nach einem Stop wird 14 Handelstage pausiert. Das war deine Entscheidung, nachdem die Messung in `python risiko_diagnose.py` (Abschnitt 8) die Notbremse nicht widerlegt hat. Zurück geht es mit `RISIKO_FASSUNG = "standard"`. Alles dazu steht in `ANLEITUNG_RISIKO.md` im Abschnitt „Die Notbremse“. Ein Tippfehler im Namen startet den Lauf gar nicht.
 
-## Aegis schaut zu (seit dem 02.12.2026)
+## Aegis schaut zu (deine Entscheidung vom 02.12.2026)
 
 Aegis ist die Freigabeprüfung aus dem Ordner `Aegis/`. Bei jedem **neuen Kauf** auf dem Demokonto wird Aegis gefragt, ob es diesen Kauf freigeben würde. Was mit der Antwort passiert, steht oben in `paper_trading_mt5.py` in der Zeile `AEGIS_MODUS`:
 
 | Einstellung | Was passiert |
 |---|---|
-| `"beobachten"` (eingestellt) | Die Order geht zuerst zum Broker, genau wie ohne Aegis. Erst danach wird Aegis gefragt. Sein Urteil steht im Auftragsbuch (Eintrag `AEGIS_URTEIL`) und im Abendbericht. Aegis kann die Order weder aufhalten noch ändern. |
+| `"beobachten"` (eingestellt) | Die Order geht zum Broker, genau wie ohne Aegis. Aegis wird erst ganz am Ende des Laufs gefragt, wenn alle Orders draußen sind und der Zustand gespeichert ist. Sein Urteil steht im Auftragsbuch (Eintrag `AEGIS_URTEIL`) und im Abendbericht. Aegis kann eine Order weder aufhalten noch verzögern noch ändern. |
 | `"sperren"` | Ohne gültige Aegis-Freigabe wird kein Kauf gesendet. Fällt Aegis aus, wird ebenfalls nicht gekauft. |
 | `"aus"` | Aegis wird gar nicht gefragt. |
 
-Im Abendbericht steht dazu unter dem Symbol eine Zeile wie `Aegis (beobachtet nur, sperrt nichts): haette gesperrt (...)`. Das ist eine Beobachtung und kein Alarm. Solange Aegis für eine Regel keine eigene Demo-Freigabe hat, lautet das Urteil immer „hätte gesperrt“.
+Im Abendbericht steht dazu unter dem Symbol eine Zeile wie
 
-**Warum „beobachten“:** Am 01.12.2026 hat Aegis im Abendlauf den Kauf von US500 gesperrt, weil sein Register (`Aegis\state\mnemosyne.sqlite3`) fehlte. Auch mit Register hätte Aegis jeden Kauf gesperrt: Es lässt keine Übungsregeln zu, und es gibt nur in den ersten 15 Minuten nach Börsenöffnung frei, der Abendlauf startet aber um 23:30. Du hast dich deshalb am 02.12.2026 für „beobachten“ entschieden. Verkäufe, Stops, der Trockenlauf und die Tests mit dem nachgebauten MT5 fragen Aegis nie.
+```
+Aegis (beobachtet nur, sperrt nichts): haette gesperrt (Aegis: Freigabepruefung nicht verfuegbar (OperationalError))
+```
 
-**Zurück:** `AEGIS_MODUS = "aus"` schreiben, mehr nicht. Ein Tippfehler im Namen startet den Lauf gar nicht: Das Programm nennt dann sofort die drei erlaubten Wörter und sendet nichts.
+Das ist eine Beobachtung und kein Alarm, und es gibt nichts zu reparieren: „nicht verfuegbar (OperationalError)“ heißt nur, dass Aegis noch kein eigenes Register hat (`Aegis\state\mnemosyne.sqlite3` fehlt). Solange Aegis für eine Regel keine eigene Demo-Freigabe hat, lautet das Urteil immer „hätte gesperrt“.
+
+Auch die Probeorder (`--probeorder`) wird nur beobachtet. Im Modus `"sperren"` könnte sie nie kaufen, weil hinter ihr keine Regel steht.
+
+**Warum „beobachten“:** Am 01.12.2026 hat Aegis im Abendlauf den Kauf von US500 gesperrt, weil sein Register (`Aegis\state\mnemosyne.sqlite3`) fehlte. Auch mit Register hätte Aegis jeden Kauf gesperrt: Es lässt keine Übungsregeln zu, und es gibt nur in den ersten 15 Minuten nach Börsenöffnung frei, der Abendlauf startet aber um 23:30. Du hast dich deshalb am 02.12.2026 für „beobachten“ entschieden. Verkäufe, Stops, der Trockenlauf und die Tests mit dem nachgebauten MT5 fragen Aegis nie. Der Trockenlauf zeigt deshalb auch im Modus `"sperren"` nicht, ob Aegis sperren würde.
+
+**Zurück:** `AEGIS_MODUS = "aus"` schreiben, mehr nicht. (Ein einzelner Test, `test_im_programm_steht_aegis_auf_beobachten`, meldet sich dann absichtlich: Er erinnert daran, dass diese Zeile dein Ja braucht.) Ein Tippfehler im Namen startet den Lauf gar nicht: Das Programm nennt dann sofort die drei erlaubten Wörter und sendet nichts.
 
 ## Testen ohne MetaTrader
 
