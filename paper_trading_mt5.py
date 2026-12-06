@@ -335,9 +335,11 @@ def aegis_urteil(anfrage: dict, aegis_signal: dict | None, offene_symbole: int,
 
         signal = copy.deepcopy(aegis_signal) if aegis_signal else None
         with permit_order(mt5, signal, dict(anfrage), offene_symbole, at=zeit) as (freigabe, sperre):
-            return (freigabe, "") if freigabe else (None, _ascii(sperre or "Aegis: keine Freigabe"))
-    except Exception as fehler:                      # noqa: BLE001  (auch ImportError: Ordner Aegis fehlt)
-        return None, f"Aegis: Freigabepruefung nicht verfuegbar ({type(fehler).__name__})"
+            if isinstance(freigabe, str) and freigabe.strip():   # nur eine Kennung ist eine Freigabe
+                return freigabe, ""
+            return None, _ascii(sperre or "Aegis: keine Freigabe")
+    except (Exception, SystemExit, GeneratorExit) as fehler:   # noqa: BLE001  (auch ImportError: Ordner Aegis fehlt)
+        return None, f"Aegis: Freigabepruefung nicht verfuegbar ({_ascii(type(fehler).__name__)})"
 
 
 AEGIS_OFFEN: list = []                           # Kaeufe dieses Laufs, zu denen Aegis noch gefragt wird
@@ -351,7 +353,7 @@ def aegis_nachtragen() -> None:
     for schreiben, anfrage, signal, offene_symbole, zeit in offen:
         try:
             schreiben(*aegis_urteil(anfrage, signal, offene_symbole, zeit))
-        except Exception:                            # noqa: BLE001  (eine Beobachtung darf den Lauf nie stoeren)
+        except (Exception, SystemExit, GeneratorExit):   # noqa: BLE001  (eine Beobachtung darf den Lauf nie stoeren)
             pass
 
 
@@ -417,7 +419,7 @@ def senden(anfrage: dict, handeln: bool, risiko: RisikoManager, buch: ab.Auftrag
             Ergebnis einer Order verdraengen: Er kommt als Rueckgabe zurueck."""
             try:
                 stapel.close()
-            except Exception as fehler:              # noqa: BLE001
+            except (Exception, SystemExit, GeneratorExit) as fehler:   # noqa: BLE001
                 return fehler
             return None
 
@@ -426,17 +428,20 @@ def senden(anfrage: dict, handeln: bool, risiko: RisikoManager, buch: ab.Auftrag
 
             signal = copy.deepcopy(aegis_signal) if aegis_signal else None
             freigabe, sperre = stapel.enter_context(permit_order(mt5, signal, dict(anfrage), offene_symbole))
-        except Exception as fehler:                  # noqa: BLE001  (faellt Aegis aus, wird nicht gekauft)
+            freigabe = freigabe if isinstance(freigabe, str) and freigabe.strip() else None   # nur eine Kennung
+            sperre = "" if freigabe else _ascii(sperre or "Aegis: keine Freigabe")
+        except (Exception, SystemExit, GeneratorExit) as fehler:   # noqa: BLE001  (faellt Aegis aus: kein Kauf)
             zurueckgeben()
-            return gesperrt(f"Aegis: Freigabepruefung nicht verfuegbar ({type(fehler).__name__})")
+            return gesperrt(f"Aegis: Freigabepruefung nicht verfuegbar ({_ascii(type(fehler).__name__)})")
         if not freigabe:
             zurueckgeben()
-            return gesperrt(_ascii(sperre or "Aegis: keine Freigabe"))
+            return gesperrt(sperre)
         urteil_schreiben(freigabe, "")
         ergebnis = ausfuehren()
         fehler = zurueckgeben()                      # die Order ist beim Broker, ihr Ergebnis bleibt
         if fehler is not None:
-            urteil_schreiben(freigabe, f"Aegis: Freigabe liess sich nicht abschliessen ({type(fehler).__name__})")
+            urteil_schreiben(freigabe, "Aegis: Freigabe liess sich nicht abschliessen "
+                                       f"({_ascii(type(fehler).__name__)})")
         return ergebnis
 
 

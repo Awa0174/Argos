@@ -1496,6 +1496,103 @@ class TestPaperTrading(unittest.TestCase):
                 else:
                     self.assertEqual(self._aegis_eintraege(), [])             # nichts notiert, aber gekauft
 
+    def test_aegis_bricht_seinen_vertrag_und_der_abendlauf_laeuft_trotzdem_zu_ende(self):
+        """Ein Aegis, das sich nicht an die Abmachung haelt (beendet das Programm, wirft Fehler mit seltsamem
+        Namen, gibt keine Kennung zurueck), aendert im Modus "beobachten" weder Kauf noch Laufende noch Bericht."""
+        class Boese:
+            def __bool__(self):
+                raise RuntimeError("kein Wahrheitswert")
+
+        def wirft(fehler):
+            def permit_order(broker, signal, anfrage, offene_symbole, at=None):
+                raise fehler
+            return permit_order
+
+        def liefert(freigabe, sperre):
+            @contextlib.contextmanager
+            def permit_order(broker, signal, anfrage, offene_symbole, at=None):
+                yield freigabe, sperre
+            return permit_order
+
+        schraeg = type("Register\u00e4\nACHTUNG: gefaelscht", (Exception,), {})
+        for name, aegis, text in (
+                ("beendet das Programm", wirft(SystemExit("Aegis beendet das Programm")),
+                 "Aegis: Freigabepruefung nicht verfuegbar (SystemExit)"),
+                ("Generator-Ende", wirft(GeneratorExit()), "Aegis: Freigabepruefung nicht verfuegbar (GeneratorExit)"),
+                ("Fehlername mit Umlaut und Zeilenumbruch", wirft(schraeg()),
+                 "Aegis: Freigabepruefung nicht verfuegbar (Registerae ACHTUNG: gefaelscht)"),
+                ("Freigabe ist keine Kennung", liefert(1, ""), "Aegis: keine Freigabe"),
+                ("Freigabe ist nur ein Leerzeichen", liefert(" ", ""), "Aegis: keine Freigabe"),
+                ("Freigabe ohne Wahrheitswert", liefert(Boese(), ""), "Aegis: keine Freigabe")):
+            with self.subTest(name):
+                self._neu_anfangen()
+                self.regeln(True)
+                f = FakeMT5(trend=+1)
+                pt.mt5 = BrokerWieEcht(f)
+                with self._aegis_attrappe(aegis):
+                    self._status(handeln=True, heute=dt.date(2026, 11, 19))
+                self.assertEqual(len(f.gesendet), 1)                          # gekauft wie ohne Aegis
+                self.assertEqual(self._arten()[-2:], [("SYMBOL", ""), ("LAUF_ENDE", "")])
+                urteil, = self._aegis_eintraege()
+                self.assertEqual((urteil["urteil"], urteil["text"]), ("SPERRE", text))
+                bericht = (pt.ORDNER / "abendbericht.txt").read_text(encoding="utf-8")
+                self.assertTrue(bericht.isascii())
+                self.assertEqual(sum(zeile.lstrip().startswith("ACHTUNG") for zeile in bericht.splitlines()), 0)
+
+    def test_aegis_modus_sperren_haelt_eine_vertragswidrige_antwort_fuer_eine_sperre(self):
+        """Im Modus "sperren" zaehlt nur eine Kennung (Text) als Freigabe. Alles andere sperrt, ohne den Lauf
+        abzubrechen."""
+        class Boese:
+            def __bool__(self):
+                raise RuntimeError("kein Wahrheitswert")
+
+            def __str__(self):
+                raise RuntimeError("kein Text")
+
+        for name, freigabe, sperre in (("Zahl statt Kennung", 1, ""), ("Freigabe ohne Wahrheitswert", Boese(), ""),
+                                       ("Grund ohne Text", None, Boese()), ("nur ein Leerzeichen", " ", ""),
+                                       ("beendet das Programm", SystemExit("Aegis beendet das Programm"), "")):
+            with self.subTest(name):
+                self._neu_anfangen()
+
+                @contextlib.contextmanager
+                def permit_order(broker, signal, anfrage, offene_symbole):
+                    if isinstance(freigabe, BaseException):
+                        raise freigabe
+                    yield freigabe, sperre
+
+                self.regeln(True)
+                f = FakeMT5(trend=+1)
+                pt.mt5 = BrokerWieEcht(f)
+                with mock.patch.object(pt, "AEGIS_MODUS", "sperren"), self._aegis_attrappe(permit_order):
+                    self._status(handeln=True, heute=dt.date(2026, 11, 19))
+                self.assertEqual(f.gesendet, [])
+                self.assertEqual(self._arten(), [("LAUF", ""), ("REGELN", ""), ("AEGIS_URTEIL", ""), ("ABSICHT", ""),
+                                                 ("ANTWORT", "nicht_gesendet"), ("SYMBOL", ""), ("LAUF_ENDE", "")])
+                self.assertTrue(pt.ZUSTAND.exists())
+
+    def test_aegis_modus_sperren_ein_programmende_beim_abschliessen_laesst_den_lauf_sauber_enden(self):
+        """Die Order ist dann schon beim Broker. Zustand, Laufende und Bericht muessen trotzdem geschrieben werden."""
+        for ende in (SystemExit("Aegis beendet das Programm"), GeneratorExit()):
+            with self.subTest(type(ende).__name__):
+                self._neu_anfangen()
+
+                @contextlib.contextmanager
+                def permit_order(broker, signal, anfrage, offene_symbole):
+                    yield "freigabe-7", ""
+                    raise ende
+
+                self.regeln(True)
+                f = FakeMT5(trend=+1)
+                pt.mt5 = BrokerWieEcht(f)
+                with mock.patch.object(pt, "AEGIS_MODUS", "sperren"), self._aegis_attrappe(permit_order):
+                    self._status(handeln=True, heute=dt.date(2026, 11, 19))
+                self.assertEqual(len(f.gesendet), 1)
+                self.assertEqual(self._arten()[-2:], [("SYMBOL", ""), ("LAUF_ENDE", "")])
+                self.assertTrue(pt.ZUSTAND.exists())
+                self.assertEqual([u["urteil"] for u in self._aegis_eintraege()], ["FREIGABE", "FREIGABE"])
+                self.assertIn(f"nicht abschliessen ({type(ende).__name__})", self._aegis_eintraege()[1]["text"])
+
     def test_aegis_ohne_register_wie_am_01_12_2026_kauft_und_schreibt_ohne_umlaute(self):
         """Der echte Aegis-Code gegen ein Register, das es nicht gibt (so stand es am 01.12.2026 auf dem Laptop)."""
         try:
