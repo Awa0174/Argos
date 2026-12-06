@@ -5,7 +5,7 @@ from pathlib import Path
 import json
 import sys
 
-from Mnemosyne.core import ResearchError
+from Mnemosyne.core import ResearchError, digest
 from Mnemosyne.storage import home as register_home
 from lauf_sperre import exklusiver_lauf
 from validierung import schreibe_sicher
@@ -41,26 +41,43 @@ def _home(args, partition):
     return register_home("fixture" if partition == "fixture" else "research", args.home)
 
 
+def _demo_study(home, dataset, config, seed):
+    """Die Demo-Studie registrieren. Ein registrierter Auftrag wird nie überschrieben: Haben sich seit dem ersten
+    Demo-Lauf Code oder Umgebung geändert, bekommt der jetzige Stand einen eigenen Auftrag im selben Register."""
+    from .integration import _environment, _source_package, run_registered_study
+
+    request = f"chronos-demo-v1-{seed}"
+    try:
+        return run_registered_study(home, dataset, config, request_id=request)
+    except ResearchError as error:
+        if error.code != "version_conflict":
+            raise
+    state = digest({"code": _source_package()[1], "environment": _environment()})
+    return run_registered_study(home, dataset, config, request_id=f"{request}-{state[:12]}")
+
+
 def _registered(args, *, demo):
     from .integration import run_registered_study
     from .laboratory import generate
     from .research import StudyConfig
 
     config = StudyConfig()
-    if demo:
-        dataset = generate("CH-LAB-03", args.seed, 2200).dataset
-        request = f"chronos-demo-v1-{args.seed}"
-    else:
-        dataset = _read_dataset(args.dataset)
-        request = args.request_id
+    dataset = generate("CH-LAB-03", args.seed, 2200).dataset if demo else _read_dataset(args.dataset)
     args.output.mkdir(parents=True, exist_ok=True)
     with exklusiver_lauf(args.output / ".chronos-export.lock"):
         home = _home(args, "fixture" if demo else "development")
-        result = run_registered_study(home, dataset, config, request_id=request)
+        if demo:
+            result = _demo_study(home, dataset, config, args.seed)
+        else:
+            result = run_registered_study(home, dataset, config, request_id=args.request_id)
         if not demo and not args.publish:
             return {key: result[key] for key in ("run_ref", "status", "outcome", "report_ref")}
         summary = args.output / "studie.json"
-        if summary.exists() and json.loads(summary.read_text(encoding="utf-8"))["run_ref"] != result["run_ref"]:
+        shown = json.loads(summary.read_text(encoding="utf-8")) if summary.exists() else None
+        # Die Demo ersetzt nur die Anzeige eines früheren Demo-Laufs (er bleibt im Register). Die Projektion einer
+        # Studie und ein älterer Export mit eigenem Register daneben werden nie überschrieben.
+        replaceable = demo and shown and shown.get("partition") == "fixture" and not (args.output / "registry").exists()
+        if shown and shown["run_ref"] != result["run_ref"] and not replaceable:
             raise ValueError("Der Ausgabeordner enthält bereits die Projektion eines anderen Studienlaufs. "
                              "Bitte mit --output einen neuen Ordner angeben.")
         schreibe_sicher(args.output / "bericht.md", result["report"])
@@ -108,7 +125,16 @@ def _reproduce(args):
         home = _home(args, projection.get("partition", "fixture"))
     if not (home / "research.sqlite").is_file():
         raise ValueError("Das Register zum Studienexport fehlt.")
-    return verify_reproduction(home, projection)
+    try:
+        return verify_reproduction(home, projection)
+    except ResearchError as error:
+        if error.code != "missing_provenance":
+            raise
+        again = ("\"python -m Chronos demo\"" if projection.get("partition", "fixture") == "fixture" else
+                 "\"python -m Chronos study\" mit einer neuen --request-id")
+        raise ValueError("Diese Studie wurde mit einem anderen Stand von Code oder Umgebung gespeichert und lässt "
+                         "sich nur mit jenem Stand nachrechnen. Ansehen geht weiter mit \"inspect\". Eine Studie "
+                         f"zum jetzigen Stand legt {again} an.") from error
 
 
 def main(argv=None):
