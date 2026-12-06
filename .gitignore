@@ -80,3 +80,12 @@ nischen/ergebnisse/*demo*
 paper_lauf.lock
 nachrichten_archiv*.jsonl.lock
 nischen/cache/
+
+# Register und Sicherungen der Module (Aegis, Mnemosyne, Chronos) gehoeren nie ins Repo, egal wo sie liegen
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.mnbackup
