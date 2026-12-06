@@ -7,7 +7,7 @@ import platform
 import zipfile
 from pathlib import Path
 
-from .core import ResearchError, canonical, identifier, require, sha256
+from .core import ResearchError, canonical, identifier, require, sha256, source_bytes
 from .storage import reference
 
 ADAPTER = "argos.sma.daily.v1"
@@ -22,7 +22,7 @@ METRICS = {"net_cagr_excess": "fraction", "cagr": "fraction", "benchmark_cagr": 
 
 def source_package():
     root = Path(__file__).resolve().parent.parent
-    files = {path: (root / path).read_bytes() for path in PRESET}
+    files = {path: source_bytes(root / path) for path in PRESET}
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w") as archive:
         for path, data in files.items():

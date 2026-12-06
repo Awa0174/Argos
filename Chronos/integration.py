@@ -13,7 +13,8 @@ from pathlib import Path
 
 from Aegis.chronos import CHECK_PROFILE, validate_study
 from Mnemosyne.api import dispatch
-from Mnemosyne.core import Actor, ResearchError, canonical, digest, identifier, now, require, sha256, timestamp
+from Mnemosyne.core import (Actor, ResearchError, canonical, digest, identifier, now, require, sha256, source_bytes,
+                            timestamp)
 from Mnemosyne.integration import module_record
 from Mnemosyne.registry import Registry
 from Mnemosyne.storage import reference
@@ -48,7 +49,7 @@ def _source_package() -> tuple[bytes, dict]:
     files = {}
     with zipfile.ZipFile(stream, "w") as archive:
         for path in SOURCE_PATHS:
-            data = (root / path).read_bytes()
+            data = source_bytes(root / path)
             files[path] = sha256(data)
             archive.writestr(zipfile.ZipInfo(path), data)
     return stream.getvalue(), files

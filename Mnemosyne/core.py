@@ -6,6 +6,7 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from types import MappingProxyType
 from uuid import uuid4
 
@@ -37,6 +38,12 @@ def timestamp(value: str) -> str:
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def source_bytes(path) -> bytes:
+    """Quelltext mit einheitlichen Zeilenenden. Windows speichert oft CRLF, das Repo LF: derselbe Code
+    soll auf beiden Rechnern denselben Fingerabdruck ergeben."""
+    return Path(path).read_bytes().replace(b"\r\n", b"\n")
 
 
 def canonical(value) -> bytes:

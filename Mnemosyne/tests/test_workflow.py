@@ -13,7 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from Mnemosyne import Actor, Registry, ResearchError
-from Mnemosyne.core import now, sha256
+from Mnemosyne.core import now, sha256, source_bytes
 from Mnemosyne.integration import Aegis, module_record
 from Mnemosyne.intelligence import Intelligence
 from Mnemosyne.knowledge import Knowledge
@@ -292,6 +292,16 @@ class FixtureCase(unittest.TestCase):
             server.shutdown()
             server.server_close()
             worker.join()
+
+
+class SourceFingerprintTests(unittest.TestCase):
+    def test_source_bytes_ignore_windows_line_endings(self):
+        with TemporaryDirectory() as directory:
+            unix, windows = Path(directory) / "unix.py", Path(directory) / "windows.py"
+            unix.write_bytes(b"a = 1\nb = 2\n")
+            windows.write_bytes(b"a = 1\r\nb = 2\r\n")
+            self.assertEqual(source_bytes(unix), b"a = 1\nb = 2\n")
+            self.assertEqual(sha256(source_bytes(unix)), sha256(source_bytes(windows)))
 
 
 if __name__ == "__main__":

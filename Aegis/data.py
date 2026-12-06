@@ -16,20 +16,26 @@ ROOT = Path(__file__).resolve().parents[1]
 PRICES = ["Open", "High", "Low", "Close"]
 
 
+def source_bytes(path):
+    """Quelltext mit einheitlichen Zeilenenden. Windows speichert oft CRLF, das Repo LF: derselbe Code
+    soll auf beiden Rechnern denselben Fingerabdruck ergeben."""
+    return Path(path).read_bytes().replace(b"\r\n", b"\n")
+
+
 def code_version(method):
     names = ["validierung.py", "regeln.py"]
     if method == "trendkorb":
         names.append("trendkorb.py")
-    return fingerprint({name: digest((ROOT / name).read_bytes()) for name in names})
+    return fingerprint({name: digest(source_bytes(ROOT / name)) for name in names})
 
 
 def execution_version():
     names = ["paper_trading_mt5.py", "auftragsbuch.py", "risiko.py", "regeln.py", "validierung.py"]
-    return fingerprint({name: digest((ROOT / name).read_bytes()) for name in names})
+    return fingerprint({name: digest(source_bytes(ROOT / name)) for name in names})
 
 
 def engine_version():
-    return fingerprint({p.name: digest(p.read_bytes()) for p in sorted(Path(__file__).parent.glob("*.py"))})
+    return fingerprint({p.name: digest(source_bytes(p)) for p in sorted(Path(__file__).parent.glob("*.py"))})
 
 
 @dataclass(frozen=True)

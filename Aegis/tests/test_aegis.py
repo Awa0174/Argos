@@ -295,3 +295,19 @@ class OrderPathTests(unittest.TestCase):
         self.assertEqual((verdict["urteil"], verdict["modus"]), ("SPERRE", "beobachten"))
         self.assertIn("Aegis", verdict["text"])
         self.assertEqual((result, send.call_count), ("sent", 1))
+
+
+class SourceFingerprintTests(unittest.TestCase):
+    def test_code_fingerprints_ignore_windows_line_endings(self):
+        from Aegis import data
+
+        names = ["validierung.py", "regeln.py", "trendkorb.py", "paper_trading_mt5.py", "auftragsbuch.py", "risiko.py"]
+        seen = []
+        for newline in (b"\n", b"\r\n"):
+            with TemporaryDirectory(prefix="aegis-eol-") as directory:
+                for name in names:
+                    (Path(directory) / name).write_bytes(newline.join([b"# " + name.encode(), b"x = 1", b""]))
+                with patch.object(data, "ROOT", Path(directory)):
+                    seen.append((code_version("sma"), code_version("trendkorb"), execution_version()))
+        self.assertEqual(seen[0], seen[1])
+        self.assertNotEqual(seen[0][0], seen[0][1])
