@@ -1,0 +1,37 @@
+# Scientific Governance Specification
+
+- **Präregistrierung.** Der Dienst bestätigt den Freeze von Hypothese und Protokoll vor Beginn der bestätigenden Analyse. Der Worker bindet seine Eingaben an die eingefrorenen Versionen und benutzt den freigegebenen Datenstand. Zeit, Rechte und Nachweis werden beim Start atomar geprüft. Bereits ausgewertete Testdaten und ein späterer Freeze ergeben keine rückwirkend bestätigende Untersuchung. Das ist aus der Praxis der Präregistrierung abgeleitet. [OSF Registrations und Preregistrations](https://help.osf.io/article/330-welcome-to-registrations)
+- **Forschungsmodus und Partition.** `exploratory`, `confirmatory`, `replication`, `prospective` beschreiben den Zweck. `fixture`, `development`, `final_holdout`, `prospective` beschreiben die Datenverwendung. Bestätigende, prospektive oder bestätigend deklarierte Replikationspläne brauchen einen Freeze. Prospektiv setzt ein registriertes Startkriterium und belegbare Verfügbarkeit neuer Daten voraus. Fixtures sind technische Testdaten.
+- **Amendments.** Jede Änderung erzeugt neue Fassungen und eine neue Registrierung mit Vorgänger, Autor und Grund. Abweichungen werden protokolliert. Ergebnisse bleiben ihrer ausgeführten Fassung zugeordnet. Ein späterer Ergebnisstatus `superseded` ist ein Eintrag mit Referenz auf den Nachfolger.
+- **Versuche und Ausgänge.** Persistente Ausführungszustände sind `started`, `completed`, `failed`, `aborted`. Fachliche Ausgänge sind `supported`, `rejected`, `inconclusive`, `invalid`, `aborted`, `superseded` oder vor Beurteilung `null`. `rejected` bezieht sich auf registrierte Kriterien im dokumentierten Scope. Fehlende Power oder unvollständige Evidenz ergibt `inconclusive`. Fehlerhafte Ausführung oder Leakage kann Evidenz `invalid` machen. Ein ungeklärter Legacy-Start bleibt ohne belegtes Terminalereignis.
+- **Negative Resultate.** Version 1 des Fehlerkatalogs umfasst `STAT-01..04` (Nachweis, Mehrfachtests, Power, Effektgröße), `ECON-01..03` (Kosten, Risiko, Benchmark), `ROB-01..03` (Out-of-Sample, Parameter, Regime), `DATA-01..03` (Qualität, Leakage, fehlende historische Version) und `TECH-01..03` (Implementierung, Replay, Abbruch). Fehler können gemeinsam auftreten. Ergebnis und Begründung speichern den Ursprung und die Version der Taxonomie. Eine unbekannte historische Fehlerursache bleibt offen.
+- **Duplikate und Mehrfachtests.** Die exakte Suche vergleicht kanonische Eingaben einschließlich Strategie- und Protokollversion, Variantenparameter, Fenster, Datenversion, Methode, Benchmark, Kosten und Seed. Eigene laufbezogene IDs und Zeitstempel dienen der Ausführungsidentität. Ein Treffer ist ein Hinweis. Gezielte Replikationen sind möglich. Für statistische Mehrfachtests erhält Aegis den Familienumfang und die einzelnen Varianten einschließlich ihrer Seed- und Verfahrensregeln, belegter Abhängigkeit und Vollständigkeit des Registers.
+- **Evidenz nach dem MVP.** E0 Idee, E1 Theorie, E2 Exploration, E3 registrierte Evidenz, E4 unabhängige Validierung, E5 prospektive Evidenz, E6 mehrfach hinreichend unabhängige Replikation. Diese Mnemosyne-Skala braucht dokumentierte Kriterien und Review je Claim. Neue widersprechende Belege oder Datenfehler können eine Herabstufung auslösen. Frühere Fassungen und Gegenbelege bleiben erhalten.
+
+# Research Integrity Specification
+
+| Zone | Inhalte | Mindestregel |
+|---|---|---|
+| A · Research Knowledge | Explizit freigegebene Forschungsmetadaten, Entwicklungsresultate, autorisierte Zusammenfassungen | Standard-Leseprojektion innerhalb der Projektberechtigungen. Export nur aus freigegebenen Feldern und mit passender Lizenz. |
+| B · Registered Experiments | Versionen und eingefrorene Pläne | Exakte Versionen für berechtigte Forscher und Validatoren. Verweise auf C werden für die reguläre Sicht entfernt. |
+| C · Restricted Validation | Holdout-Bereiche, Rohartefakte und geschützte Resultate einschließlich Altbestand unklarer Abdeckung | Nur kontrollierter Validatorzugriff. Veröffentlichung nur über versionierte, auditierte Freigabepolitik und minimierte Projektion nach A. |
+| D · Security & Audit | Berechtigungen, technische Auditbelege, Backup und Schlüsselbetrieb | Separate D-Leserechte für Betrieb und Audit. Administrative Rechte sind keine fachlichen Validierungsrechte. |
+
+Abgeleitete Informationen übernehmen mindestens die stärkste relevante Quellklassifikation. Eine Freigabe nach A ist ein eigener autorisierter Vorgang, einschließlich nachvollziehbarer Regelversion und Scope. Standard-Suche, Trefferzahlen, Duplikatabfragen, Berichte, Browserdaten, Export, Logs, Caches, Event-Feeds und spätere Embeddings verwenden ausschließlich ihre jeweilige autorisierte Projektion. Für Forschungsrollen müssen ein unbekannter und ein unzulässiger Beleg von außen gleich erscheinen. Die separaten Auditdatensätze dokumentieren geschützte Zugriffsversuche ohne sensible Nutzdaten im normalen Log.
+
+Die Holdout-Historie bindet Datenversion, Fenster, Familie, Strategieversion, Projekt, Akteur, Zeitpunkt, Freigabeumfang und potenziellen Informationsfluss. Aegis reserviert vor Auswertung die einmalige Nutzung transaktional und protokolliert die Offenlegung am kontrollierten Lesezugang. Wenn nach einem Crash unklar ist, ob Daten gelesen wurden, bleibt das Kontingent bis zur dokumentierten Klärung gesperrt. Wiederholte Anfragen dürfen die Reservierung weder verdoppeln noch freigeben. Überschneidungen und Legacy-Lücken werden mit `unknown`, `suspected` oder `confirmed` im betroffenen Scope geführt. Ein Archiv mit ungeprüfter zeitlicher Abdeckung geht in C oder in die Importquarantäne.
+
+# Security Architecture
+
+| Rolle | Lesen | Schreiben |
+|---|---|---|
+| Researcher | A, eigene/freigegebene B-Objekte | Entwürfe, Registrierungen und Forschungsmetadaten im eigenen Projekt |
+| Moduladapter | Berechtigter Projektausschnitt in A/B | Eigene Herkunftsobjekte |
+| Research Assistant | Eng begrenzte A-Projektion | Vorschläge über einen kontrollierten Befehl, nach dem MVP |
+| Aegis Validator | Protokollrelevante A/B-Daten, zeitlich und fachlich begrenzter C-Zugriff | Versionierte Prüfbelege und Entscheidungen gemäß Vertrag |
+| Execution Engine | Minimaler autorisierter Entscheidungsnachweis | Zugeordnete Beobachtungen aus ihrem Betriebsbereich |
+| Operator und Auditor | Jeweils explizit beschränkte Betriebs- und Auditdaten | Betriebsvorgänge und geprüfte Rechteverwaltung. Validierungsentscheidungen gehören zur Aegis-Rolle. |
+
+Der Pilot kann mit einem OS-Konto laufen, wenn der Datenbestand auf Fixtures oder explizit freigegebene Entwicklungsdaten beschränkt ist. Der echte Betrieb sieht getrennte Windows-Identitäten für Forschungsprozess, Mnemosyne-Dienst und Validator vor. Forschungsprozesse erhalten keinen direkten Zugriff auf Datenbank, WAL, C/D-Verzeichnisse, Legacy-Archive mit Holdout und geschützte Sicherungen. Aegis erhält C nur über den kontrollierten Leseweg. Admin-/Dienstkonten und unabhängige Audit-Anker werden separat geprüft. Lokale Hashes und eine verkettete Historie melden Inkonsistenzen, bieten aber unter einem privilegierten gemeinsamen Konto begrenzte Garantien.
+
+Spätere KI-Funktionen arbeiten mit einer freigegebenen Sicht und aufgelösten Quellreferenzen. Externe Dokumente sind Daten. Sie dürfen keine Werkzeuge, Rechte oder Update-Kommandos steuern. Modell, Prompt-Version und Quellen werden protokolliert. Bestätigung von Claims, Protokolländerungen, C-Zugriff, Validierungsentscheidungen und Handelsaufträge liegen außerhalb der KI-Schnittstelle.

@@ -37,6 +37,8 @@ in `.gitignore` nie ins Repo. Eine Umgebungsvariable wie `FRED_API_KEY` geht auc
 
 ## Forschung und Betriebsberichte
 
+Mnemosyne speichert vorab registrierte Forschungspläne, Argos-Läufe, Artefakte und Reproduktionsbelege in einem lokalen Register. Der synthetische SMA-Pilot startet mit `python regeln_pruefen.py --demo --mnemosyne`. [Mnemosyne-Anleitung](Mnemosyne/README.md)
+
 Der Start mit `python oberflaeche_starten.py` verwendet gespeicherte Analysen und lädt die lokalen Paper- und Studienberichte. `--neu` berechnet die Analysen erneut. Archivierte Nachrichten lassen sich mit `python -m nachrichten.starten --archiv --stand 2020-01-01T12:00:00Z` zum damaligen Kenntnisstand lesen.
 
 Die Zuliefererstudie läuft mit `python -m unternehmen.zulieferer_studie`. `--abrufen` lädt fehlende SEC-Daten über den konfigurierten SEC-Zugang. `--ausgabe unternehmen/zulieferer_pilot.json` speichert Quellprüfsummen, Meldungskennungen und die einzelnen Fälle. Die drei Lieferbeziehungen und das Entwicklungsfenster sind in der Studie festgelegt. Pro Branche gibt es ein Firmenpaar. Die wirtschaftliche Zielgröße ist das folgende Umsatzwachstum.

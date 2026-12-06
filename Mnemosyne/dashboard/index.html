@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mnemosyne · Argos-Forschung</title>
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div><p class="brand">ARGOS / FORSCHUNG</p><h1>Mnemosyne</h1></div>
+    <label class="project">Forschungsprojekt <select id="projects"><option value="">Alle Projekte</option></select></label>
+  </header>
+  <nav aria-label="Forschungsbereiche" id="navigation">
+    <button data-view="overview" aria-current="page">Übersicht</button>
+    <button data-view="register">Register</button>
+    <button data-view="runs">Experimente</button>
+    <button data-view="knowledge">Wissen</button>
+    <button data-view="research">Forschungsanalyse</button>
+  </nav>
+  <main>
+    <section id="workspace" aria-labelledby="heading">
+      <header class="section-header"><h2 id="heading">Übersicht</h2><p id="status" role="status">Forschung wird geladen</p></header>
+      <div id="summary" class="summary"></div>
+      <form id="filters" class="filters">
+        <label>Suche <input id="query" type="search" maxlength="400" placeholder="Titel oder Forschungsbegriff"></label>
+        <label>Objekttyp <select id="kinds"></select></label>
+        <label>Urteil <select id="outcomes">
+          <option value="">Alle Urteile</option><option value="supported">Gestützt</option>
+          <option value="rejected">Abgelehnt</option><option value="inconclusive">Offen</option>
+          <option value="invalid">Ungültig</option><option value="aborted">Abgebrochen</option>
+        </select></label>
+        <label>Erfasst ab <input id="after" type="date"></label>
+        <button type="submit" class="primary">Suchen</button>
+      </form>
+      <div id="results"></div>
+      <div id="pager" class="pager" hidden>
+        <button id="previous">Zurück</button><span id="page"></span><button id="next">Weiter</button>
+      </div>
+    </section>
+    <aside id="inspector" hidden aria-label="Objektdetails">
+      <div class="section-header"><p class="brand" id="detail-kind">DETAILS</p><button id="close" aria-label="Details schließen">Schließen</button></div>
+      <div id="detail"></div>
+    </aside>
+  </main>
+</body>
+</html>
