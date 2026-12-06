@@ -1061,7 +1061,7 @@ def main(argv=None):
     args = a.parse_args(argv)
     if args.mnemosyne:
         if not args.demo or args.nur is not None or args.kurse_von or args.holdout or args.vergessen:
-            a.error("--mnemosyne ist ausschließlich mit --demo verfügbar.")
+            a.error("--mnemosyne ist ausschliesslich mit --demo verfuegbar.")
         from Mnemosyne.__main__ import demo, summary
         from Mnemosyne.core import ResearchError
 

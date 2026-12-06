@@ -9,13 +9,13 @@ import sys
 from pathlib import Path
 
 from .api import dispatch
-from .core import Actor, ResearchError, new_id
+from .core import Actor, ResearchError, digest, new_id
 from .integration import Aegis
 from .knowledge import Knowledge
 from .metaresearch import MetaResearch
 from .migration import migrate
 from .operations import backup, restore, verify
-from .pilot import pilot, replay
+from .pilot import environment, pilot, replay, source_package
 from .registry import Registry
 from .server import build_server, read_session_policy
 from .storage import home as register_home, reference
@@ -30,12 +30,15 @@ def local_registry(home=None, profile="fixture"):
 
 
 def profile_of(args) -> str:
-    """Welches Register ein Befehl ohne --home meint: Altimport und "init --profile research" das
-    Forschungsregister, alles andere das Uebungsregister, ausser --forschung ist gesetzt."""
+    """Welches Register ein Befehl ohne --home meint: Altimport, "init --profile research" und der Spiegel des
+    echten Aegis-Registers das Forschungsregister, alles andere das Uebungsregister, ausser --forschung ist
+    gesetzt. Der Spiegel einer mit --db genannten Aegis-Datei (etwa der Uebungsdatei) geht ins Uebungsregister."""
     if args.action == "init":
         return args.profile
     if args.action == "demo":
         return "fixture"
+    if args.action == "aegis-mirror" and not args.db:
+        return "research"
     return "research" if args.forschung or args.action == "import-history" else "fixture"
 
 
@@ -44,18 +47,35 @@ def summary(run):
             "outcome": run["body"]["outcome"], "partition": run["body"]["partition"]}
 
 
-def demo(home=None, *, key="sma200-v1", sma=200):
+DEMO_KEY = "sma200-v1"
+
+
+def demo_run(home=None, *, key=None, sma=200):
+    """Der SMA-Pilot im Uebungsregister. Liefert (Lauf, Schluessel).
+    Ein gespeicherter Lauf wird nie ueberschrieben. Ohne eigenen Schluessel bekommt deshalb jeder neue Stand von
+    Code, Umgebung oder Parametern von selbst einen eigenen Pilotlauf neben den frueheren. Wer einen Schluessel
+    nennt, bekommt bei einem Widerspruch eine Meldung statt eines zweiten Laufs."""
+    key = key or None                                # ein leerer Schluessel ist kein eigener Schluessel
     registry = local_registry(home)
     registry.initialize("fixture")
     try:
-        return pilot(registry, key=key, sma=sma)
+        return pilot(registry, key=key or DEMO_KEY, sma=sma), key or DEMO_KEY
     except ResearchError as error:
         if error.code != "version_conflict":
             raise
-        raise ResearchError("version_conflict", (
-            f"Der Pilot '{key}' ist in diesem Register schon mit einem anderen Stand von Code oder Parametern "
-            "gespeichert. Ein gespeicherter Lauf wird nie ueberschrieben. Fuer den jetzigen Stand einen neuen "
-            f"Schluessel waehlen, zum Beispiel: python -m Mnemosyne demo --key {key}-b")) from error
+        if key is not None:
+            raise ResearchError("version_conflict", (
+                f"Der Pilot '{key}' ist in diesem Register schon mit einem anderen Stand von Code oder Parametern "
+                "gespeichert. Ein gespeicherter Lauf wird nie ueberschrieben. Fuer den jetzigen Stand einen neuen "
+                f"Schluessel waehlen, zum Beispiel --key {key}-b, oder --key weglassen: Dann waehlt der Befehl "
+                "selbst einen freien Schluessel.")) from error
+    state = digest({"code": source_package()[1], "environment": environment(), "sma": sma})
+    key = f"{DEMO_KEY}-{state[:8]}"
+    return pilot(registry, key=key, sma=sma), key
+
+
+def demo(home=None, *, key=None, sma=200):
+    return demo_run(home, key=key, sma=sma)[0]
 
 
 def demo_story(registry, original, key):
@@ -108,7 +128,8 @@ def parser():
     init = sub.add_parser("init", help="Datenbank initialisieren")
     init.add_argument("--profile", default="research", choices=("fixture", "research"))
     fixture = sub.add_parser("demo", help="Registrierten SMA-Pilot mit synthetischen Kursen ausführen")
-    fixture.add_argument("--key", default="sma200-v1")
+    fixture.add_argument("--key", help=f"Eigener Schluessel fuer den Pilotlauf (sonst {DEMO_KEY}, bei geaendertem "
+                                       "Code oder Parameter von selbst ein neuer)")
     fixture.add_argument("--sma", type=int, default=200)
     fixture.add_argument("--full", action="store_true", help="Replay, Finding, Review und Vertragstest speichern")
     again = sub.add_parser("replay", help="Einen abgeschlossenen Piloten exakt wiederholen")
@@ -128,8 +149,11 @@ def parser():
     recover.add_argument("target", type=Path)
     recover.add_argument("--expected-head")
     mirror = sub.add_parser("aegis-mirror", help="Versiegelte Aegis-Belege in dieses Register spiegeln")
-    mirror.add_argument("--db", type=Path, help="Aegis-Register (sonst AEGIS_REGISTRY, sonst Aegis/state/mnemosyne.sqlite3)")
-    mirror.add_argument("--status", action="store_true", help="Nur zählen, was fehlt. Schreibt nichts.")
+    mirror.add_argument("--db", type=Path,
+                        help="Andere Aegis-Datei, etwa die Uebungsdatei. Sie geht ins Uebungsregister. Ohne --db: "
+                             "das echte Aegis-Register (AEGIS_REGISTRY, sonst Aegis/state/mnemosyne.sqlite3), "
+                             "es geht ins Forschungsregister.")
+    mirror.add_argument("--status", action="store_true", help="Nur zählen, was fehlt. Ändert keinen Eintrag.")
     web = sub.add_parser("serve", help="Lokales Forschungsdashboard öffnen")
     web.add_argument("--port", type=int, default=8770)
     web.add_argument("--project", action="append", help="Dashboard-Zugriff auf Projekt-ID begrenzen")
@@ -143,8 +167,8 @@ def run(args):
         registry.initialize(args.profile)
         return {"initialized": True, "profile": args.profile, "path": str(registry.store.root)}
     if args.action == "demo":
-        run = demo(args.home, key=args.key, sma=args.sma)
-        return demo_story(registry, run, args.key) if args.full else summary(run)
+        run, key = demo_run(args.home, key=args.key, sma=args.sma)
+        return {"key": key, **(demo_story(registry, run, key) if args.full else summary(run))}
     if args.action == "replay":
         return summary(replay(registry, args.run_id, request_id=args.request_id or new_id()))
     if args.action == "doctor":

@@ -132,6 +132,58 @@ class SharedRegistryTests(unittest.TestCase):
         self.assertEqual(len(operator.search(kind="project")), 2)
         self.assertTrue(verify(operator)["ok"])
 
+    def test_demo_keeps_working_after_a_code_change_and_old_runs_stay_registered(self):
+        import contextlib
+        import io
+
+        from Chronos import integration, reproduction
+        from Chronos.__main__ import main
+        from Mnemosyne.operations import verify
+
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        home, output = Path(scratch.name) / "register", Path(scratch.name) / "export"
+        demo = ["demo", "--home", str(home), "--output", str(output)]
+        reproduce = ["reproduce", "--home", str(home), "--study", str(output / "studie.json")]
+        operator = Registry(home, Actor("test.operator", "operator"))
+        text, errors = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(text), contextlib.redirect_stderr(errors):
+            self.assertEqual(main(demo), 0)
+            first = json.loads((output / "studie.json").read_text(encoding="utf-8"))["run_ref"]
+            package, files = integration._source_package()
+            changed = (package + b"x", {**files, "risiko.py": "0" * 64})
+            with patch.object(integration, "_source_package", return_value=changed), \
+                    patch.object(reproduction, "_source_package", return_value=changed):
+                # Der alte Export laesst sich mit geaendertem Code nicht nachrechnen, und die Meldung sagt warum.
+                self.assertEqual(main(reproduce), 2)
+                self.assertIn("anderen Stand von Code oder Umgebung", errors.getvalue())
+                # Die Demo laeuft trotzdem: eigener Auftrag fuer den neuen Stand, beliebig oft wiederholbar.
+                self.assertEqual(main(demo), 0, errors.getvalue())
+                second = json.loads((output / "studie.json").read_text(encoding="utf-8"))["run_ref"]
+                self.assertNotEqual(second, first)
+                self.assertEqual(main(demo), 0, errors.getvalue())
+                self.assertEqual(json.loads((output / "studie.json").read_text(encoding="utf-8"))["run_ref"], second)
+                self.assertEqual(main(reproduce), 0, errors.getvalue())
+            # Beide Laeufe stehen im Register, der erste unveraendert.
+            self.assertEqual(operator.get(first["id"], first["version"], "run")["sha256"], first["sha256"])
+            self.assertEqual(len(operator.search(kind="run")), 2)
+            self.assertTrue(verify(operator)["ok"])
+            # Ein aelterer Export mit eigenem Register daneben wird nie ueberschrieben.
+            (output / "registry").mkdir()
+            self.assertEqual(main(demo), 2)
+            self.assertIn("--output", errors.getvalue())
+            (output / "registry").rmdir()
+            # Die Projektion einer Studie mit Entwicklungsdaten ersetzt die Demo nie.
+            study = json.loads((output / "studie.json").read_text(encoding="utf-8"))
+            study["partition"] = "development"
+            (output / "studie.json").write_text(json.dumps(study), encoding="utf-8")
+            before = (output / "studie.json").read_bytes()
+            self.assertEqual(main(demo), 2)
+            self.assertEqual((output / "studie.json").read_bytes(), before)
+            self.assertNotIn("python -m Chronos study", errors.getvalue())
+            self.assertEqual(main(reproduce), 2)                # der zweite Lauf, jetzt wieder mit anderem Code
+            self.assertIn("\"python -m Chronos study\" mit einer neuen --request-id", errors.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

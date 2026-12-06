@@ -52,7 +52,53 @@ class OekosystemPruefenTest(unittest.TestCase):
             zeilen = {name: (s, text) for name, s, text in op.pruefe(schnell=True)}
         self.assertEqual(zeilen["Mnemosyne Uebungsregister"][0], op.OK)
         self.assertEqual(zeilen["Aegis"][0], op.HINWEIS)
-        self.assertIn("noch nicht im Forschungsregister", zeilen["Aegis"][1])
+        self.assertIn("An der Stelle des Forschungsregisters liegt aber ein Uebungsregister", zeilen["Aegis"][1])
+        # Dasselbe Uebungsregister steht (durch MNEMOSYNE_HOME) auch an der Stelle des Forschungsregisters:
+        # Das wird gesagt statt als Forschungsregister gemeldet.
+        self.assertEqual(zeilen["Mnemosyne Forschungsregister"][0], op.HINWEIS)
+        self.assertIn("liegt ein Uebungsregister", zeilen["Mnemosyne Forschungsregister"][1])
+
+    def test_der_empfohlene_spiegelbefehl_fuellt_das_register_das_der_bestand_prueft(self):
+        """Der Hinweis nennt einen Befehl. Genau dieser Befehl muss den Hinweis auch zum Verschwinden bringen."""
+        import contextlib
+        import io
+
+        from Aegis import lab
+        from Mnemosyne.__main__ import main as mnemosyne
+
+        lab.demo(self.ordner / "aegis")
+        umgebung = {"AEGIS_REGISTRY": str(self.ordner / "aegis" / "fixture.sqlite3")}
+        with patch.dict(os.environ, umgebung), patch("Mnemosyne.storage.RUNTIME", self.ordner / "daten"):
+            os.environ.pop("MNEMOSYNE_HOME")
+            vorher = {name: (s, text) for name, s, text in op.pruefe(schnell=True)}["Aegis"]
+            self.assertEqual(vorher[0], op.HINWEIS)
+            self.assertIn("python -m Mnemosyne aegis-mirror", vorher[1])
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(mnemosyne(["aegis-mirror"]), 0)
+            zeilen = {name: (s, text) for name, s, text in op.pruefe(schnell=True)}
+        self.assertEqual(zeilen["Aegis"][0], op.OK, zeilen["Aegis"][1])
+        self.assertEqual(zeilen["Mnemosyne Forschungsregister"][0], op.OK)
+        self.assertEqual(zeilen["Mnemosyne Uebungsregister"][0], op.HINWEIS)      # das gibt es hier noch nicht
+
+    def test_ein_spiegel_im_falschen_register_und_ein_leeres_aegis_register_werden_richtig_benannt(self):
+        from Aegis import lab
+        from Aegis.registry import Registry as AegisRegistry
+        from Mnemosyne.aegis_mirror import mirror
+
+        lab.demo(self.ordner / "aegis")
+        aegis = self.ordner / "aegis" / "fixture.sqlite3"
+        mirror(aegis, self.ordner / "register")                 # MNEMOSYNE_HOME: ein Uebungsregister
+        with patch.dict(os.environ, {"AEGIS_REGISTRY": str(aegis)}):
+            status, text = {name: (s, t) for name, s, t in op.pruefe(schnell=True)}["Aegis"]
+        self.assertEqual(status, op.HINWEIS)
+        self.assertIn("An der Stelle des Forschungsregisters liegt aber ein Uebungsregister", text)
+        self.assertNotIn("Nachholen", text)                     # der Spiegelbefehl wuerde hier zu Recht ablehnen
+        leer = self.ordner / "leer.sqlite3"
+        AegisRegistry(leer).initialize()
+        with patch.dict(os.environ, {"AEGIS_REGISTRY": str(leer), "MNEMOSYNE_HOME": str(self.ordner / "nichts")}):
+            status, text = {name: (s, t) for name, s, t in op.pruefe(schnell=True)}["Aegis"]
+        self.assertEqual((status, text), (op.OK, "Aegis-Register: noch keine Belege, also nichts zu spiegeln."))
+        self.assertFalse((self.ordner / "nichts").exists())
 
 
 if __name__ == "__main__":
