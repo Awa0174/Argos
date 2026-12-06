@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Oracle | Wirtschaftsbeobachtung</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script defer src="/dashboard.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#content">Zum Inhalt</a>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="#overview" aria-label="Oracle – Übersicht">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span><strong>ORACLE</strong><small>Wirtschaftsbeobachtung</small></span>
+      </a>
+      <nav class="navigation" aria-label="Hauptnavigation">
+        <a href="#overview" data-view="overview" aria-current="page">Übersicht</a>
+        <a href="#events" data-view="events">Ereignisse</a>
+        <a href="#research" data-view="research">Forschung</a>
+        <a href="#graph" data-view="graph">Beziehungen</a>
+        <a href="#operations" data-view="operations">Daten &amp; Betrieb</a>
+      </nav>
+      <div class="database-status">
+        <span class="status-dot" id="database-dot" aria-hidden="true"></span>
+        <span id="database-status">Datenbank wird geprüft</span>
+      </div>
+    </aside>
+
+    <main id="content" tabindex="-1">
+      <header class="page-header">
+        <div>
+          <div class="mode-label" id="data-mode" hidden></div>
+          <h1 id="page-title" tabindex="-1">Übersicht</h1>
+          <p class="timestamp" id="data-timestamp" role="status">Daten werden geladen …</p>
+        </div>
+        <button class="refresh-button" id="refresh" type="button">Aktualisieren</button>
+      </header>
+      <p class="notice" id="warning" role="alert" hidden></p>
+      <noscript><p class="notice">Aktiviere JavaScript, um den Oracle-Datenstand anzuzeigen.</p></noscript>
+
+      <section id="view-overview" aria-labelledby="page-title">
+        <dl class="metrics" id="metrics"></dl>
+        <div class="overview-grid">
+          <section class="panel activity" aria-labelledby="activity-title">
+            <div class="panel-heading">
+              <div>
+                <h2 id="activity-title">Ereignisaktivität</h2>
+                <p>Letzte 7 Tage im Datenstand</p>
+              </div>
+              <span class="panel-figure" id="activity-count"></span>
+            </div>
+            <div id="activity-bars"></div>
+          </section>
+          <section class="panel" aria-labelledby="feed-title">
+            <div class="panel-heading">
+              <h2 id="feed-title">Letzte Ereignisse</h2>
+              <a class="text-link" href="#events">Alle Ereignisse <span aria-hidden="true">→</span></a>
+            </div>
+            <div id="event-feed"></div>
+          </section>
+        </div>
+      </section>
+
+      <section id="view-events" aria-labelledby="page-title" hidden>
+        <div class="panel">
+          <form id="event-filters" class="filters" role="search" aria-label="Ereignisse filtern">
+            <label class="filter-wide">Ereignis suchen
+              <input id="event-search" type="search" placeholder="Titel oder Kennung">
+            </label>
+            <label>Ereignistyp
+              <select id="event-type"><option value="">Alle Typen</option></select>
+            </label>
+            <label>Prüfstatus
+              <select id="event-status"><option value="">Alle Status</option></select>
+            </label>
+            <label>Zeitraum
+              <select id="event-period">
+                <option value="">Alle Zeitpunkte</option>
+                <option value="7">Letzte 7 Tage</option>
+                <option value="30">Letzte 30 Tage</option>
+              </select>
+            </label>
+            <button type="reset" class="quiet-button">Zurücksetzen</button>
+          </form>
+          <p class="result-count" id="event-count" role="status"></p>
+          <div id="event-table"></div>
+        </div>
+      </section>
+
+      <section id="view-research" aria-labelledby="page-title" hidden>
+        <section class="panel" aria-labelledby="hypotheses-title">
+          <div class="panel-heading"><h2 id="hypotheses-title">Hypothesenregister</h2></div>
+          <div id="hypothesis-table"></div>
+        </section>
+        <section class="panel" aria-labelledby="runs-title">
+          <div class="panel-heading"><h2 id="runs-title">Prüfergebnisse</h2></div>
+          <div id="validation-results"></div>
+        </section>
+      </section>
+
+      <section id="view-graph" aria-labelledby="page-title" hidden>
+        <section class="panel" aria-labelledby="relationships-title">
+          <div class="panel-heading"><h2 id="relationships-title">Erfasste Beziehungen</h2></div>
+          <div class="filters single-filter">
+            <label>Belegstatus
+              <select id="relationship-status"><option value="">Alle Status</option></select>
+            </label>
+          </div>
+          <div id="relationship-table"></div>
+        </section>
+      </section>
+
+      <section id="view-operations" aria-labelledby="page-title" hidden>
+        <div class="operations-grid">
+          <section class="panel" aria-labelledby="sources-title">
+            <div class="panel-heading"><h2 id="sources-title">Datenquellen</h2></div>
+            <div id="source-table"></div>
+          </section>
+          <section class="panel" aria-labelledby="cost-title">
+            <div class="panel-heading"><h2 id="cost-title">Monatsbudget</h2></div>
+            <div id="cost-budget" class="budget"></div>
+          </section>
+        </div>
+        <section class="panel" aria-labelledby="reports-title">
+          <div class="panel-heading">
+            <h2 id="reports-title">Berichte</h2>
+            <span id="shadow-count"></span>
+          </div>
+          <div id="report-table"></div>
+        </section>
+        <section class="panel" aria-labelledby="logs-title">
+          <div class="panel-heading"><h2 id="logs-title">Systemprotokoll</h2></div>
+          <div id="system-logs"></div>
+        </section>
+      </section>
+    </main>
+  </div>
+</body>
+</html>
