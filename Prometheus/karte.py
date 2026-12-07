@@ -458,3 +458,19 @@ def hinweise(karte) -> list:
         if wort:
             liste.append(f"{kurz}: {wort}")
     return liste
+
+
+class KartenFehler(ValueError):
+    """Eine Karte ist ungültig. Die Meldung nennt alle Fehler, je einen pro Zeile."""
+
+    def __init__(self, probleme):
+        self.probleme = list(probleme)
+        anzahl = "einen Fehler" if len(self.probleme) == 1 else f"{len(self.probleme)} Fehler"
+        super().__init__(f"Die Karte hat {anzahl}:\n" + "\n".join(f"  - {zeile}" for zeile in self.probleme))
+
+
+def verlange_gueltig(karte) -> dict:
+    probleme = pruefe(karte)
+    if probleme:
+        raise KartenFehler(probleme)
+    return karte

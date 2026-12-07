@@ -1,10 +1,102 @@
 # Prometheus
 
-Prometheus erschließt wissenschaftliche Literatur für Argos und übersetzt belegte Aussagen in prüfbare Forschungsaufträge. Die Phase-0-Dokumentation vom 1. Dezember 2026 liegt unter [`docs/prometheus`](../docs/prometheus/README.md).
+Prometheus erschließt Fachliteratur für Argos. **Stufe 1 ist eine Literaturkartei:** Für jeden Fachartikel gibt es eine kleine Karte. Auf ihr steht, welcher Artikel es ist, was er behauptet, wo genau das steht und wie gut es belegt ist.
 
-- [Architekturprüfung und bestätigter Ist-Stand](../docs/prometheus/current-architecture-report.md)
-- [Vorgeschlagene Zielarchitektur](../docs/prometheus/target-architecture.md)
-- [Entscheidungen für den Planungsreview](../docs/prometheus/open-decisions-register.md)
-- [Entwicklungsplan und MVP-Abnahme](../docs/prometheus/mvp-acceptance-criteria.md)
+Diese Stufe **sammelt und ordnet, sie testet nichts**. Sie rechnet nichts über Märkte aus, geht nicht ins Internet, ruft keine KI auf und kostet nichts. Aegis und der Abendlauf werden nicht berührt.
 
-Dieser Ordner ist der Einstiegspunkt für das neue Modul. Phase 0 liefert die Planung für den Review vor der Implementierung.
+Wichtig zum Verständnis: Eine Karte belegt nur, was ein Artikel **behauptet**. Ob eine Idee bei uns nach Kosten trägt, entscheidet weiterhin erst eine eigene Studie mit Eintrag in `HYPOTHESEN.md` vor dem Code.
+
+Alle Befehle laufen im Ordner `trading_ki` mit aktivierter `.venv`:
+
+```powershell
+cd $HOME\Documents\trading_ki
+.\.venv\Scripts\Activate.ps1
+```
+
+## Eine Karte prüfen
+
+```powershell
+python -m Prometheus check Prometheus\beispiele\uebungskarte.json
+```
+
+Erwartete Ausgabe (gekürzt):
+
+```text
+PRO-UEB-0001, Fassung 1: gültig.
+  Titel:        Ein erfundener Artikel zum Üben
+  Fundort:      urn:argos:uebung:PRO-UEB-0001
+  Behauptungen: 2 (1 bestätigt, 1 Entwurf, 0 verworfen)
+Hinweise zur Beleglage:
+  - Erfundene Übungskarte, kein echter Artikel.
+  - C01: ohne Handelskosten berichtet.
+  ...
+Es wurde nichts gespeichert.
+```
+
+`check` öffnet kein Register und speichert nichts. Es ist der normale Weg, eine Karte auszuprobieren. Ist etwas falsch, kommen **alle** Fehler auf einmal, jeweils mit dem Namen des Feldes davor:
+
+```text
+Prometheus: Die Karte hat 2 Fehler:
+  - year: muss ein Jahr zwischen 1600 und 2027 sein (ohne Anführungszeichen).
+  - claims[0].evidence.costs: erlaubt ist nur: net, gross, not_reported, not_applicable.
+```
+
+`claims[0]` ist die erste Behauptung der Karte, `claims[1]` die zweite.
+
+## So sieht eine Karte aus
+
+Eine Karte ist eine Textdatei im Format JSON, eine pro Artikel. Als Vorlage dient [`beispiele/uebungskarte.json`](beispiele/uebungskarte.json). Wichtig beim Speichern im Editor: Kodierung **UTF-8**.
+
+| Feld | Bedeutung |
+|---|---|
+| `schema`, `contract_version`, `record_type` | Immer genau `"prometheus-karte-v1"`, `1` und `"publication"`. |
+| `id` | Kennung der Karte. `PRO-PUB-0001` für echte Artikel, `PRO-UEB-0001` für erfundene Übungskarten. Von Hand vergeben, nie wiederverwenden. |
+| `version` | Fassung der Karte. Beginnt bei 1. Eine Berichtigung ist Fassung 2 und braucht das Feld `change_note` (was hat sich geändert). |
+| `synthetic` | `true` bei Übungskarten, `false` bei echten Artikeln. |
+| `title`, `citation`, `authors`, `year` | Welcher Artikel es ist. |
+| `edition` | `journal_article`, `working_paper`, `preprint`, `book`, `report` oder `other`. |
+| `peer_review` | Ob der Artikel begutachtet wurde: `verified`, `unavailable` oder `unknown`. |
+| `doi`, `url` | Wo der Artikel zu finden ist. Echte Karten brauchen mindestens eines davon. Die DOI ohne Vorsatz und klein geschrieben (`10.3905/jpm.2014.40.5.094`), der Link mit `https://`. Der Code öffnet den Link nie. |
+| `extraction` | Wer die Karte geschrieben hat (`by`), wann (`at`), wie (`method`: `manual` oder `assistant_suggestion`) und worauf sie beruht (`basis`: `full_text`, `abstract_only` oder `secondary_source`). |
+| `idea_refs` | Freiwillig. Nummern von Ideenkarten aus `ideen/IDEENKATALOG.md`, zum Beispiel `I-20261129-1`. |
+| `claims` | Die Behauptungen des Artikels, höchstens 30. |
+
+Jede Behauptung in `claims` hat:
+
+| Feld | Bedeutung |
+|---|---|
+| `id` | Kennung der Karte plus `-C01`, `-C02` und so weiter. |
+| `statement` | Eine einzelne Aussage des Artikels in eigenen, neutralen Worten. |
+| `claim_type` | `empirical` (gemessen), `methodological` (Verfahren), `theoretical` oder `causal`. |
+| `source_locations` | Wo es im Artikel steht: `page_label`, `section`, `equation`, `table` oder `figure`, dazu freiwillig `note`. Seitenzahlen beziehen sich immer auf die Ausgabe, die `doi` oder `url` nennt. |
+| `reported_numbers` | Freiwillig. Zahlen, die der Artikel selbst nennt (`name`, `value`, `unit`). Nie ein eigenes Ergebnis. |
+| `evidence` | Pflicht. Die Beleglage, siehe unten. |
+| `review_status` | `draft` (Entwurf), `verified` (von einem Menschen am Artikel bestätigt) oder `rejected` (verworfen). |
+| `review` | Bei `verified` und `rejected` Pflicht: wer (`by`) und wann (`at`), freiwillig `note`. Bei `draft` nicht erlaubt. |
+
+Der Block `evidence` hat vier Angaben. Für jede gibt es ein ausdrückliches "steht nicht drin", ein leeres Feld gibt es nicht:
+
+| Angabe | Frage dahinter | Mögliche Werte |
+|---|---|---|
+| `sample` | Auf welchem Zeitraum haben die Autoren getestet? | `{"start": "1990", "end": "2015"}` (auch mit Monat oder Tag), `"not_reported"`, `"not_applicable"` |
+| `costs` | Sind Handelskosten abgezogen? | `net`, `gross`, `not_reported`, `not_applicable` |
+| `replication` | Hat jemand anderes das nachgeprüft? | `not_searched`, `none_found`, `supports`, `mixed`, `contradicts`, `not_applicable` |
+| `data_availability` | Kommt man an die Daten? | `free`, `paid`, `unavailable`, `unknown`, `not_applicable` |
+
+Drei Regeln schützen vor Selbsttäuschung:
+
+- **Bestätigt braucht einen Menschen.** `verified` verlangt eine Fundstelle, einen Namen und ein Datum. Eine Karte, die ein Assistent vorgeschlagen hat (`assistant_suggestion`), muss jemand anderes prüfen. Der Code kann nicht beweisen, dass jemand den Artikel gelesen hat: `verified` ist deine unterschriebene Aussage.
+- **Felder, die das Format nicht kennt, werden abgelehnt.** So landen keine Textauszüge, eigenen Testergebnisse oder Kursdaten auf einer Karte.
+- **Hinweise zur Beleglage** zeigt `check` jedes Mal neu an. Sie werden nie gespeichert.
+
+## Der einfache Test
+
+```powershell
+python -m unittest Prometheus.tests.test_karte Prometheus.tests.test_befehle
+```
+
+Am Ende muss `OK` stehen. Die Tests laufen ohne Internet, brauchen nur ein paar Sekunden und schreiben nur in Wegwerf-Ordner.
+
+## Was nicht dabei ist
+
+Kein Internetabruf, kein Lesen von PDFs, keine KI-Aufrufe, kein Nachrechnen von Zahlen, keine Prüfung durch Aegis. Der große Plan dafür liegt unter [`docs/prometheus`](../docs/prometheus/README.md) und bleibt das Fernziel. Jede weitere Stufe bekommt einen eigenen Entwurf.
