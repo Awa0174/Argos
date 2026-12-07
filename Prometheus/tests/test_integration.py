@@ -211,6 +211,14 @@ class SperrenTest(RegisterTest):
         self.assertEqual(Path(ergebnis["register"]), self.ordner / "daten" / "archiv")
         self.assertFalse((self.ordner / "daten" / "pilot").exists())
 
+    def test_die_mitgelieferte_entwurfskarte_laesst_sich_nicht_dauerhaft_speichern(self):
+        entwurf = karten.lade(ORDNER / "karten" / "PRO-PUB-0001.json")
+        self.abgelehnt(entwurf, "erst, wenn mindestens eine Behauptung von einem Menschen geprüft ist",
+                       profile="research")
+        self.abgelehnt(entwurf, "Eine echte Karte kommt nicht ins gemeinsame Übungsregister")
+        self.assertEqual(list(self.ordner.iterdir()), [])
+        self.assertEqual(aufnehmen(entwurf, home=self.probe)["status"], "created")       # nur zum Ausprobieren
+
     def test_der_weg_einer_echten_karte_vom_ausprobieren_bis_ins_forschungsregister(self):
         """Ausprobieren im Wegwerf-Ordner darf den Weg ins Forschungsregister nie verbauen: Dort ist die Karte neu
         und beginnt mit Fassung 1, egal wie oft sie vorher im Probeordner lag."""

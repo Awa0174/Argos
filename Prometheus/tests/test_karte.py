@@ -69,6 +69,28 @@ class KarteTest(unittest.TestCase):
         del ohne_doi["doi"]
         self.assertEqual(karten.fundort(ohne_doi), "https://example.org/artikel/7")
 
+    def test_alle_mitgelieferten_karten_sind_gueltig_und_heissen_wie_ihre_kennung(self):
+        dateien = sorted((ORDNER / "karten").glob("*.json"))
+        self.assertIn("PRO-PUB-0001.json", [datei.name for datei in dateien])
+        for datei in dateien:
+            karte = karten.lade(datei)
+            self.assertEqual(karten.pruefe(karte), [], datei.name)
+            self.assertEqual((datei.stem, karte["synthetic"]), (karte["id"], False))
+
+    def test_die_erste_echte_karte_ist_ein_ungepruefter_entwurf(self):
+        """Die Karte zur Deflated Sharpe Ratio stammt aus den Planungsdokumenten, nicht aus dem Artikel. Bis ein
+        Mensch sie mit dem Artikel verglichen hat, bleibt jede Behauptung ein Entwurf ohne Seitenzahl."""
+        karte = karten.lade(ORDNER / "karten" / "PRO-PUB-0001.json")
+        self.assertEqual((karte["extraction"]["method"], karte["extraction"]["basis"], karte["peer_review"]),
+                         ("assistant_suggestion", "secondary_source", "unknown"))
+        self.assertEqual(karten.fundort(karte), "doi:10.3905/jpm.2014.40.5.094")
+        self.assertEqual({behauptung["review_status"] for behauptung in karte["claims"]}, {"draft"})
+        self.assertFalse(any("page_label" in stelle for behauptung in karte["claims"]
+                             for stelle in behauptung["source_locations"]))
+        zahlen = {zahl["name"]: zahl["value"] for zahl in karte["claims"][1]["reported_numbers"]}
+        self.assertEqual((zahlen["Deflated Sharpe Ratio der Autoren, gerundet"], zahlen["Unabhängige Versuche N"],
+                          zahlen["Beobachtungen T"]), (0.9004, 100, 1250))
+
     def test_alle_fehler_kommen_auf_einmal_und_nennen_das_feld(self):
         karte = echte_karte()
         karte["year"] = "2019"

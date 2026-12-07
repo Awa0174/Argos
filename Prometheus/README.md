@@ -28,6 +28,7 @@ PRO-UEB-0001, Fassung 1: gültig.
   Behauptungen: 2 (1 bestätigt, 1 Entwurf, 0 verworfen)
 Hinweise zur Beleglage:
   - Erfundene Übungskarte, kein echter Artikel.
+  - Begutachtung (Peer Review) ist nicht belegt.
   - C01: ohne Handelskosten berichtet.
   ...
 Es wurde nichts gespeichert.
@@ -56,7 +57,7 @@ Eine Karte ist eine Textdatei im Format JSON, eine pro Artikel. Als Vorlage dien
 | `title`, `citation`, `authors`, `year` | Welcher Artikel es ist. |
 | `edition` | `journal_article`, `working_paper`, `preprint`, `book`, `report` oder `other`. |
 | `peer_review` | Ob der Artikel begutachtet wurde: `verified`, `unavailable` oder `unknown`. |
-| `doi`, `url` | Wo der Artikel zu finden ist. Echte Karten brauchen mindestens eines davon. Die DOI ohne Vorsatz und klein geschrieben (`10.3905/jpm.2014.40.5.094`), der Link mit `https://`. Der Code öffnet den Link nie. |
+| `doi`, `url` | Wo der Artikel zu finden ist. Echte Karten brauchen mindestens eines davon. Die DOI ohne Vorsatz und klein geschrieben (`10.3905/jpm.2014.40.5.094`), der Link mit `https://`, aber kein Link auf `doi.org` (die DOI steht im Feld `doi`). Der Code öffnet den Link nie. |
 | `extraction` | Wer die Karte geschrieben hat (`by`), wann (`at`), wie (`method`: `manual` oder `assistant_suggestion`) und worauf sie beruht (`basis`: `full_text`, `abstract_only` oder `secondary_source`). |
 | `idea_refs` | Freiwillig. Nummern von Ideenkarten aus `ideen/IDEENKATALOG.md`, zum Beispiel `I-20261129-1`. |
 | `claims` | Die Behauptungen des Artikels, höchstens 30. |
@@ -130,10 +131,13 @@ Bevor etwas geschrieben wird, greifen diese Sperren. Eine abgelehnte Karte hinte
 
 - Die Karte ist ungültig.
 - Am Ziel liegt ein Register der anderen Art (Übung statt Forschung oder umgekehrt).
+- Mit `--home` ist der feste Ordner des anderen Registers genannt (der des Forschungsregisters für eine Übung oder umgekehrt).
 - Eine erfundene Übungskarte soll ins Forschungsregister.
 - Eine echte Karte soll ins gemeinsame Übungsregister.
 - Eine echte Karte soll ins Forschungsregister, obwohl noch keine ihrer Behauptungen von einem Menschen geprüft ist. Reine Entwürfe bleiben Dateien, die `check` prüft.
-- Derselbe Artikel (gleiche DOI oder gleicher Link) existiert schon unter einer anderen Kennung.
+- Derselbe Artikel existiert schon unter einer anderen Kennung. Haben beide Karten eine DOI, entscheidet die DOI, sonst der gleiche Link.
+
+Neben einer vorhandenen Registerdatei können schon beim Lesen zwei Hilfsdateien der Datenbank entstehen (`research.sqlite-shm` und `research.sqlite-wal`). Sie sind keine Einträge und dürfen liegen bleiben.
 
 Der Weg einer echten Karte ist deshalb: Datei schreiben, mit `check` prüfen, mit dem Artikel vergleichen und die geprüften Behauptungen auf `verified` oder `rejected` setzen, dann `add DATEI --forschung`. Wer vorher mit `--home` probiert und die Datei danach ändert, nimmt einfach einen neuen leeren Probeordner. Die `version` bleibt dabei 1: Erhöht wird sie erst, wenn die Karte schon im Forschungsregister steht.
 
@@ -158,6 +162,33 @@ Beide Befehle lesen nur. Ohne `--forschung` zeigen sie das Übungsregister, mit 
 
 Tipp: Für eine Kartendatei immer `--output` nehmen und nicht die Umleitung mit `>`. Die alte PowerShell speichert bei `>` in einer Kodierung (UTF-16), die `check` ablehnt.
 
+## Deine erste echte Karte
+
+Unter [`karten/PRO-PUB-0001.json`](karten/PRO-PUB-0001.json) liegt ein **Entwurf** für "The Deflated Sharpe Ratio" von Bailey und López de Prado (2014). Der Artikel beschreibt, wie man eine Sharpe Ratio dafür korrigiert, dass man viele Varianten ausprobiert hat.
+
+Der Entwurf stammt aus den Planungsdokumenten unter `docs/prometheus`, nicht aus dem Artikel selbst. Deshalb steht dort `"basis": "secondary_source"`, jede Behauptung ist `draft`, und es gibt keine Seitenzahlen. Kein Befehl speichert ihn von selbst, und das Forschungsregister lehnt ihn ab, solange nichts geprüft ist.
+
+So wird daraus eine echte Karte:
+
+1. Ansehen, was der Entwurf behauptet:
+   ```powershell
+   python -m Prometheus check Prometheus\karten\PRO-PUB-0001.json
+   ```
+2. Den Artikel öffnen (der Link steht im Feld `url`) und jede Behauptung vergleichen: Stimmt die Aussage, stimmt die Fundstelle, stimmen die Zahlen? Auch das Zitat im Feld `citation` prüfen.
+3. In der Datei bei jeder geprüften Behauptung `"review_status": "verified"` (oder `"rejected"`) setzen und darunter eintragen, wer wann geprüft hat:
+   ```json
+   "review_status": "verified",
+   "review": {"by": "Awa", "at": "2026-12-08"}
+   ```
+   Was du noch nicht geprüft hast, bleibt `draft`.
+4. Noch einmal `check`, dann dauerhaft speichern:
+   ```powershell
+   python -m Prometheus add Prometheus\karten\PRO-PUB-0001.json --forschung
+   python -m Prometheus show PRO-PUB-0001 --forschung
+   ```
+
+Ab dann liegt deine geprüfte Fassung im Forschungsregister. Sollte die Datei einmal verloren gehen oder überschrieben werden, holt `show PRO-PUB-0001 --forschung --karte --output DATEI` sie zurück.
+
 ## Der einfache Test
 
 ```powershell
@@ -173,7 +204,7 @@ Am Ende muss `OK` stehen. Die Tests laufen ohne Internet, brauchen nur ein paar 
 | Ausprobieren im Wegwerf-Ordner | Den Ordner löschen, zum Beispiel `Remove-Item -Recurse $env:TEMP\prometheus-probe` |
 | Einträge im Übungsregister | Lassen sich nicht löschen, stören aber nicht. |
 | Einträge im Forschungsregister | Lassen sich nicht löschen. Eine falsche Karte wird durch eine neue Fassung berichtigt. Deshalb immer erst `check`. |
-| Der Code | Die Dateien im Ordner `Prometheus` durch den Stand aus der Sicherung (zip) ersetzen. Der Abendlauf hängt an keiner dieser Dateien. |
+| Der Code | Den Ordner `Prometheus` sowie die Dateien `oekosystem_pruefen.py` und `test_oekosystem_pruefen.py` durch den Stand aus der Sicherung (zip) ersetzen. Der Abendlauf hängt an keiner dieser Dateien. |
 
 ## Was nicht dabei ist
 
