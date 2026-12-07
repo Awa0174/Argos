@@ -139,6 +139,25 @@ Der Weg einer echten Karte ist deshalb: Datei schreiben, mit `check` prüfen, mi
 
 Eine neue Karte legst du an, indem du die letzte Kartendatei kopierst und die nächste freie Nummer vergibst (`PRO-PUB-0002`, dann `0003`).
 
+## Karten ansehen
+
+```powershell
+python -m Prometheus list --forschung
+python -m Prometheus show PRO-PUB-0001 --forschung
+```
+
+Beide Befehle lesen nur. Ohne `--forschung` zeigen sie das Übungsregister, mit `--home ORDNER` einen Probeordner.
+
+| Befehl | Was er zeigt |
+|---|---|
+| `list` | Je Artikel eine Zeile: Kennung, Fassung, Jahr, erster Autor, Titel, Zahl der Behauptungen. |
+| `show KENNUNG` | Einen Artikel mit allen Behauptungen, Fundstellen, Zahlen des Artikels, Beleglage und Hinweisen. Dazu immer die Zeile "Nachgerechnet: nein". |
+| `show KENNUNG --version 1` | Eine ältere Fassung. |
+| `show KENNUNG --karte --output DATEI` | Schreibt die gespeicherte Fassung wieder als Kartendatei. So kommst du an jede alte Fassung zurück, auch wenn die Datei inzwischen geändert oder verloren ist. Eine vorhandene Datei wird nicht überschrieben. |
+| `list --json`, `show KENNUNG --json` | Dasselbe als JSON, mit Prüfsumme und Zeitpunkt des Eintrags. |
+
+Tipp: Für eine Kartendatei immer `--output` nehmen und nicht die Umleitung mit `>`. Die alte PowerShell speichert bei `>` in einer Kodierung (UTF-16), die `check` ablehnt.
+
 ## Der einfache Test
 
 ```powershell

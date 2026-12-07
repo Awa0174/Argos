@@ -170,3 +170,43 @@ def aufnehmen(karte, *, profile="fixture", home=None) -> dict:
     zeile = schreiber.define(projekt["id"], "publication", titel, body, prior=reference(letzte) if letzte else None,
                              request_id=auftrag)
     return _ergebnis("versioned" if letzte else "created", ordner, profile, projekt, zeile)
+
+
+def liste(*, profile="fixture", home=None) -> dict:
+    """Alle gespeicherten Karten (neueste Fassung), nach Kennung sortiert. Liest nur und legt nichts an.
+
+    "zustand" ist "ok", "fehlt" (kein Register) oder "anderes_profil" (dort liegt ein Register der anderen Art).
+    """
+    ordner = registerordner(profile, home)
+    vorhanden = Store(ordner).existing_profile()
+    zustand = "fehlt" if vorhanden is None else "ok" if vorhanden == profile else "anderes_profil"
+    projekt = _projekt(ordner) if zustand == "ok" else None
+    return {"register": str(ordner), "profile": profile, "zustand": zustand, "liegt": vorhanden,
+            "karten": _karten(ordner, projekt) if projekt else []}
+
+
+def zeige(kennung, version=None, *, profile="fixture", home=None) -> dict:
+    """Der gespeicherte Eintrag einer Karte, neueste oder genannte Fassung. Liest nur."""
+    stand = liste(profile=profile, home=home)
+    require(stand["zustand"] != "anderes_profil",
+            f"In {stand['register']} liegt ein {_name(stand['liegt'])}, kein {_name(profile)}.", "version_conflict")
+    treffer = [zeile for zeile in stand["karten"] if zeile["body"].get("id") == kennung]
+    rat = (" Echte Karten liegen im Forschungsregister: --forschung anhängen."
+           if profile == "fixture" and home is None and str(kennung).startswith("PRO-PUB-") else "")
+    require(treffer, f"{kennung} ist im {_name(profile)} ({stand['register']}) nicht gespeichert.{rat}", "not_found")
+    zeile, neueste = treffer[0], treffer[0]["version"]
+    if version is not None and (type(version) is not int or version != neueste):
+        require(type(version) is int and 1 <= version < neueste,
+                f"Von {kennung} gibt es hier " + ("nur Fassung 1." if neueste == 1 else f"die Fassungen 1 bis {neueste}."),
+                "not_found")
+        zeile = _leser(stand["register"]).get(zeile["id"], version, "publication")
+    return {**zeile, "latest_version": neueste}
+
+
+def status(*, profile="fixture", home=None) -> dict:
+    """Kurzer Bestand für die Ökosystem-Prüfung. Liest nur und legt nichts an."""
+    stand = liste(profile=profile, home=home)
+    zahlen = [karten.zusammenfassung(zeile["body"]) for zeile in stand["karten"]]
+    return {"zustand": stand["zustand"], "register": stand["register"], "karten": len(zahlen),
+            "behauptungen": sum(zahl["claims"] for zahl in zahlen),
+            "bestaetigt": sum(zahl["verified"] for zahl in zahlen)}

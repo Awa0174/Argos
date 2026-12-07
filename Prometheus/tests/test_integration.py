@@ -14,7 +14,7 @@ from Mnemosyne.operations import verify
 from Mnemosyne.registry import Registry
 from Prometheus import integration
 from Prometheus import karte as karten
-from Prometheus.integration import aufnehmen
+from Prometheus.integration import aufnehmen, liste, status, zeige
 from Prometheus.tests.test_karte import BEISPIEL, ORDNER, echte_karte
 
 WURZEL = ORDNER.parent
@@ -151,6 +151,15 @@ class AufnehmenTest(RegisterTest):
         self.assertEqual(aufnehmen(echte_karte(), home=self.probe)["status"], "unchanged")
         self.assertEqual(aufnehmen(berichtigt, home=self.probe)["status"], "unchanged")
 
+    def test_unveraendert_heisst_zeichen_fuer_zeichen_derselbe_inhalt(self):
+        aufnehmen(echte_karte(), home=self.probe)
+        karte = echte_karte()
+        karte["claims"][0]["reported_numbers"][1]["value"] = 1250.0     # gespeichert ist 1250
+        self.abgelehnt(karte, "schon mit anderem Inhalt gespeichert", "version_conflict", home=self.probe)
+        self.assertEqual(zeige("PRO-PUB-0007", home=self.probe)["body"]["claims"][0]["reported_numbers"][1]["value"],
+                         1250)
+        self.assertEqual(self.fassungen(self.probe), {"project": 1, "publication": 1})
+
     def test_was_das_register_nicht_speichern_kann_scheitert_vor_dem_ersten_schreiben(self):
         """Zwei Sicherungen hintereinander: Die Kartenprüfung lehnt solche Karten ab. Hätte sie einmal eine Lücke,
         scheitert die Karte trotzdem, bevor Register oder Projekt entstehen."""
@@ -258,6 +267,61 @@ class AnschlussTest(RegisterTest):
         aufnehmen(self.uebung, home=self.probe)
         self.assertEqual(self.fassungen(self.probe), {"project": 2, "publication": 1})
         self.assertEqual(integration._projekt(self.probe)["title"], "Prometheus · Literatur")
+
+    def test_lesen_legt_nichts_an_und_kommt_mit_jedem_zustand_des_registers_zurecht(self):
+        leer = {"zustand": "fehlt", "register": str(self.probe), "karten": 0, "behauptungen": 0, "bestaetigt": 0}
+        self.assertEqual(status(home=self.probe), leer)
+        self.assertEqual(liste(home=self.probe)["karten"], [])
+        with self.assertRaises(ResearchError) as fehler:
+            zeige("PRO-UEB-0001", home=self.probe)
+        self.assertEqual(fehler.exception.code, "not_found")
+        self.assertFalse(self.probe.exists())
+        # Register anderer Module ohne Prometheus-Projekt: keine Karten, kein Fehler, nichts geschrieben.
+        operator = Registry(self.probe, Actor("test.operator", "operator"))
+        operator.initialize("fixture")
+        operator.project("Ein anderes Modul")
+        self.assertEqual(status(home=self.probe), leer | {"zustand": "ok"})
+        self.assertEqual(status(profile="research", home=self.probe), leer | {"zustand": "anderes_profil"})
+        with self.assertRaises(ResearchError) as fehler:
+            zeige("PRO-UEB-0001", profile="research", home=self.probe)
+        self.assertEqual(fehler.exception.code, "version_conflict")
+        self.assertEqual(self.fassungen(self.probe), {"project": 1})
+        aufnehmen(self.uebung, home=self.probe)
+        aufnehmen(echte_karte(), home=self.probe)
+        self.assertEqual(status(home=self.probe), leer | {"zustand": "ok", "karten": 2, "behauptungen": 3,
+                                                           "bestaetigt": 2})
+        self.assertEqual([zeile["body"]["id"] for zeile in liste(home=self.probe)["karten"]],
+                         ["PRO-PUB-0007", "PRO-UEB-0001"])
+
+    def test_als_karte_zaehlt_nur_was_prometheus_selbst_geschrieben_hat(self):
+        ergebnis = aufnehmen(self.uebung, home=self.probe)
+        fremd = Registry(self.probe, Actor("test.operator", "operator"))
+        for body in ({"schema": karten.SCHEMA}, {"schema": karten.SCHEMA, "id": 7}):
+            fremd.define(ergebnis["project_ref"]["id"], "publication", "Kein Eintrag von Prometheus",
+                         body | {"citation": "Fremder Eintrag", "locator": "urn:test:fremd"})
+        self.assertEqual(status(home=self.probe)["karten"], 1)
+        self.assertEqual([zeile["body"]["id"] for zeile in liste(home=self.probe)["karten"]], ["PRO-UEB-0001"])
+        self.assertEqual(aufnehmen(self.uebung, home=self.probe)["status"], "unchanged")
+
+    def test_zeige_nennt_bei_einer_echten_karte_das_forschungsregister(self):
+        aufnehmen(self.uebung)
+        with self.assertRaises(ResearchError) as fehler:
+            zeige("PRO-PUB-0001")
+        self.assertIn("Echte Karten liegen im Forschungsregister: --forschung anhängen.", str(fehler.exception))
+        for kennung, ziel in (("PRO-UEB-0002", {}), ("PRO-PUB-0001", {"home": self.probe})):
+            with self.assertRaises(ResearchError) as fehler:
+                zeige(kennung, **ziel)
+            self.assertNotIn("--forschung", str(fehler.exception))
+
+    def test_zeige_liefert_jede_fassung(self):
+        aufnehmen(self.uebung, home=self.probe)
+        aufnehmen(self.zweite_fassung(), home=self.probe)
+        neu, alt = zeige("PRO-UEB-0001", home=self.probe), zeige("PRO-UEB-0001", 1, home=self.probe)
+        self.assertEqual((neu["version"], neu["latest_version"], alt["version"], alt["latest_version"]), (2, 2, 1, 2))
+        self.assertEqual(karten.karte_aus(alt["title"], alt["body"]), self.uebung | {"locator": alt["body"]["locator"]})
+        for fassung in (0, 3, "1", True):
+            with self.assertRaises(ResearchError):
+                zeige("PRO-UEB-0001", fassung, home=self.probe)
 
     def test_prometheus_schreibt_nur_projekt_und_artikel_und_das_register_bleibt_stimmig(self):
         aufnehmen(self.uebung, home=self.probe)
