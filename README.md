@@ -47,7 +47,7 @@ Mnemosyne speichert vorab registrierte Forschungspläne, Argos-Läufe, Artefakte
 | Aegis | Prüfer: schickt eine Regel durch feste Stufen und urteilt über Käufe | läuft, im Abendlauf nur beobachtend (`AEGIS_MODUS`) |
 | Chronos | Marktphasen-Forschung, registriert seine Studien in Mnemosyne und lässt sie von Aegis prüfen | läuft mit Übungsdaten |
 | Oracle | Wirtschaftsdaten und Fed-Meldungen mit Zeitstempel | eigenständig, braucht MySQL 8.4 |
-| Prometheus | Auswertung von Fachliteratur | nur Planung in `docs/prometheus` |
+| Prometheus | Auswertung von Fachliteratur | Stufe 1: Literaturkartei im gemeinsamen Register (`python -m Prometheus demo`), Anleitung in `Prometheus/README.md` |
 
 Mnemosyne ist die Mitte: Chronos schreibt seine Studien dorthin, `python -m Mnemosyne aegis-mirror` übernimmt die Belege von Aegis ins Forschungsregister. Ob alles zusammen funktioniert, zeigt ein Befehl:
 
