@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
 from argparse import ArgumentParser
 from pathlib import Path
@@ -36,6 +37,22 @@ def _check(args):
                       "Es wurde nichts gespeichert."])
 
 
+def _profil(args):
+    return "research" if getattr(args, "forschung", False) else "fixture"
+
+
+def _demo(args):
+    from .integration import aufnehmen
+
+    return aufnehmen(karten.lade(BEISPIEL), profile="fixture", home=args.home)
+
+
+def _add(args):
+    from .integration import aufnehmen
+
+    return aufnehmen(karten.lade(args.datei), profile=_profil(args), home=args.home)
+
+
 def main(argv=None):
     for strom in (sys.stdout, sys.stderr):                  # ein altes Windows-Fenster kennt nicht jedes Zeichen
         if hasattr(strom, "reconfigure"):
@@ -46,10 +63,23 @@ def main(argv=None):
     check = befehle.add_parser("check", help="Eine Kartendatei prüfen. Öffnet kein Register und speichert nichts.")
     check.add_argument("datei", type=Path, help="die Kartendatei (JSON)")
     check.add_argument("--json", action="store_true", help="Ergebnis als JSON ausgeben")
+    demo = befehle.add_parser("demo", help="Die erfundene Übungskarte im Übungsregister speichern")
+    add = befehle.add_parser("add", help="Eine Karte prüfen und speichern")
+    add.add_argument("datei", type=Path, help="die Kartendatei (JSON)")
+    add.add_argument("--forschung", action="store_true",
+                     help="dauerhaft im Forschungsregister speichern (nur echte, geprüfte Karten)")
+    for befehl in (demo, add):
+        befehl.add_argument("--home", type=Path,
+                            help="Registerordner, zum Beispiel ein Wegwerf-Ordner zum Ausprobieren "
+                                 "(sonst MNEMOSYNE_HOME, sonst das gemeinsame Register)")
     args = parser.parse_args(argv)
     try:
-        ergebnis = {"check": _check}[args.befehl](args)
-    except (OSError, ValueError) as fehler:
+        ergebnis = {"check": _check, "demo": _demo, "add": _add}[args.befehl](args)
+    except sqlite3.Error as fehler:
+        print(f"Prometheus: Das Register lässt sich gerade nicht lesen oder schreiben ({fehler}). Läuft noch ein "
+              "anderer Befehl, der es benutzt?", file=sys.stderr)
+        return 2
+    except (OSError, ValueError) as fehler:                 # auch ResearchError von Mnemosyne ist ein ValueError
         print(f"Prometheus: {fehler}", file=sys.stderr)
         return 2
     if not isinstance(ergebnis, str):

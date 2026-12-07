@@ -3,9 +3,11 @@
 import contextlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from Prometheus.__main__ import BEISPIEL, main
 
@@ -23,6 +25,12 @@ class BefehleTest(unittest.TestCase):
         ordner = tempfile.TemporaryDirectory()
         self.addCleanup(ordner.cleanup)
         self.ordner = Path(ordner.name)
+        self.probe = self.ordner / "probe"
+        # Kein Test darf je das wirkliche gemeinsame Register berühren.
+        for stelle in (patch.dict(os.environ), patch("Mnemosyne.storage.RUNTIME", self.ordner / "daten")):
+            stelle.start()
+            self.addCleanup(stelle.stop)
+        os.environ.pop("MNEMOSYNE_HOME", None)
 
     def karte(self, **aenderungen):
         """Die Übungskarte mit Änderungen als neue Datei."""
@@ -57,6 +65,39 @@ class BefehleTest(unittest.TestCase):
         code, _, fehler = befehl("check", self.ordner / "kaputt.json")
         self.assertEqual(code, 2)
         self.assertRegex(fehler, r"kein gültiges JSON \(Zeile 1, Spalte 1[12]\)")     # je nach Python-Version
+
+    def test_demo_speichert_die_uebungskarte_einmal(self):
+        code, aus, fehler = befehl("demo", "--home", self.probe)
+        self.assertEqual((code, fehler), (0, ""))
+        erst = json.loads(aus)
+        self.assertEqual((erst["status"], erst["id"], erst["profile"]), ("created", "PRO-UEB-0001", "fixture"))
+        self.assertEqual(Path(erst["register"]), self.probe)
+        noch = json.loads(befehl("demo", "--home", self.probe)[1])
+        self.assertEqual((noch["status"], noch["publication_ref"]), ("unchanged", erst["publication_ref"]))
+        code, aus, _ = befehl("demo")                                  # ohne Ordner: das gemeinsame Übungsregister
+        self.assertEqual((code, Path(json.loads(aus)["register"])), (0, self.ordner / "daten" / "pilot"))
+
+    def test_add_speichert_und_jede_ablehnung_ist_eine_zeile_mit_rueckgabewert_zwei(self):
+        code, aus, _ = befehl("add", BEISPIEL, "--home", self.probe)
+        self.assertEqual((code, json.loads(aus)["status"]), (0, "created"))
+        code, aus, fehler = befehl("add", self.karte(year=2021), "--home", self.probe)
+        self.assertEqual((code, aus), (2, ""))
+        self.assertTrue(fehler.startswith("Prometheus: Fassung 1 von PRO-UEB-0001 ist im Übungsregister schon"), fehler)
+        code, _, fehler = befehl("add", BEISPIEL, "--forschung")
+        self.assertEqual(code, 2)
+        self.assertIn("Eine erfundene Übungskarte gehört nicht ins Forschungsregister", fehler)
+        code, _, fehler = befehl("add", self.karte(abstract="x"), "--home", self.ordner / "neu")
+        self.assertEqual(code, 2)
+        self.assertIn("Prometheus: Die Karte hat einen Fehler:", fehler)
+        self.assertFalse((self.ordner / "neu").exists())
+
+    def test_ein_gesperrtes_register_wird_verstaendlich_gemeldet(self):
+        import sqlite3
+
+        with patch("Prometheus.integration.aufnehmen", side_effect=sqlite3.OperationalError("database is locked")):
+            code, _, fehler = befehl("demo", "--home", self.probe)
+        self.assertEqual(code, 2)
+        self.assertIn("Prometheus: Das Register lässt sich gerade nicht lesen oder schreiben", fehler)
 
 
 if __name__ == "__main__":

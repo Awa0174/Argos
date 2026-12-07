@@ -89,13 +89,72 @@ Drei Regeln schützen vor Selbsttäuschung:
 - **Felder, die das Format nicht kennt, werden abgelehnt.** So landen keine Textauszüge, eigenen Testergebnisse oder Kursdaten auf einer Karte.
 - **Hinweise zur Beleglage** zeigt `check` jedes Mal neu an. Sie werden nie gespeichert.
 
+## Gefahrlos ausprobieren
+
+Alles landet in einem Wegwerf-Ordner:
+
+```powershell
+python -m Prometheus demo --home $env:TEMP\prometheus-probe
+```
+
+Die Ausgabe enthält `"status": "created"`. Beim zweiten Mal steht dort `"unchanged"`: Dieselbe Karte wird erkannt und nicht doppelt gespeichert. Wieder entfernen:
+
+```powershell
+Remove-Item -Recurse $env:TEMP\prometheus-probe
+```
+
+## Karten speichern
+
+| Befehl | Was er tut |
+|---|---|
+| `python -m Prometheus demo` | Speichert die erfundene Übungskarte im Übungsregister. Berührt nie das Forschungsregister. |
+| `python -m Prometheus add DATEI --home ORDNER` | Speichert eine Karte zur Probe in einem Wegwerf-Ordner. |
+| `python -m Prometheus add DATEI --forschung` | Speichert eine echte Karte **dauerhaft** im Forschungsregister. |
+| `python -m Prometheus add DATEI` | Nur für erfundene Übungskarten (`PRO-UEB-...`): ins gemeinsame Übungsregister. |
+
+Wo die Karten liegen: Es gibt keine zweite Datenbank. Die Kartendatei bleibt eine Datei, der gespeicherte Eintrag liegt im gemeinsamen Mnemosyne-Register, im eigenen Projekt "Prometheus · Literatur".
+
+| Register | Ordner | Wofür |
+|---|---|---|
+| Forschung | `Mnemosyne\daten\archiv` | Echte Karten, nur mit `--forschung` |
+| Übung | `Mnemosyne\daten\pilot` | Nur erfundene Übungskarten |
+| Wegwerf | beliebiger Ordner | Zum Ausprobieren mit `--home ORDNER` |
+
+**Gespeichert ist für immer.** Im Register wird nichts überschrieben und nichts gelöscht:
+
+- Dieselbe Karte noch einmal einreichen ändert nichts (`"unchanged"`).
+- Anderer Inhalt unter derselben `version` wird abgelehnt.
+- Eine Berichtigung ist eine neue Fassung: `"version": 2` und in `"change_note"` kurz sagen, was sich geändert hat. Fassung 1 bleibt lesbar. Eine Behauptung darf dabei nicht verschwinden. Ist sie überholt, bekommt sie `review_status` `rejected`.
+
+Bevor etwas geschrieben wird, greifen diese Sperren. Eine abgelehnte Karte hinterlässt nichts, auch keinen leeren Ordner:
+
+- Die Karte ist ungültig.
+- Am Ziel liegt ein Register der anderen Art (Übung statt Forschung oder umgekehrt).
+- Eine erfundene Übungskarte soll ins Forschungsregister.
+- Eine echte Karte soll ins gemeinsame Übungsregister.
+- Eine echte Karte soll ins Forschungsregister, obwohl noch keine ihrer Behauptungen von einem Menschen geprüft ist. Reine Entwürfe bleiben Dateien, die `check` prüft.
+- Derselbe Artikel (gleiche DOI oder gleicher Link) existiert schon unter einer anderen Kennung.
+
+Der Weg einer echten Karte ist deshalb: Datei schreiben, mit `check` prüfen, mit dem Artikel vergleichen und die geprüften Behauptungen auf `verified` oder `rejected` setzen, dann `add DATEI --forschung`. Wer vorher mit `--home` probiert und die Datei danach ändert, nimmt einfach einen neuen leeren Probeordner. Die `version` bleibt dabei 1: Erhöht wird sie erst, wenn die Karte schon im Forschungsregister steht.
+
+Eine neue Karte legst du an, indem du die letzte Kartendatei kopierst und die nächste freie Nummer vergibst (`PRO-PUB-0002`, dann `0003`).
+
 ## Der einfache Test
 
 ```powershell
-python -m unittest Prometheus.tests.test_karte Prometheus.tests.test_befehle
+python -m unittest Prometheus.tests.test_karte Prometheus.tests.test_befehle Prometheus.tests.test_integration
 ```
 
 Am Ende muss `OK` stehen. Die Tests laufen ohne Internet, brauchen nur ein paar Sekunden und schreiben nur in Wegwerf-Ordner.
+
+## Rückgängig machen
+
+| Was | Wie |
+|---|---|
+| Ausprobieren im Wegwerf-Ordner | Den Ordner löschen, zum Beispiel `Remove-Item -Recurse $env:TEMP\prometheus-probe` |
+| Einträge im Übungsregister | Lassen sich nicht löschen, stören aber nicht. |
+| Einträge im Forschungsregister | Lassen sich nicht löschen. Eine falsche Karte wird durch eine neue Fassung berichtigt. Deshalb immer erst `check`. |
+| Der Code | Die Dateien im Ordner `Prometheus` durch den Stand aus der Sicherung (zip) ersetzen. Der Abendlauf hängt an keiner dieser Dateien. |
 
 ## Was nicht dabei ist
 
