@@ -132,6 +132,14 @@ class OekosystemPruefenTest(unittest.TestCase):
             status, text = op.prometheus()
         self.assertEqual(status, op.FEHLER)
         self.assertIn("unvollstaendig kopiert. Es fehlt: Prometheus/karte.py.", text)
+        (self.ordner / "halb" / "Prometheus").mkdir(parents=True)
+        (self.ordner / "halb" / "Prometheus" / "__main__.py").write_text("", encoding="utf-8")
+        with patch.object(op, "WURZEL", self.ordner / "halb"):
+            self.assertEqual(op.prometheus_fehlt(), ["Prometheus/integration.py", "Prometheus/karte.py",
+                                                     "Prometheus/beispiele/uebungskarte.json"])
+            self.assertEqual(op.prometheus()[0], op.FEHLER)
+        with patch.object(op, "WURZEL", self.ordner / "leer"):
+            self.assertIn("bisher nur Planung", op.prometheus()[1])
 
     def test_ein_fehler_in_prometheus_trifft_nur_den_eigenen_schritt(self):
         """Die Dateien kommen einzeln auf den Laptop. Ist Prometheus dort unvollstaendig oder kaputt, bleibt der

@@ -63,16 +63,29 @@ def _projekt(ordner):
     return None
 
 
-def _karten(ordner, projekt):
-    """Die neueste Fassung jeder Karte des Projekts. Liest nur.
-
-    Als Karte zählt nur, was Prometheus selbst geschrieben hat: Solche Einträge sind immer geprüfte Karten.
-    """
+def _eigene(ordner, projekt):
+    """Die neueste Fassung jedes Eintrags, den Prometheus im Projekt angelegt hat. Liest nur."""
     leser = _leser(ordner)
     zeilen = _seiten(lambda **seite: leser.search(projekt["id"], kind="publication", **seite))
-    return sorted((zeile for zeile in zeilen if zeile["owner"] == ADAPTER and zeile["author"] == ADAPTER
-                   and zeile["body"].get("schema") == karten.SCHEMA),
+    return [zeile for zeile in zeilen if zeile["owner"] == ADAPTER and zeile["body"].get("schema") == karten.SCHEMA]
+
+
+def _karten(ordner, projekt):
+    """Die neueste Fassung jeder Karte des Projekts, nach Kennung sortiert. Liest nur.
+
+    Als Karte zählt nur, was Prometheus selbst geschrieben hat: Solche Einträge sind immer geprüfte Karten. Hat
+    jemand anderes eine Fassung angehängt, fehlt die Karte hier, und "aufnehmen" lehnt in diesem Register ab.
+    """
+    return sorted((zeile for zeile in _eigene(ordner, projekt) if zeile["author"] == ADAPTER),
                   key=lambda zeile: str(zeile["body"].get("id", "")))
+
+
+def _aufgeloest(pfad):
+    try:
+        return Path(pfad).resolve()
+    except RuntimeError as fehler:                           # Python 3.11 und 3.12: Verknüpfung im Kreis
+        raise ResearchError("invalid_input", f"{pfad} lässt sich nicht auflösen ({fehler}). "
+                                             "Es wurde nichts geschrieben.") from None
 
 
 def _selber_artikel(alt, neu):
@@ -103,8 +116,8 @@ def aufnehmen(karte, *, profile="fixture", home=None) -> dict:
         require(not forschung, "Eine erfundene Übungskarte gehört nicht ins Forschungsregister. "
                                "Es wurde nichts geschrieben.")
     else:
-        gemeinsam = (storage.RUNTIME / storage.HOMES["fixture"]).resolve()
-        require(forschung or (home is not None and Path(ordner).resolve() != gemeinsam),
+        gemeinsam = _aufgeloest(storage.RUNTIME / storage.HOMES["fixture"])
+        require(forschung or (home is not None and _aufgeloest(ordner) != gemeinsam),
                 "Eine echte Karte kommt nicht ins gemeinsame Übungsregister, dort liegen nur erfundene "
                 "Übungskarten. Prüfen: \"check DATEI\". Ausprobieren: \"add DATEI --home ORDNER\" (ORDNER = ein "
                 "leerer Wegwerf-Ordner). Dauerhaft speichern: \"add DATEI --forschung\". Es wurde nichts geschrieben.")
@@ -113,7 +126,7 @@ def aufnehmen(karte, *, profile="fixture", home=None) -> dict:
                 "geprüft ist (review_status \"verified\" oder \"rejected\"). Reine Entwürfe bleiben Dateien, die "
                 "\"check\" prüft. Es wurde nichts geschrieben.")
     anderes = "fixture" if forschung else "research"
-    require(Path(ordner).resolve() != (storage.RUNTIME / storage.HOMES[anderes]).resolve(),
+    require(_aufgeloest(ordner) != _aufgeloest(storage.RUNTIME / storage.HOMES[anderes]),
             f"{ordner} ist der feste Platz für das {_name(anderes)}. Für ein {_name(profile)} bitte einen anderen "
             "Ordner nennen. Es wurde nichts geschrieben.")
     vorhanden = Store(ordner).existing_profile()
@@ -127,6 +140,9 @@ def aufnehmen(karte, *, profile="fixture", home=None) -> dict:
     inhalt = canonical([titel, body])        # was Mnemosyne nicht speichern könnte, scheitert vor jedem Schreiben
     projekt = _projekt(ordner) if vorhanden else None
     stand = _karten(ordner, projekt) if projekt else []
+    require(not projekt or len(stand) == len(_eigene(ordner, projekt)),
+            "In diesem Register hat jemand anderes als Prometheus eine Karte geändert. Bitte zuerst klären, was "
+            "dort passiert ist. Es wurde nichts geschrieben.", "integrity_error")
     gleiche = [zeile for zeile in stand if zeile["body"].get("id") == kennung]
     require(len(gleiche) <= 1, f"{kennung} ist in diesem Register mehrfach vorhanden.", "integrity_error")
     letzte = gleiche[0] if gleiche else None
@@ -156,9 +172,10 @@ def aufnehmen(karte, *, profile="fixture", home=None) -> dict:
         require(not fehlen, "In einer neuen Fassung darf keine Behauptung verschwinden (es fehlt: "
                             f"{', '.join(fehlen)}). Eine überholte Behauptung bleibt stehen und bekommt "
                             "review_status \"rejected\". Es wurde nichts geschrieben.")
-    doppelt = [zeile["body"]["id"] for zeile in stand
+    doppelt = [zeile["body"] for zeile in stand
                if zeile["body"].get("id") != kennung and _selber_artikel(zeile["body"], body)]
-    require(not doppelt, f"Derselbe Artikel ({body['locator']}) ist hier schon als {', '.join(doppelt)} "
+    gleich = body["locator"] if any(alt.get("locator") == body["locator"] for alt in doppelt) else body.get("url")
+    require(not doppelt, f"Derselbe Artikel ({gleich}) ist hier schon als {', '.join(alt['id'] for alt in doppelt)} "
                          "gespeichert. Es wurde nichts geschrieben.", "version_conflict")
 
     # Die Karte wird angenommen. Erst jetzt entsteht, was noch fehlt: Register, Projekt, Eintrag.
@@ -192,7 +209,8 @@ def zeige(kennung, version=None, *, profile="fixture", home=None) -> dict:
             f"In {stand['register']} liegt ein {_name(stand['liegt'])}, kein {_name(profile)}.", "version_conflict")
     treffer = [zeile for zeile in stand["karten"] if zeile["body"].get("id") == kennung]
     rat = (" Echte Karten liegen im Forschungsregister: --forschung anhängen."
-           if profile == "fixture" and home is None and str(kennung).startswith("PRO-PUB-") else "")
+           if profile == "fixture" and str(kennung).startswith("PRO-PUB-")
+           and registerordner("research", home) != Path(stand["register"]) else "")
     require(treffer, f"{kennung} ist im {_name(profile)} ({stand['register']}) nicht gespeichert.{rat}", "not_found")
     zeile, neueste = treffer[0], treffer[0]["version"]
     if version is not None and (type(version) is not int or version != neueste):

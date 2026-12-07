@@ -2,6 +2,7 @@
 
 import ast
 import copy
+import json
 import os
 import sqlite3
 import tempfile
@@ -135,8 +136,13 @@ class AufnehmenTest(RegisterTest):
         for erst, dann, alt in ((echte_karte(), ohne_doi, "PRO-PUB-0007"), (ohne_doi, echte_karte(), "PRO-PUB-0008")):
             ordner = self.ordner / alt
             aufnehmen(erst, home=ordner)
-            self.abgelehnt(dann, f"ist hier schon als {alt} gespeichert", "version_conflict", home=ordner)
+            text = self.abgelehnt(dann, f"ist hier schon als {alt} gespeichert", "version_conflict", home=ordner)
+            self.assertIn("Derselbe Artikel (https://example.org/artikel/7)", text)       # genannt wird, was gleich ist
             self.assertEqual(self.fassungen(ordner), {"project": 1, "publication": 1})
+        # Übungskarten haben weder DOI noch Link: Zwei verschiedene gelten nie als derselbe Artikel.
+        zweite = json.loads(json.dumps(self.uebung).replace("PRO-UEB-0001", "PRO-UEB-0002"))
+        aufnehmen(self.uebung, home=self.probe)
+        self.assertEqual(aufnehmen(zweite, home=self.probe)["status"], "created")
 
     def test_eine_alte_fassung_bleibt_wiederholbar_auch_wenn_ihre_doi_inzwischen_einer_anderen_karte_gehoert(self):
         aufnehmen(echte_karte(), home=self.probe)
@@ -252,6 +258,17 @@ class SperrenTest(RegisterTest):
         self.abgelehnt(self.uebung, "ist der feste Platz für das Forschungsregister")
         self.assertEqual(list(self.ordner.iterdir()), [])
 
+    @unittest.skipIf(os.name == "nt", "Verknüpfungen brauchen unter Windows besondere Rechte")
+    def test_ein_ordner_der_sich_nicht_aufloesen_laesst_wird_verstaendlich_abgelehnt(self):
+        kreis = self.ordner / "kreis"
+        kreis.symlink_to(kreis)
+        for karte in (self.uebung, echte_karte()):
+            # Python 3.11 und 3.12 scheitern beim Auflösen (ResearchError), 3.13 erst beim Anlegen (OSError).
+            # Beides zeigt der Befehl als eine Zeile. Ein RuntimeError wäre dort ein Absturz mit Traceback.
+            with self.assertRaises((ResearchError, OSError)):
+                aufnehmen(karte, home=kreis)
+        self.assertEqual([datei.name for datei in self.ordner.iterdir()], ["kreis"])
+
     def test_ein_register_der_anderen_art_bleibt_unberuehrt(self):
         Registry(self.probe, Actor("test.operator", "operator")).initialize("research")
         self.abgelehnt(self.uebung, "liegt ein Forschungsregister, diese Karte gehört in ein Übungsregister",
@@ -310,6 +327,15 @@ class AnschlussTest(RegisterTest):
         self.assertEqual(status(home=self.probe)["karten"], 1)
         self.assertEqual([zeile["body"]["id"] for zeile in liste(home=self.probe)["karten"]], ["PRO-UEB-0001"])
         self.assertEqual(aufnehmen(self.uebung, home=self.probe)["status"], "unchanged")
+        # Hängt jemand anderes eine Fassung an eine Karte von Prometheus, zählt sie nicht mehr als geprüfte Karte,
+        # und Prometheus schreibt in dieses Register nichts mehr, statt "gespeichert" zu melden.
+        fremd.define(ergebnis["project_ref"]["id"], "publication", "Von fremder Hand geändert",
+                     zeige("PRO-UEB-0001", home=self.probe)["body"], prior=ergebnis["publication_ref"])
+        self.assertEqual(status(home=self.probe)["karten"], 0)
+        for karte in (self.uebung, self.zweite_fassung()):
+            self.abgelehnt(karte, "hat jemand anderes als Prometheus eine Karte geändert", "integrity_error",
+                           home=self.probe)
+        self.assertEqual(self.fassungen(self.probe), {"project": 1, "publication": 4})
 
     def test_zeige_nennt_bei_einer_echten_karte_das_forschungsregister(self):
         aufnehmen(self.uebung)
@@ -320,6 +346,10 @@ class AnschlussTest(RegisterTest):
             with self.assertRaises(ResearchError) as fehler:
                 zeige(kennung, **ziel)
             self.assertNotIn("--forschung", str(fehler.exception))
+        os.environ["MNEMOSYNE_HOME"] = str(self.ordner / "daten" / "pilot")     # --forschung führte in denselben Ordner
+        with self.assertRaises(ResearchError) as fehler:
+            zeige("PRO-PUB-0001")
+        self.assertNotIn("--forschung", str(fehler.exception))
 
     def test_zeige_liefert_jede_fassung(self):
         aufnehmen(self.uebung, home=self.probe)

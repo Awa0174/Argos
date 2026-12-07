@@ -83,6 +83,8 @@ class _Pruefer:
     def text_wert(self, wert, wo, kurz, lang):
         if not isinstance(wert, str):
             self.fehler(wo, "muss Text in Anführungszeichen sein.")
+        elif any(0xD800 <= ord(zeichen) <= 0xDFFF for zeichen in wert):
+            self.fehler(wo, "hier steht das unvollständige Sonderzeichen.")
         elif wert != wert.strip() or any(map(_unsauber, wert)):
             self.fehler(wo, "bitte ohne Leerzeichen am Anfang oder Ende und ohne Zeilenumbruch schreiben.")
         elif not kurz <= len(wert) <= lang:
@@ -192,7 +194,8 @@ def _pruefe_quelle(p, karte, kennung):
     doi = karte.get("doi")
     if "doi" in karte and not (isinstance(doi, str) and _DOI.fullmatch(doi) and doi == doi.lower()):
         p.fehler("doi", "bitte nur die DOI selbst und klein geschrieben, zum Beispiel 10.3905/jpm.2014.40.5.094 "
-                        "(ohne https://doi.org/ und ohne doi: davor).")
+                        "(ohne https://doi.org/ und ohne doi: davor), ohne Leerzeichen, Umlaute oder unsichtbare "
+                        "Zeichen. Nach dem Kopieren aus einem PDF hilft es, die DOI von Hand abzutippen.")
         doi = None
     url = karte.get("url")
     if "url" in karte:
@@ -207,7 +210,7 @@ def _pruefe_quelle(p, karte, kennung):
             p.fehler("url", "muss ein Link mit https:// sein, ohne Benutzername, Passwort oder Portnummer, ohne "
                             "Leerzeichen, Umlaute oder andere Sonderzeichen und höchstens 500 Zeichen lang.")
             url = None
-        elif teile.hostname in ("doi.org", "dx.doi.org"):
+        elif teile.hostname.rstrip(".").removeprefix("www.") in ("doi.org", "dx.doi.org"):
             p.fehler("url", "ist ein DOI-Link. Die DOI gehört ohne https://doi.org/ ins Feld doi.")
             url = None
     if kennung is None:
@@ -372,7 +375,7 @@ def _keine_sonderzahl(name):
 
 
 def _ganze_zahl(text):
-    if len(text) > 300:
+    if len(text.lstrip("-")) > 300:
         raise ValueError("Eine Zahl in der Datei hat mehr als 300 Stellen. Das ist sicher ein Tippfehler.")
     return int(text)
 

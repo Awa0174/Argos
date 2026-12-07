@@ -94,13 +94,13 @@ def oracle():
 
 
 def prometheus_vorhanden():
-    """Prometheus zaehlt erst mit, wenn der Teil da ist, der mit dem Register spricht (Dateien kommen einzeln)."""
-    return (WURZEL / "Prometheus" / "integration.py").is_file()
+    """Prometheus zaehlt mit, sobald Code da ist (Dateien kommen einzeln). Ob er vollstaendig ist: prometheus_fehlt."""
+    return any((WURZEL / "Prometheus" / teil).is_file() for teil in ("integration.py", "__main__.py"))
 
 
 def prometheus_fehlt():
     """Teile, ohne die Prometheus nicht laeuft. Nicht leer heisst: Der Ordner wurde nur halb kopiert."""
-    return [f"Prometheus/{teil}" for teil in ("karte.py", "__main__.py", "beispiele/uebungskarte.json")
+    return [f"Prometheus/{teil}" for teil in ("integration.py", "karte.py", "__main__.py", "beispiele/uebungskarte.json")
             if not (WURZEL / "Prometheus" / teil).is_file()]
 
 

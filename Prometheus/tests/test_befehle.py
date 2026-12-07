@@ -93,7 +93,8 @@ class BefehleTest(unittest.TestCase):
 
     def test_abgekuerzte_schalter_gibt_es_nicht(self):
         """Sonst schriebe "add DATEI --f" dauerhaft ins Forschungsregister."""
-        for argumente in (("add", BEISPIEL, "--f"), ("check", BEISPIEL, "--j"), ("list", "--forsch")):
+        for argumente in (("add", BEISPIEL, "--f"), ("check", BEISPIEL, "--j"), ("list", "--forsch"),
+                          ("show", "PRO-UEB-0001", "--forsch"), ("demo", "--ho", self.probe)):
             with self.assertRaises(SystemExit) as ende, contextlib.redirect_stderr(io.StringIO()):
                 main([str(argument) for argument in argumente])
             self.assertEqual(ende.exception.code, 2)
@@ -112,6 +113,13 @@ class BefehleTest(unittest.TestCase):
         self.assertEqual(json.loads(text)["title"], titel)
         self.assertEqual(json.loads(befehl("check", self.karte(title=titel), "--json")[1])["title"], titel)
         self.assertIn(titel, befehl("check", self.karte(title=titel), "--json")[1])       # UTF-8 bleibt lesbar
+        self.assertEqual(befehl("add", self.karte(title=titel), "--home", self.probe)[0], 0)
+        roh = io.BytesIO()
+        fenster = io.TextIOWrapper(roh, encoding="cp1252")
+        with contextlib.redirect_stdout(fenster):
+            self.assertEqual(main(["show", "PRO-UEB-0001", "--karte", "--home", str(self.probe)]), 0)
+            fenster.flush()
+        self.assertEqual(json.loads(roh.getvalue().decode("cp1252"))["title"], titel)
 
     def test_ein_gesperrtes_register_wird_verstaendlich_gemeldet(self):
         import sqlite3

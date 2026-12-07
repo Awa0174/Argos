@@ -137,11 +137,14 @@ class KarteTest(unittest.TestCase):
                 ziel = ziel[schritt]
             ziel[name] = wert
             self.assertIn(name, self.fehler(karte), (name, wert))
+        karte = echte_karte()
+        karte["id"] = "PRO-PUB-٠٠٠٧"
+        self.assertIn("id: muss PRO-PUB-", self.fehler(karte))
         for name in ("title", "citation"):
             karte = echte_karte()
             karte[name] = "Ein halbes \ud83d Zeichen"
             self.assertIn("Karte: enthält ein unvollständiges Sonderzeichen", self.fehler(karte), name)
-            self.assertIn(f"{name}: bitte ohne Leerzeichen am Anfang", self.fehler(karte), name)
+            self.assertIn(f"{name}: hier steht das unvollständige Sonderzeichen.", self.fehler(karte), name)
         karte = echte_karte()
         karte["version"] = 1000
         self.assertIn("version: muss eine ganze Zahl von 1 bis 999 sein", self.fehler(karte))
@@ -229,7 +232,8 @@ class KarteTest(unittest.TestCase):
         self.assertEqual(karten.pruefe(karte), [])
         karte["doi"] = "10.1002/(sici)1096-9934(199906)19:4<377::aid-fut1>3.0.co;2-x"     # ältere DOI mit < und >
         self.assertEqual(karten.pruefe(karte), [])
-        for url in ("https://doi.org/10.1234/test.2019.7", "https://dx.doi.org/10.1234/test.2019.7"):
+        for url in ("https://doi.org/10.1234/test.2019.7", "https://dx.doi.org/10.1234/test.2019.7",
+                    "https://www.doi.org/10.1234/test.2019.7", "https://DOI.ORG./10.1234/test.2019.7"):
             karte = echte_karte()
             karte["url"] = url
             self.assertIn("url: ist ein DOI-Link. Die DOI gehört ohne https://doi.org/ ins Feld doi.",
@@ -340,6 +344,9 @@ class LadeTest(unittest.TestCase):
         self.assertIn("keine erlaubte Zahl", self.meldung(b'{"value": NaN}'))
         self.assertIn("größer als 64 KB", self.meldung(b'{"citation": "' + b"x" * 70000 + b'"}'))
         self.assertIn("mehr als 300 Stellen", self.meldung(b'{"value": 1' + b"0" * 400 + b"}"))
+        self.assertIn("mehr als 300 Stellen", self.meldung(b'{"value": -' + b"9" * 301 + b"}"))
+        self.datei.write_bytes(b'{"value": -' + b"9" * 300 + b"}")       # das Minus zählt nicht als Stelle
+        self.assertEqual(karten.lade(self.datei)["value"], -int("9" * 300))
 
     def assert_fehlt(self):
         with self.assertRaises(ValueError) as fehler:
