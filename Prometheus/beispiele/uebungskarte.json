@@ -1,0 +1,45 @@
+{
+  "schema": "prometheus-karte-v1",
+  "contract_version": 1,
+  "record_type": "publication",
+  "id": "PRO-UEB-0001",
+  "version": 1,
+  "synthetic": true,
+  "title": "Ein erfundener Artikel zum Üben",
+  "citation": "Muster, A. und Beispiel, B. (2020): Ein erfundener Artikel zum Üben. Erfundene Zeitschrift für Übungszwecke 1(1), 1-20.",
+  "authors": ["A. Muster", "B. Beispiel"],
+  "year": 2020,
+  "edition": "working_paper",
+  "peer_review": "unknown",
+  "extraction": {"method": "manual", "by": "Argos Uebung", "at": "2026-12-07", "basis": "full_text"},
+  "claims": [
+    {
+      "id": "PRO-UEB-0001-C01",
+      "statement": "Die erfundene Regel X brachte im Zeitraum der Autoren mehr Ertrag als Kaufen und Halten.",
+      "claim_type": "empirical",
+      "source_locations": [{"page_label": "12", "table": "3"}],
+      "reported_numbers": [{"name": "Mehrertrag pro Jahr", "value": 2.5, "unit": "Prozentpunkte"}],
+      "evidence": {
+        "sample": {"start": "1990", "end": "2015"},
+        "costs": "gross",
+        "replication": "not_searched",
+        "data_availability": "free"
+      },
+      "review_status": "verified",
+      "review": {"by": "Argos Pruefung", "at": "2026-12-07", "note": "Erfundenes Beispiel: Seite und Tabelle stimmen mit dem erfundenen Artikel überein."}
+    },
+    {
+      "id": "PRO-UEB-0001-C02",
+      "statement": "Der Vorteil der erfundenen Regel X bleibt auch nach Handelskosten bestehen.",
+      "claim_type": "empirical",
+      "source_locations": [{"section": "5 Robustheit"}],
+      "evidence": {
+        "sample": "not_reported",
+        "costs": "not_reported",
+        "replication": "none_found",
+        "data_availability": "unknown"
+      },
+      "review_status": "draft"
+    }
+  ]
+}

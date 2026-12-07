@@ -24,8 +24,11 @@ class OekosystemPruefenTest(unittest.TestCase):
         status = {name: s for name, s, _ in zeilen}
         self.assertEqual([name for name, s in status.items() if s == op.FEHLER], [], op.als_text(zeilen))
         for name in ("Abendlauf", "Probelauf Aegis", "Probelauf Mnemosyne", "Probelauf Chronos",
-                     "Probelauf Aegis-Spiegel", "Probelauf gemeinsames Register"):
+                     "Probelauf Aegis-Spiegel", "Probelauf Prometheus", "Probelauf gemeinsames Register"):
             self.assertEqual(status[name], op.OK, name)
+        gesamt = {name: text for name, _, text in zeilen}["Probelauf gemeinsames Register"]
+        self.assertIn("4 Projekte (Mnemosyne, Chronos, Aegis, Prometheus)", gesamt)
+        self.assertEqual(status["Prometheus"], op.HINWEIS)
         # Ohne vorhandene Register gibt es Hinweise statt Fehler, und der Befehl legt dort nichts an.
         self.assertEqual(status["Mnemosyne Forschungsregister"], op.HINWEIS)
         self.assertEqual(status["Aegis"], op.HINWEIS)
@@ -51,6 +54,9 @@ class OekosystemPruefenTest(unittest.TestCase):
         with patch.dict(os.environ, {"AEGIS_REGISTRY": str(self.ordner / "aegis" / "fixture.sqlite3")}):
             zeilen = {name: (s, text) for name, s, text in op.pruefe(schnell=True)}
         self.assertEqual(zeilen["Mnemosyne Uebungsregister"][0], op.OK)
+        # Das Register gibt es, Prometheus hat dort aber noch nichts abgelegt: ein Hinweis, kein Fehler.
+        self.assertEqual(zeilen["Prometheus"][0], op.HINWEIS)
+        self.assertIn("noch keine Literaturkarte gespeichert", zeilen["Prometheus"][1])
         self.assertEqual(zeilen["Aegis"][0], op.HINWEIS)
         self.assertIn("An der Stelle des Forschungsregisters liegt aber ein Uebungsregister", zeilen["Aegis"][1])
         # Dasselbe Uebungsregister steht (durch MNEMOSYNE_HOME) auch an der Stelle des Forschungsregisters:
@@ -99,6 +105,60 @@ class OekosystemPruefenTest(unittest.TestCase):
             status, text = {name: (s, t) for name, s, t in op.pruefe(schnell=True)}["Aegis"]
         self.assertEqual((status, text), (op.OK, "Aegis-Register: noch keine Belege, also nichts zu spiegeln."))
         self.assertFalse((self.ordner / "nichts").exists())
+
+    def test_prometheus_bestand_zaehlt_die_karten_und_legt_nichts_an(self):
+        from Mnemosyne.core import Actor
+        from Mnemosyne.registry import Registry
+        from Prometheus.__main__ import BEISPIEL
+        from Prometheus.integration import aufnehmen
+        from Prometheus.karte import lade
+
+        self.assertEqual(op.prometheus()[0], op.HINWEIS)             # kein Register
+        self.assertEqual(list(self.ordner.iterdir()), [])
+        register = self.ordner / "register"
+        Registry(register, Actor("test.operator", "operator")).initialize("fixture")
+        vorher = (register / "research.sqlite").read_bytes()
+        self.assertEqual(op.prometheus()[0], op.HINWEIS)             # Register ohne Prometheus-Projekt
+        self.assertEqual((register / "research.sqlite").read_bytes(), vorher)
+        aufnehmen(lade(BEISPIEL))                                    # MNEMOSYNE_HOME: das Uebungsregister im Wegwerf-Ordner
+        status, text = op.prometheus()
+        self.assertEqual(status, op.OK, text)
+        self.assertEqual(text, "Prometheus: Uebungsregister: 1 Literaturkarte mit 2 Behauptungen, davon 1 bestaetigt.")
+        with patch.object(op, "prometheus_vorhanden", return_value=False):
+            self.assertIn("bisher nur Planung", op.prometheus()[1])
+        # Ein halb kopierter Ordner wird einmal und auf Deutsch gemeldet, der Probelauf dann ausgelassen.
+        self.assertEqual(op.prometheus_fehlt(), [])
+        with patch.object(op, "prometheus_fehlt", return_value=["Prometheus/karte.py"]):
+            status, text = op.prometheus()
+        self.assertEqual(status, op.FEHLER)
+        self.assertIn("unvollstaendig kopiert. Es fehlt: Prometheus/karte.py.", text)
+        (self.ordner / "halb" / "Prometheus").mkdir(parents=True)
+        (self.ordner / "halb" / "Prometheus" / "__main__.py").write_text("", encoding="utf-8")
+        with patch.object(op, "WURZEL", self.ordner / "halb"):
+            self.assertEqual(op.prometheus_fehlt(), ["Prometheus/integration.py", "Prometheus/karte.py",
+                                                     "Prometheus/beispiele/uebungskarte.json"])
+            self.assertEqual(op.prometheus()[0], op.FEHLER)
+        with patch.object(op, "WURZEL", self.ordner / "leer"):
+            self.assertIn("bisher nur Planung", op.prometheus()[1])
+
+    def test_ein_fehler_in_prometheus_trifft_nur_den_eigenen_schritt(self):
+        """Die Dateien kommen einzeln auf den Laptop. Ist Prometheus dort unvollstaendig oder kaputt, bleibt der
+        Rest der Pruefung gruen und zaehlt wie frueher drei Projekte."""
+        with patch("Prometheus.integration.aufnehmen", side_effect=RuntimeError("kaputt")):
+            zeilen = {name: (s, text) for name, s, text in op.probelauf()}
+        self.assertEqual(zeilen["Probelauf Prometheus"], (op.FEHLER, "RuntimeError: kaputt"))
+        self.assertEqual(zeilen["Probelauf gemeinsames Register"][0], op.OK)
+        self.assertIn("3 Projekte (Mnemosyne, Chronos, Aegis)", zeilen["Probelauf gemeinsames Register"][1])
+        for name in ("Probelauf Aegis", "Probelauf Mnemosyne", "Probelauf Chronos", "Probelauf Aegis-Spiegel"):
+            self.assertEqual(zeilen[name][0], op.OK, name)
+        # Scheitert Prometheus erst, nachdem sein Projekt im Register steht, bleibt das Register trotzdem gruen.
+        with patch("Prometheus.integration.status", side_effect=RuntimeError("spaet kaputt")):
+            zeilen = {name: (s, text) for name, s, text in op.probelauf()}
+        self.assertEqual(zeilen["Probelauf Prometheus"], (op.FEHLER, "RuntimeError: spaet kaputt"))
+        self.assertEqual(zeilen["Probelauf gemeinsames Register"][0], op.OK, zeilen["Probelauf gemeinsames Register"])
+        self.assertIn("4 Projekte (Mnemosyne, Chronos, Aegis, Prometheus)", zeilen["Probelauf gemeinsames Register"][1])
+        with patch.object(op, "prometheus_fehlt", return_value=["Prometheus/karte.py"]):
+            self.assertNotIn("Probelauf Prometheus", [name for name, _, _ in op.probelauf()])
 
 
 if __name__ == "__main__":

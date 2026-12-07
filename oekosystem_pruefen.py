@@ -7,8 +7,9 @@ Geprueft wird in zwei Teilen:
   1. Bestand: Wie steht der Abendlauf zu Aegis? Gibt es die Register, sind sie in sich stimmig, und sind alle
      Aegis-Belege im gemeinsamen Mnemosyne-Register angekommen?
   2. Probelauf mit Uebungsdaten in einem Wegwerf-Ordner: Aegis prueft eine Uebungsregel, Mnemosyne speichert einen
-     Uebungslauf, Chronos registriert eine Uebungsstudie im selben Register, und die Aegis-Belege werden dorthin
-     gespiegelt. So sieht man, dass die Module wirklich aufeinander aufbauen.
+     Uebungslauf, Chronos registriert eine Uebungsstudie im selben Register, die Aegis-Belege werden dorthin
+     gespiegelt, und Prometheus legt dort eine Uebungs-Literaturkarte ab. So sieht man, dass die Module wirklich
+     aufeinander aufbauen.
 
 Der Befehl liest nur. Er sendet keine Order, fragt keinen Broker und veraendert keinen Eintrag in einem vorhandenen
 Register (neben einer Registerdatei koennen dabei zwei leere Hilfsdateien der Datenbank entstehen, -shm und -wal).
@@ -92,8 +93,36 @@ def oracle():
                      "Eigener Test: python -m unittest discover -s Oracle/tests")
 
 
+def prometheus_vorhanden():
+    """Prometheus zaehlt mit, sobald Code da ist (Dateien kommen einzeln). Ob er vollstaendig ist: prometheus_fehlt."""
+    return any((WURZEL / "Prometheus" / teil).is_file() for teil in ("integration.py", "__main__.py"))
+
+
+def prometheus_fehlt():
+    """Teile, ohne die Prometheus nicht laeuft. Nicht leer heisst: Der Ordner wurde nur halb kopiert."""
+    return [f"Prometheus/{teil}" for teil in ("integration.py", "karte.py", "__main__.py", "beispiele/uebungskarte.json")
+            if not (WURZEL / "Prometheus" / teil).is_file()]
+
+
 def prometheus():
-    return HINWEIS, "Prometheus ist bisher nur Planung (docs/prometheus), noch kein Code."
+    if not prometheus_vorhanden():
+        return HINWEIS, "Prometheus ist bisher nur Planung (docs/prometheus), noch kein Code."
+    if prometheus_fehlt():
+        return FEHLER, ("Prometheus ist unvollstaendig kopiert. Es fehlt: " + ", ".join(prometheus_fehlt())
+                        + ". Bitte den ganzen Ordner Prometheus noch einmal kopieren.")
+    from Prometheus.integration import status
+
+    teile = []
+    for profil, name in PROFILE.items():
+        stand = status(profile=profil)
+        if stand["zustand"] == "ok" and stand["karten"]:
+            karten = "1 Literaturkarte" if stand["karten"] == 1 else f"{stand['karten']} Literaturkarten"
+            teile.append(f"{name}: {karten} mit {stand['behauptungen']} Behauptungen, "
+                         f"davon {stand['bestaetigt']} bestaetigt")
+    if not teile:
+        return HINWEIS, ("Prometheus: noch keine Literaturkarte gespeichert. Gefahrlos ausprobieren: "
+                         "python -m Prometheus demo --home $env:TEMP\\prometheus-probe")
+    return OK, "Prometheus: " + "; ".join(teile) + "."
 
 
 def probelauf():
@@ -147,19 +176,38 @@ def probelauf():
             return (OK if stand["added"] == stand["records"] > 0 else FEHLER,
                     f"{stand['added']} Aegis-Belege ins gemeinsame Register uebernommen.")
 
+        def prometheus_karte():
+            from Prometheus.__main__ import BEISPIEL             # erst hier geladen: Ein Fehler in Prometheus
+            from Prometheus.integration import aufnehmen, status  # trifft nur diesen einen Schritt.
+            from Prometheus.karte import lade
+
+            erst = aufnehmen(lade(BEISPIEL), home=register)
+            noch = aufnehmen(lade(BEISPIEL), home=register)
+            stand = status(home=register)
+            gut = (erst["status"], noch["status"], stand["karten"]) == ("created", "unchanged", 1)
+            return (OK if gut else FEHLER,
+                    f"Uebungs-Literaturkarte im selben Register gespeichert ({stand['behauptungen']} Behauptungen) "
+                    "und beim zweiten Mal als unveraendert erkannt.")
+
         def gesamt():
             operator = Registry(register, Actor("oekosystem.pruefung", "operator"))
             bericht = verify(operator)
-            projekte = len(operator.search(kind="project"))
-            gut = bericht.get("ok") and projekte == 3
+            titel = [zeile["title"] for zeile in operator.search(kind="project")]
+            projekte = len(titel)
+            module = ["Mnemosyne", "Chronos", "Aegis"]
+            if any(name.startswith("Prometheus") for name in titel):   # zaehlt, was wirklich im Register steht
+                module.append("Prometheus")
+            gut = bericht.get("ok") and projekte == len(module)
             return (OK if gut else FEHLER,
-                    f"Ein Register, {projekte} Projekte (Mnemosyne, Chronos, Aegis), {bericht['versions']} Eintraege, "
+                    f"Ein Register, {projekte} Projekte ({', '.join(module)}), {bericht['versions']} Eintraege, "
                     f"{'in sich stimmig' if bericht.get('ok') else 'NICHT stimmig'}.")
 
         schritt("Probelauf Aegis", aegis)
         schritt("Probelauf Mnemosyne", mnemosyne)
         schritt("Probelauf Chronos", chronos_studie)
         schritt("Probelauf Aegis-Spiegel", spiegel)
+        if prometheus_vorhanden() and not prometheus_fehlt():      # halb kopiert: steht schon im Bestand
+            schritt("Probelauf Prometheus", prometheus_karte)
         schritt("Probelauf gemeinsames Register", gesamt)
     return zeilen
 

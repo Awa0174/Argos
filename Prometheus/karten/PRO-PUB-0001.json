@@ -1,0 +1,60 @@
+{
+  "schema": "prometheus-karte-v1",
+  "contract_version": 1,
+  "record_type": "publication",
+  "id": "PRO-PUB-0001",
+  "version": 1,
+  "synthetic": false,
+  "title": "The Deflated Sharpe Ratio: Correcting for Selection Bias, Backtest Overfitting, and Non-Normality",
+  "citation": "Bailey, D. H. und López de Prado, M. (2014): The Deflated Sharpe Ratio: Correcting for Selection Bias, Backtest Overfitting, and Non-Normality. The Journal of Portfolio Management 40(5), ab Seite 94.",
+  "authors": ["David H. Bailey", "Marcos López de Prado"],
+  "year": 2014,
+  "edition": "journal_article",
+  "peer_review": "unknown",
+  "doi": "10.3905/jpm.2014.40.5.094",
+  "url": "https://davidhbailey.com/dhbpapers/deflated-sharpe.pdf",
+  "extraction": {"method": "assistant_suggestion", "by": "Assistent", "at": "2026-12-07", "basis": "secondary_source"},
+  "claims": [
+    {
+      "id": "PRO-PUB-0001-C01",
+      "statement": "Die Deflated Sharpe Ratio vergleicht die gemessene Sharpe Ratio mit einer Schwelle, die mit der Zahl der unabhängigen Versuche und mit der Streuung ihrer Sharpe-Schätzer steigt.",
+      "claim_type": "methodological",
+      "source_locations": [
+        {"equation": "2", "note": "Die Lesart der Klammerung in Gleichung 2 ist laut docs/prometheus/replication-specification.md noch nicht geklärt."}
+      ],
+      "evidence": {
+        "sample": "not_applicable",
+        "costs": "not_applicable",
+        "replication": "not_searched",
+        "data_availability": "not_applicable"
+      },
+      "review_status": "draft"
+    },
+    {
+      "id": "PRO-PUB-0001-C02",
+      "statement": "Im Zahlenbeispiel der Autoren führt eine annualisierte Sharpe Ratio von 2,5 nach 100 unabhängigen Versuchen zu einer Deflated Sharpe Ratio von etwa 0,9004 und bleibt damit unter der Vergleichsgrenze von 0,95.",
+      "claim_type": "methodological",
+      "source_locations": [
+        {"section": "A Numerical Example", "equation": "2", "note": "Seitenzahlen fehlen bewusst: Zeitschrift und Autorenfassung sind verschieden gezählt."}
+      ],
+      "reported_numbers": [
+        {"name": "Ausgewählte annualisierte Sharpe Ratio", "value": 2.5, "unit": "dimensionless"},
+        {"name": "Varianz der annualisierten Sharpe-Schätzer über die Versuche", "value": 0.5, "unit": "dimensionless"},
+        {"name": "Unabhängige Versuche N", "value": 100, "unit": "Versuche"},
+        {"name": "Beobachtungen T", "value": 1250, "unit": "Beobachtungen"},
+        {"name": "Schiefe", "value": -3, "unit": "dimensionless"},
+        {"name": "Kurtosis ohne Abzug von 3", "value": 10, "unit": "dimensionless"},
+        {"name": "Schwelle der Autoren auf Tagesbasis, gerundet", "value": 0.1132, "unit": "dimensionless"},
+        {"name": "Deflated Sharpe Ratio der Autoren, gerundet", "value": 0.9004, "unit": "dimensionless"},
+        {"name": "Vergleichsgrenze", "value": 0.95, "unit": "dimensionless"}
+      ],
+      "evidence": {
+        "sample": "not_applicable",
+        "costs": "not_applicable",
+        "replication": "not_searched",
+        "data_availability": "not_applicable"
+      },
+      "review_status": "draft"
+    }
+  ]
+}

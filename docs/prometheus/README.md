@@ -1,5 +1,7 @@
 # Prometheus · Phase 0
 
+> **Stand 7. Dezember 2026: Stufe 1 ist gebaut.** Sie ist bewusst viel kleiner als der Plan auf dieser Seite: eine Literaturkartei, die Karten zu Fachartikeln prüft und im gemeinsamen Mnemosyne-Register ablegt. Kein Internetabruf, keine PDFs, keine Nachrechnung, keine Prüfung durch Aegis. Anleitung: [`Prometheus/README.md`](../../Prometheus/README.md). Von den offenen Entscheidungen ist damit nur D-01 berührt, und nur vorläufig: Behauptungen stehen vorerst auf der Karte des Artikels. Alle anderen Entscheidungen bleiben offen. Der Plan hier bleibt das Fernziel, jede weitere Stufe bekommt einen eigenen Entwurf.
+
 Stand 1. Dezember 2026. Der Entwicklungsauftrag sieht zuerst eine Architekturprüfung und einen vollständigen Integrationsplan vor. **Bestätigt** bezeichnet direkt überprüfte Befunde. **Vorschlag** bezeichnet einen Entwurf für den Review. **Annahme** braucht einen Nachweis und **offen** erfordert eine Entscheidung oder Prüfung vor dem betreffenden Meilenstein.
 
 | Bereich | Dokumente |
