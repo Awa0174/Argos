@@ -89,3 +89,6 @@ nischen/cache/
 *.sqlite3-wal
 *.sqlite3-shm
 *.mnbackup
+
+# Kursbruecke: Entwicklungsdateien mit echten Kursen bleiben auf dem Laptop
+kursbruecke/ausgabe/
