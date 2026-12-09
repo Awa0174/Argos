@@ -145,3 +145,104 @@ def test_verzeichnis_bleibt_unveraendert(tmp_path):
     vorher = (tmp_path / archiv.VERZEICHNIS).read_bytes()
     lesen.bis_zur_grenze(json.loads(vorher.splitlines()[0]), ordner=tmp_path)
     assert (tmp_path / archiv.VERZEICHNIS).read_bytes() == vorher
+
+
+# --- Teil 2: Entwicklungsdateien bauen ------------------------------------------------------------------------
+
+from kursbruecke import bauen  # noqa: E402
+
+
+def _gebaut(tmp_path, inhalt=None):
+    eintrag = _abruf(tmp_path / "roh", inhalt)
+    gelesen = lesen.bis_zur_grenze(eintrag, ordner=tmp_path / "roh")
+    return gelesen, bauen.erstellen(gelesen, tmp_path / "aus", uebung.NAME, uebung.HERKUNFT, demo=True)
+
+
+def test_bereinigung_rechnet_nur_aus_schluss_und_dividende():
+    T = lesen.Tag
+    tage = [T(dt.date(2020, 1, 2), 100, 101, 99, 100, 0), T(dt.date(2020, 1, 3), 98, 99, 97, 98, 2),
+            T(dt.date(2020, 1, 6), 99, 100, 98, 99, 0)]
+    kurse = bauen.bereinigen(tage)
+    assert kurse[2] == (99, 100, 98, 99) and kurse[1] == (98, 99, 97, 98)
+    assert kurse[0] == pytest.approx((98, 98.98, 97.02, 98))             # Faktor 1 - 2/100
+
+
+def test_bereinigung_lehnt_zu_grosse_dividende_ab():
+    T = lesen.Tag
+    tage = [T(dt.date(2020, 1, 2), 1, 1, 1, 1, 0), T(dt.date(2020, 1, 3), 1, 1, 1, 1, 1.5)]
+    with pytest.raises(BrueckenFehler, match="Dividende"):
+        bauen.bereinigen(tage)
+
+
+def test_gebaute_dateien_lesen_chronos_und_aegis(tmp_path):
+    gelesen, ergebnis = _gebaut(tmp_path)
+    daten = bauen.mit_chronos_lesen(ergebnis.dateien["chronos"])
+    assert daten.data_mode == "pit_development" and daten.instrument_id == uebung.NAME
+    assert daten.price_basis == "selbst dividendenbereinigt bis 2021-12-31"
+    assert daten.calendar_version == "nyse-16uhr-v1"
+    assert "naeherung" in daten.manifest.availability_basis
+    assert daten.manifest.source_fingerprint == gelesen.eintrag["sha256"]
+    assert all(b.available_at == s.closes_at for b, s in zip(daten.bars, daten.sessions))
+    assert daten.sessions[-1].session_id == "2021-12-31"
+    assert ergebnis.handelstage == len(gelesen.tage) == len(daten.bars)
+
+
+def test_schluss_immer_16_uhr_new_york_auch_an_kurzen_tagen_und_bei_sommerzeit(tmp_path):
+    _, ergebnis = _gebaut(tmp_path)
+    sitzungen = {s.session_id: s for s in bauen.mit_chronos_lesen(ergebnis.dateien["chronos"]).sessions}
+    assert sitzungen["2021-11-26"].closes_at.isoformat() == "2021-11-26T21:00:00+00:00"   # verkuerzter Tag, Winter
+    assert sitzungen["2021-07-02"].closes_at.isoformat() == "2021-07-02T20:00:00+00:00"   # Sommerzeit
+    assert sitzungen["2021-07-02"].opens_at.isoformat() == "2021-07-02T13:30:00+00:00"
+
+
+def test_kalenderabgleich_findet_fehlenden_und_zusaetzlichen_tag(tmp_path):
+    zeilen = uebung.kurstabelle().decode().splitlines(keepends=True)
+    fehlt = zeilen.pop(100).split(",")[0]
+    with pytest.raises(BrueckenFehler, match=f"fehlen 1 Handelstage: {fehlt}"):
+        _gebaut(tmp_path / "a", "".join(zeilen).encode())
+    zeilen = uebung.kurstabelle().decode().splitlines(keepends=True)
+    samstag = zeilen[1].replace("2012-01-03", "2012-01-01", 1)          # Neujahr, ein Sonntag
+    with pytest.raises(BrueckenFehler, match="geschlossen war: 2012-01-01"):
+        _gebaut(tmp_path / "b", "".join([zeilen[0], samstag] + zeilen[1:]).encode())
+
+
+def test_bericht_enthaelt_keine_kurse(tmp_path):
+    gelesen, ergebnis = _gebaut(tmp_path)
+    text = ergebnis.dateien["bericht"].read_text(encoding="utf-8")
+    kurse = bauen.bereinigen(gelesen.tage)
+    for tag, bereinigt in list(zip(gelesen.tage, kurse))[::97]:
+        for wert in (tag.open, tag.close, tag.high, tag.low, *bereinigt):
+            assert f"{wert:.2f}" not in text and repr(wert) not in text
+    assert "keine Kurse" in text and gelesen.eintrag["sha256"] in text
+    for art in ("chronos", "aegis", "kalender"):
+        assert ergebnis.pruefsummen[art] in text
+
+
+def test_bau_ist_wiederholbar_und_byte_gleich(tmp_path):
+    _, erst = _gebaut(tmp_path)
+    gelesen = lesen.bis_zur_grenze(lesen.abruf_waehlen(uebung.NAME, lesen.STICHTAG, uebung.HERKUNFT,
+                                                      tmp_path / "roh"), ordner=tmp_path / "roh")
+    noch = bauen.erstellen(gelesen, tmp_path / "aus", uebung.NAME, uebung.HERKUNFT, demo=True)
+    assert erst.pruefsummen == noch.pruefsummen
+
+
+def test_uebung_heisst_nie_spy_und_landet_nie_in_der_ausgabe(tmp_path):
+    eintrag = _abruf(tmp_path / "roh")
+    gelesen = lesen.bis_zur_grenze(eintrag, ordner=tmp_path / "roh")
+    with pytest.raises(BrueckenFehler, match="nie SPY"):
+        bauen.erstellen(gelesen, tmp_path / "aus", "SPY", uebung.HERKUNFT, demo=True)
+    with pytest.raises(BrueckenFehler, match="nie SPY"):
+        bauen.erstellen(gelesen, bauen.AUSGABE, uebung.NAME, uebung.HERKUNFT, demo=True)
+    with pytest.raises(BrueckenFehler, match="erfundenen"):
+        bauen.erstellen(gelesen, tmp_path / "aus", uebung.NAME, uebung.HERKUNFT, demo=False)
+    _, ergebnis = _gebaut(tmp_path / "x")
+    assert all("SPY" not in p.name and "demo" in p.name for p in ergebnis.dateien.values())
+
+
+def test_chronos_replay_rechnet_mit_der_gebauten_datei(tmp_path, capsys):
+    from Chronos.__main__ import main
+    _, ergebnis = _gebaut(tmp_path)
+    ziel = tmp_path / "probelauf.json"
+    assert main(["replay", "--dataset", str(ergebnis.dateien["chronos"]), "--output", str(ziel)]) == 0
+    inhalt = json.loads(ziel.read_text(encoding="utf-8"))
+    assert inhalt["data_mode"] == "pit_development" and inhalt["instrument_id"] == uebung.NAME
