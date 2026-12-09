@@ -15,6 +15,7 @@ import pandas as pd
 from argos_ki import daten as dn
 from argos_ki import datencheck as dc
 from argos_ki import merkmale as mk
+from argos_ki import meta as mt
 from argos_ki import modelle as md
 from argos_ki import replay as rp
 from argos_ki import studie as st
@@ -196,6 +197,78 @@ class TestModelle(unittest.TestCase):
         y = pd.Series([-1.0, 1, -1, 1] * 100)
         self.assertIsNotNone(md.lernen("boosting", x, y, 2.0))
         self.assertIsNotNone(md.lernen("ridge", x, y, 2.0))
+
+
+class TestMeta(unittest.TestCase):
+    def setUp(self):
+        tage = pd.bdate_range("2010-01-01", periods=80)
+        o = pd.DataFrame(100.0, index=tage, columns=u.ALLE_WERTE)
+        self.t = dn.Tafel(tage, o, o.copy(), o.copy(), o.copy(), {w: -1000 for w in u.ALLE_WERTE})
+        self.etfs = mt.UNIVERSEN["B"]
+
+    def test_platz_ist_ein_ntel_und_handel_nur_bei_wechsel(self):
+        an = pd.Series(False, index=self.etfs)
+        an[["SPY", "GLD"]] = True
+        d = mt.zustand_depot(self.t, {5: an, 8: an, 12: an}, 5, 15, self.etfs)
+        self.assertEqual(len(d.kaeufe), 1)                                  # Tag 8 und 12: kein Wechsel
+        self.assertAlmostEqual(d.kaeufe["betrag"].iloc[0], 0.2, places=12)  # zwei Plaetze je 1/10
+        self.assertAlmostEqual(d.werte.iloc[-1], 1 - 0.2 * u.KOSTEN_JE_SEITE, places=12)
+        self.assertAlmostEqual(d.investiert.iloc[-1], 0.2 * (1 - u.KOSTEN_JE_SEITE) / d.werte.iloc[-1], places=12)
+
+    def test_verkauf_bei_aus_und_monatsausgleich(self):
+        an = pd.Series(False, index=self.etfs)
+        an["SPY"] = True
+        aus = pd.Series(False, index=self.etfs)
+        d = mt.zustand_depot(self.t, {5: an, 10: aus}, 5, 15, self.etfs)
+        self.assertEqual(d.investiert.iloc[-1], 0.0)
+        self.assertEqual(len(d.kaeufe), 2)
+        o = self.t.eroeffnung.copy()
+        o.loc[o.index[8]:, "SPY"] = 200.0                                   # Platz waechst auf das Doppelte
+        t = dn.Tafel(self.t.tage, o, o.copy(), o.copy(), o.copy(), self.t.erster_tag)
+        d = mt.zustand_depot(t, {5: an}, 5, 60, self.etfs)
+        monatsanfang = [x for x in d.kaeufe["datum"] if x != t.tage[5]]
+        self.assertTrue(monatsanfang)                                       # am Monatsersten wird gekuerzt
+        self.assertLess(d.investiert.iloc[-1], 0.11)
+
+    def test_pruefer_kann_nur_streichen(self):
+        t = demo_tafel()
+        f = mk.lernfaelle(t)
+        an = mt.an_faelle(f, self.etfs)
+        self.assertTrue((an["abstand_sma200"] > 0).all())
+        self.assertTrue(set(an["etf"]) <= set(self.etfs))
+        test = an[an["datum"].dt.year == 2015].copy()
+        test["schaetzung"] = np.where(np.arange(len(test)) % 2 == 0, 0.9, 0.1)
+        ab = int(test["tag"].min())
+        trend = mt.zustaende(f[f["datum"].dt.year == 2015], self.etfs, None, ab)
+        meta = mt.zustaende(f[f["datum"].dt.year == 2015], self.etfs, test, ab)
+        self.assertEqual(set(trend), set(meta))
+        for tag in trend:
+            self.assertTrue((~meta[tag] | trend[tag]).all())                # meta an => trend an
+        self.assertLess(sum(m.sum() for m in meta.values()), sum(x.sum() for x in trend.values()))
+
+    def test_pruefer_lernt_nie_aus_dem_testjahr(self):
+        t = demo_tafel()
+        an = mt.an_faelle(mk.lernfaelle(t), self.etfs)
+        gesehen = []
+
+        def merken(art, x, y):
+            gesehen.append(an.loc[x.index, "verkauf"].max())
+            self.assertTrue(set(y.unique()) <= {0.0, 1.0})
+            return mt.neuer_pruefer("logistisch").fit(x, y)
+
+        with mock.patch.object(mt, "lernen", side_effect=merken):
+            test, info = mt.vorwaerts(an, "logistisch")
+        erste = test.groupby(test["datum"].dt.year)["tag"].min()
+        self.assertEqual(list(info), u.TESTJAHRE)
+        for jahr, max_verkauf in zip(info, gesehen):
+            self.assertLess(max_verkauf, erste[jahr])
+        self.assertTrue(test["schaetzung"].between(0, 1).all())
+
+    def test_festlegungen(self):
+        self.assertEqual(mt.SCHWELLE, 0.5)
+        self.assertEqual(len(mt.UNIVERSEN["A"]), 28)
+        self.assertEqual(len(mt.UNIVERSEN["B"]), 10)
+        self.assertEqual(mt.SHARPES_V1, [0.78, 0.21, 0.62, 0.43])
 
 
 class TestUrteil(unittest.TestCase):
