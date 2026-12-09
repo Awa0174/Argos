@@ -246,3 +246,50 @@ def test_chronos_replay_rechnet_mit_der_gebauten_datei(tmp_path, capsys):
     assert main(["replay", "--dataset", str(ergebnis.dateien["chronos"]), "--output", str(ziel)]) == 0
     inhalt = json.loads(ziel.read_text(encoding="utf-8"))
     assert inhalt["data_mode"] == "pit_development" and inhalt["instrument_id"] == uebung.NAME
+
+
+# --- Teil 3: Befehle ------------------------------------------------------------------------------------------
+
+from kursbruecke import __main__ as befehle  # noqa: E402
+
+
+def test_demo_laeuft_und_raeumt_auf(capsys):
+    import tempfile
+    from pathlib import Path
+    vorher = set(Path(tempfile.gettempdir()).glob("argos-kursbruecke-*"))
+    assert befehle.main(["demo"]) == 0
+    assert "Demo gelungen" in capsys.readouterr().out
+    assert set(Path(tempfile.gettempdir()).glob("argos-kursbruecke-*")) == vorher
+
+
+def test_stand_liest_nur_das_verzeichnis(tmp_path):
+    archiv.ablegen("kurse", "SPY", b"kein Kurs", "csv", adresse="yahoo", ordner=tmp_path,
+                   zeit=dt.datetime(2026, 11, 21, 20, 48, 10, tzinfo=dt.timezone.utc))
+    archiv.ablegen("kurse", "SPY", b"kein Kurs", "csv", adresse="yahoo", ordner=tmp_path,
+                   zeit=dt.datetime(2026, 11, 22, 15, 4, 18, tzinfo=dt.timezone.utc))
+    for datei in (tmp_path / "kurse" / "SPY").iterdir():
+        datei.unlink()                            # stand oeffnet keine Kursdatei, also stoert das nicht
+    zeilen = befehle.stand(tmp_path)
+    assert len(zeilen) == 3 and "wird benutzt" in zeilen[1] and "wird benutzt" not in zeilen[2]
+    assert "Kein Archiv" in befehle.stand(tmp_path / "leer")[0]
+
+
+def test_bauen_mit_einem_yahoo_abruf(tmp_path):
+    archiv.ablegen("kurse", "SPY", uebung.kurstabelle(nach_grenze=lesen.GRENZE), "csv", adresse="yahoo",
+                   ordner=tmp_path / "roh", zeit=dt.datetime(2026, 11, 21, 20, 48, 10, tzinfo=dt.timezone.utc))
+    ergebnis = befehle.bauen_echt(tmp_path / "roh", tmp_path / "aus")
+    assert sorted(p.name for p in (tmp_path / "aus").iterdir()) == [
+        "SPY_entwicklung_aegis.csv", "SPY_entwicklung_chronos.json", "bericht.md", "kalender.csv"]
+    assert ergebnis.handelstage == len(bauen.mit_chronos_lesen(ergebnis.dateien["chronos"]).bars)
+
+
+def test_bauen_meldet_fehler_deutsch_und_ohne_absturz(capsys, monkeypatch, tmp_path):
+    monkeypatch.setattr(lesen, "ARCHIV", tmp_path / "fehlt")
+    assert befehle.main(["bauen"]) == 1
+    assert "Kursbruecke:" in capsys.readouterr().err
+
+
+def test_ausgabe_ist_im_gitignore():
+    from pathlib import Path
+    text = (Path(__file__).resolve().parents[1] / ".gitignore").read_text(encoding="utf-8")
+    assert "kursbruecke/ausgabe/" in text.splitlines()
