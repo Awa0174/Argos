@@ -24,7 +24,8 @@ class OekosystemPruefenTest(unittest.TestCase):
         status = {name: s for name, s, _ in zeilen}
         self.assertEqual([name for name, s in status.items() if s == op.FEHLER], [], op.als_text(zeilen))
         for name in ("Abendlauf", "Probelauf Aegis", "Probelauf Mnemosyne", "Probelauf Chronos",
-                     "Probelauf Aegis-Spiegel", "Probelauf Prometheus", "Probelauf gemeinsames Register"):
+                     "Probelauf Aegis-Spiegel", "Probelauf Prometheus", "Probelauf Kursbruecke",
+                     "Probelauf gemeinsames Register"):
             self.assertEqual(status[name], op.OK, name)
         gesamt = {name: text for name, _, text in zeilen}["Probelauf gemeinsames Register"]
         self.assertIn("4 Projekte (Mnemosyne, Chronos, Aegis, Prometheus)", gesamt)
@@ -159,6 +160,33 @@ class OekosystemPruefenTest(unittest.TestCase):
         self.assertIn("4 Projekte (Mnemosyne, Chronos, Aegis, Prometheus)", zeilen["Probelauf gemeinsames Register"][1])
         with patch.object(op, "prometheus_fehlt", return_value=["Prometheus/karte.py"]):
             self.assertNotIn("Probelauf Prometheus", [name for name, _, _ in op.probelauf()])
+
+    def test_kursbruecke_bestand_und_halb_kopierter_ordner(self):
+        wurzel = self.ordner / "laptop"
+        with patch.object(op, "WURZEL", wurzel):
+            self.assertIn("nicht vorhanden", op.kursbruecke()[1])
+            (wurzel / "kursbruecke").mkdir(parents=True)
+            (wurzel / "kursbruecke" / "lesen.py").write_text("", encoding="utf-8")
+            status, text = op.kursbruecke()
+            self.assertEqual(status, op.FEHLER)
+            self.assertIn("unvollstaendig kopiert. Es fehlt: kursbruecke/__init__.py, kursbruecke/bauen.py", text)
+            self.assertNotIn("Probelauf Kursbruecke", [name for name, _, _ in op.probelauf()])
+            for teil in op.KURSBRUECKE_TEILE:
+                (wurzel / "kursbruecke" / teil).write_text("", encoding="utf-8")
+            status, text = op.kursbruecke()
+            self.assertEqual(status, op.HINWEIS)
+            self.assertIn("python -m kursbruecke demo", text)
+            (wurzel / "kursbruecke" / "ausgabe").mkdir()
+            (wurzel / "kursbruecke" / "ausgabe" / "bericht.md").write_text("# Bericht", encoding="utf-8")
+            status, text = op.kursbruecke()
+            self.assertEqual(status, op.OK)
+            self.assertIn("Entwicklungsdaten SPY gebaut", text)
+
+    def test_ein_fehler_in_der_kursbruecke_trifft_nur_den_eigenen_schritt(self):
+        with patch("kursbruecke.__main__.demo", side_effect=RuntimeError("kaputt")):
+            zeilen = {name: (s, text) for name, s, text in op.probelauf()}
+        self.assertEqual(zeilen["Probelauf Kursbruecke"], (op.FEHLER, "RuntimeError: kaputt"))
+        self.assertEqual(zeilen["Probelauf gemeinsames Register"][0], op.OK)
 
 
 if __name__ == "__main__":

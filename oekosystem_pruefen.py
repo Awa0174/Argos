@@ -8,7 +8,8 @@ Geprueft wird in zwei Teilen:
      Aegis-Belege im gemeinsamen Mnemosyne-Register angekommen?
   2. Probelauf mit Uebungsdaten in einem Wegwerf-Ordner: Aegis prueft eine Uebungsregel, Mnemosyne speichert einen
      Uebungslauf, Chronos registriert eine Uebungsstudie im selben Register, die Aegis-Belege werden dorthin
-     gespiegelt, und Prometheus legt dort eine Uebungs-Literaturkarte ab. So sieht man, dass die Module wirklich
+     gespiegelt, und Prometheus legt dort eine Uebungs-Literaturkarte ab. Die Kursbruecke baut erfundene
+     Entwicklungsdaten, die Chronos und Aegis lesen (ohne Register). So sieht man, dass die Module wirklich
      aufeinander aufbauen.
 
 Der Befehl liest nur. Er sendet keine Order, fragt keinen Broker und veraendert keinen Eintrag in einem vorhandenen
@@ -125,6 +126,35 @@ def prometheus():
     return OK, "Prometheus: " + "; ".join(teile) + "."
 
 
+KURSBRUECKE_TEILE = ("__init__.py", "lesen.py", "bauen.py", "uebung.py", "__main__.py")
+
+
+def kursbruecke_vorhanden():
+    """Die Kursbruecke zaehlt mit, sobald eine ihrer Dateien da ist. Ob sie vollstaendig ist: kursbruecke_fehlt."""
+    return any((WURZEL / "kursbruecke" / teil).is_file() for teil in KURSBRUECKE_TEILE)
+
+
+def kursbruecke_fehlt():
+    """Teile, ohne die die Kursbruecke nicht laeuft. Nicht leer heisst: Der Ordner wurde nur halb kopiert."""
+    return [f"kursbruecke/{teil}" for teil in KURSBRUECKE_TEILE if not (WURZEL / "kursbruecke" / teil).is_file()]
+
+
+def kursbruecke():
+    """Nur der Bestand: Ist der Code da, und gibt es schon einen Bericht? Kursdateien werden nicht geoeffnet."""
+    if not kursbruecke_vorhanden():
+        return HINWEIS, "Kursbruecke ist nicht vorhanden (echte Kurse fuer Chronos und Aegis, Stufe 1)."
+    if kursbruecke_fehlt():
+        return FEHLER, ("Kursbruecke ist unvollstaendig kopiert. Es fehlt: " + ", ".join(kursbruecke_fehlt())
+                        + ". Bitte den ganzen Ordner kursbruecke noch einmal kopieren.")
+    bericht = WURZEL / "kursbruecke" / "ausgabe" / "bericht.md"
+    if not bericht.is_file():
+        return HINWEIS, ("Kursbruecke: noch nicht gebaut. Gefahrlos ausprobieren: python -m kursbruecke demo; "
+                         "echte Entwicklungsdaten: python -m kursbruecke bauen")
+    import datetime as dt
+    gebaut = dt.datetime.fromtimestamp(bericht.stat().st_mtime).strftime("%d.%m.%Y %H:%M")
+    return OK, f"Kursbruecke: Entwicklungsdaten SPY gebaut ({gebaut}), Bericht in kursbruecke\\ausgabe\\bericht.md."
+
+
 def probelauf():
     """Die ganze Kette mit Uebungsdaten in einem Wegwerf-Ordner. Liefert eine Zeile je Schritt."""
     from Aegis import lab
@@ -189,6 +219,13 @@ def probelauf():
                     f"Uebungs-Literaturkarte im selben Register gespeichert ({stand['behauptungen']} Behauptungen) "
                     "und beim zweiten Mal als unveraendert erkannt.")
 
+        def kursbruecke_probe():
+            from kursbruecke.__main__ import demo as bruecke   # erst hier geladen: ein Fehler trifft nur diesen Schritt
+
+            stand = bruecke()       # eigener Wegwerf-Ordner, nur replay und die Lesefunktionen, nie study
+            return OK, (f"{stand['handelstage']} erfundene Handelstage bis {stand['bis']} gebaut, von Chronos und "
+                        "Aegis angenommen, Chronos-Probelauf ohne Register gerechnet.")
+
         def gesamt():
             operator = Registry(register, Actor("oekosystem.pruefung", "operator"))
             bericht = verify(operator)
@@ -208,6 +245,8 @@ def probelauf():
         schritt("Probelauf Aegis-Spiegel", spiegel)
         if prometheus_vorhanden() and not prometheus_fehlt():      # halb kopiert: steht schon im Bestand
             schritt("Probelauf Prometheus", prometheus_karte)
+        if kursbruecke_vorhanden() and not kursbruecke_fehlt():  # halb kopiert: steht schon im Bestand
+            schritt("Probelauf Kursbruecke", kursbruecke_probe)
         schritt("Probelauf gemeinsames Register", gesamt)
     return zeilen
 
@@ -217,7 +256,8 @@ def pruefe(schnell=False):
     for name, funktion in (("Abendlauf", abendlauf),
                            ("Mnemosyne Uebungsregister", mnemosyne_register("fixture", "Uebungsregister")),
                            ("Mnemosyne Forschungsregister", mnemosyne_register("research", "Forschungsregister")),
-                           ("Aegis", aegis_register), ("Oracle", oracle), ("Prometheus", prometheus)):
+                           ("Aegis", aegis_register), ("Oracle", oracle), ("Prometheus", prometheus),
+                           ("Kursbruecke", kursbruecke)):
         try:
             zeilen.append((name, *funktion()))
         except Exception as fehler:
