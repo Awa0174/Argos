@@ -3,6 +3,38 @@
 Lernprojekt fuer eine Trading-KI: vom ersten Backtest ueber Risiko-Schicht und
 Validierung bis zum Paper Trading auf einem MetaTrader-5-Demokonto.
 
+## Hinweis
+
+Argos ist ein privates Lernprojekt. Es ist keine Anlageberatung und keine Empfehlung, irgendetwas zu kaufen oder zu verkaufen. Mit diesem Code wurde nie echtes Geld gehandelt, nur ein Demokonto. Wer ihn verwendet, tut das auf eigene Verantwortung. Kurse und andere Daten liegen nicht im Repo; jede Quelle hat eigene Nutzungsbedingungen (`DATENQUELLEN.md`).
+
+## Stand: was herauskam
+
+Stand 09.12.2026. Das Ziel war, mit frei verfügbaren Daten einen messbaren Vorteil nach Kosten gegenüber einer einfachen Benchmark zu finden. **Das ist nicht gelungen.** Keine der geprüften Ideen hat einen belegten Vorteil gezeigt. Das Repo ist deshalb vor allem zweierlei: ein Werkzeugkasten, um Handelsideen ehrlich zu prüfen, und ein Protokoll von Ideen, die der Prüfung nicht standgehalten haben.
+
+So wurde geprüft: Jede Idee steht mit Regel, Hauptzahl, Bedingungen und Erwartung in `HYPOTHESEN.md`, bevor sie echte Kurse sieht. Es zählt der erste vollständige Lauf. Nachbessern nach dem Ergebnis gibt es nicht. Ein letzter Zeitraum (Holdout) bleibt verschlossen und wird nur geöffnet, wenn die Idee vorher bestanden hat. Gerechnet wird nach Kosten.
+
+| Studie | Vergleich | Sharpe-Unterschied nach Kosten | Urteil |
+|---|---|---|---|
+| Öl-Angebotsschocks (Ereignisstudie, XLE) | kein Ereignis | -1,26 % je Ereignis, p 0,34 | widerlegt |
+| Trend-Korb, zehn Märkte | gehaltener Korb | +0,13, p 0,22 | widerlegt (nicht belegt) |
+| Branchen: Momentum plus Trendfilter, ab 1926 | Halten | +0,17, p 0,021 (Schwelle 0,01) | widerlegt |
+| Dieselbe Regel auf Ländern | Halten | +0,09, p 0,29 | offen |
+| Trendfilter allein, Branchen ab 2006 | Halten | +0,12, p 0,25 | offen |
+| Gehäufte Insiderkäufe, kleine Firmen | IWM | +0,10, p 0,71 | offen |
+| Gewinnüberraschungen, kleine Firmen | IWM | -0,38, p 0,95 | nicht bestätigt |
+| Abschläge bei geschlossenen Fonds | alle Fonds | +0,60, mit festem Kapital -0,21 | kein Beleg (Rechenartefakt) |
+| Argos v1: Lernmodell auf 28 ETFs | gleichgewichteter Korb | +0,01, p 0,64 | offen |
+| Argos v2: Meta-Labeling auf dem Trendfilter | Trendfilter allein | -0,35, p 0,97 | nicht bestätigt |
+
+„Offen“ heißt: Der Unterschied war zu klein oder zu unsicher, um ihn von Zufall zu trennen. Alle Einzelheiten, auch die Zahlen je Jahr, stehen in `HYPOTHESEN.md` und in den Berichten unter `*/ergebnisse/`.
+
+Was sich daraus lernen lässt:
+
+- Der einfache Trendfilter (Kurs über dem Durchschnitt der letzten 200 Tage) hat den Ertrag nicht erhöht, aber die größten Rückgänge etwa halbiert. Das war das einzige Muster, das sich mehrfach gezeigt hat.
+- Lernmodelle auf Tageskursen großer ETFs haben nichts gefunden, was über diesen Trendfilter hinausgeht (v1 und v2).
+- Die Art der Depotrechnung kann ein Ergebnis erfinden. Die Fonds-Studie sah mit „Mittel aller Positionen“ hervorragend aus und war mit festem Kapital negativ. Seitdem wird nur noch mit festem Kapital gerechnet.
+- Ohne vorab festgelegte Regeln wäre aus mehreren dieser Studien durch Nachbessern ein scheinbarer Erfolg geworden.
+
 ## Was liegt wo
 
 | Baustein | Dateien | Anleitung |
