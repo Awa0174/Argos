@@ -7,6 +7,8 @@ Validierung bis zum Paper Trading auf einem MetaTrader-5-Demokonto.
 
 Argos ist ein privates Lernprojekt. Es ist keine Anlageberatung und keine Empfehlung, irgendetwas zu kaufen oder zu verkaufen. Mit diesem Code wurde nie echtes Geld gehandelt, nur ein Demokonto. Wer ihn verwendet, tut das auf eigene Verantwortung. Kurse und andere Daten liegen nicht im Repo; jede Quelle hat eigene Nutzungsbedingungen (`DATENQUELLEN.md`).
 
+Der Code steht unter der MIT-Lizenz (`LICENSE`).
+
 ## Stand: was herauskam
 
 Stand 09.12.2026. Das Ziel war, mit frei verfügbaren Daten einen messbaren Vorteil nach Kosten gegenüber einer einfachen Benchmark zu finden. **Das ist nicht gelungen.** Keine der geprüften Ideen hat einen belegten Vorteil gezeigt. Das Repo ist deshalb vor allem zweierlei: ein Werkzeugkasten, um Handelsideen ehrlich zu prüfen, und ein Protokoll von Ideen, die der Prüfung nicht standgehalten haben.
