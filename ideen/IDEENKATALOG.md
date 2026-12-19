@@ -212,6 +212,48 @@ Ohne sie sind Studien mit kleinen US-Aktien eher zu freundlich.
 - Stand: neu (wartet auf Awa). Sinnvoll erst, wenn Idee C (bezahlte
   Kursdaten) gewählt wird.
 
+### Runde vom 13.12.2026
+
+### I-20261213-1: Rückschlag nach dem Russell-Indexwechsel
+
+- Kernidee: Jedes Jahr im Juni sortiert FTSE Russell die US-Aktien neu.
+  Aktien, die vom Russell 1000 in den Russell 2000 wechseln, werden vor dem
+  Stichtag von Indexfonds hochgekauft und fallen danach etwas zurück;
+  Aktien in die andere Richtung spiegelbildlich. Regel: nach dem Stichtag
+  gegen diese Bewegung handeln (gefallene Wechsler kaufen) und rund einen
+  Monat halten.
+- Quelle: Chang, Hong, Liskovich: "Regression Discontinuity and the Price
+  Effects of Stock Market Indexing", NBER Working Paper 19290, 2013,
+  Zusammenfassung https://www.nber.org/digest/nov13/w19290.html (1996 bis
+  2012: Indexgewichte knapp unter der Grenze 10- bis 15-mal größer als knapp
+  darüber, Preis steigt beim Wechsel nach unten). Neuere Messung: Roberts,
+  Dai (Dimensional, 2025),
+  https://www.dimensional.com/ca-en/insights/even-migrating-stocks-face-index-reconstitution-costs
+  (2014 bis 2023, je Gruppe 20 Aktien pro Jahr: vor dem Stichtag -1,1 %
+  bzw. +1,2 %, danach Rückschlag um etwa +2 % bzw. -0,95 % in 20 Tagen).
+- Warum Profis es liegen lassen: Indexfonds müssen am Stichtag zum
+  Schlusskurs handeln, egal zu welchem Preis (Zwang aus der Indexregel). Für
+  große Fonds ist der Gewinn je Aktie klein und nur einmal im Jahr da.
+- Kostenlose Daten: FTSE Russell veröffentlicht jedes Jahr Listen der Zu-
+  und Abgänge; alte Listen sind aber schwer frei zu bekommen (im Datencheck
+  klären). Etwa 20 bis 100 Wechsler pro Jahr und Richtung. Kurse bei Yahoo,
+  wieder mit Lücken bei verschwundenen Firmen (bei einem Monat Haltedauer
+  weniger schlimm).
+- Kosten und Umsetzbarkeit: mittelgroße US-Aktien, Kosten gering bis
+  mäßig. Mit MT5-Demo vermutlich nicht machbar.
+- Nähe zu bisherigen Ideen: gleicher Grund wie Spin-offs (Indexfonds als
+  Zwangshändler) und wie die verworfene S&P-500-Streichung, aber mit festem
+  Termin und viel mehr Fällen. Kein Kursmuster wie Trend.
+- Erwartung nach Veröffentlichung: Der Effekt ist seit Jahren bekannt und
+  kleiner geworden, aber 2014 bis 2023 noch messbar. Etwa 1 bis 2 % je
+  Fall vor Kosten, nur einmal pro Jahr.
+- Auswahlregeln erfüllt: 1 ja (feste Indexregel und Termin), 2 ja
+  (Indexfonds müssen handeln), 3 teils (2014 bis 2023 noch da, aber
+  kleiner), 4 teils (viele Fälle, aber nur ein Termin pro Jahr, also nur
+  etwa 20 bis 30 unabhängige Jahre).
+- Trefferchance gegen Gewinngröße: mittel und klein.
+- Stand: neu (wartet auf Awa)
+
 ## Verworfen
 
 - 29.11.2026, **Herabgestufte Anleihen (Fallen Angels):** Versicherer müssen
